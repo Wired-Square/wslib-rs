@@ -91,15 +91,13 @@ struct ActiveSessions {
 #[cfg(any(feature = "wifi-prov", feature = "smp"))]
 impl ActiveSessions {
     fn is_empty(&self) -> bool {
-        #[cfg(feature = "wifi-prov")]
-        if self.wifi_prov.is_some() {
-            return false;
-        }
-        #[cfg(feature = "smp")]
-        if self.smp.is_some() {
-            return false;
-        }
-        true
+        let sessions = [
+            #[cfg(feature = "wifi-prov")]
+            self.wifi_prov.is_some(),
+            #[cfg(feature = "smp")]
+            self.smp.is_some(),
+        ];
+        !sessions.contains(&true)
     }
 }
 

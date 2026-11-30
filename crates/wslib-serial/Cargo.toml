@@ -12,7 +12,7 @@ publish = ["wired-square"]
 
 [features]
 claim = ["dep:libc"]
-task = ["dep:tokio", "dep:wslib-backoff", "dep:libc"]
+task = ["claim", "dep:tokio", "dep:wslib-backoff"]
 ports = ["dep:serialport"]
 write = ["task", "ports"]
 

@@ -71,7 +71,7 @@ pub enum PortError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
-    #[expect(dead_code)]
+    #[cfg_attr(not(feature = "task"), expect(dead_code))]
     ReadOnly,
     ReadWrite,
 }
@@ -154,6 +154,28 @@ fn unread(path: &str, source: io::Error) -> ClaimError {
         Some(libc::ENOTTY) => open_failed(path, source),
         _ => unchecked(path, source),
     }
+}
+
+#[cfg(feature = "write")]
+pub(crate) fn unheld<T: AsRawFd, E: From<ClaimError>>(
+    path: &str,
+    open: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    unheld_with(path, open, holders::of_fd)
+}
+
+#[cfg(feature = "write")]
+fn unheld_with<T: AsRawFd, E: From<ClaimError>>(
+    path: &str,
+    open: impl FnOnce() -> Result<T, E>,
+    rescan: impl FnOnce(BorrowedFd<'_>) -> io::Result<Holders>,
+) -> Result<T, E> {
+    refuse(path, holders::of_path(path))?;
+    let opened = open()?;
+    // SAFETY: `opened` owns the descriptor and outlives this borrow.
+    let fd = unsafe { BorrowedFd::borrow_raw(opened.as_raw_fd()) };
+    refuse(path, rescan(fd))?;
+    Ok(opened)
 }
 
 fn held(path: &str) -> ClaimError {
@@ -536,6 +558,68 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "write")]
+    #[test]
+    fn a_holder_that_appears_while_an_unheld_open_runs_refuses_it() {
+        let _alone = alone();
+        let pty = Pty::new();
+        let mut holder = None;
+        let refused = unheld(&pty.path(), || {
+            let port = reopen(&pty.path()).expect("open the port");
+            holder = Some(Reaped::holding(reopen(&pty.path()).expect("reopen")));
+            Ok::<_, ClaimError>(port)
+        });
+        let holder = holder.expect("the open ran");
+        assert!(
+            matches!(&refused, Err(ClaimError::Held { pids, .. }) if pids.contains(&holder.id())),
+            "{refused:?}"
+        );
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn an_unheld_open_s_second_scan_follows_the_descriptor_when_the_path_moves() {
+        let _alone = alone();
+        let claimed = Pty::new();
+        let elsewhere = Pty::new();
+        let held = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOCTTY | libc::O_CLOEXEC)
+            .open(&elsewhere.slave)
+            .expect("open the other slave");
+        let elsewhere_holder = Reaped::holding(held);
+        let dir =
+            std::env::temp_dir().join(format!("wslib-serial-unheld-moved-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).expect("temp dir");
+        let link = dir.join("tty");
+        symlink(&claimed.slave, &link).expect("symlink");
+        let link = link.to_str().expect("utf-8 path").to_owned();
+
+        let mut claimed_holder = None;
+        let refused = unheld(&link, || {
+            let port = reopen(&link).expect("open through the link");
+            claimed_holder = Some(Reaped::holding(
+                port.try_clone().expect("dup the opened port"),
+            ));
+            fs::remove_file(&link).expect("unlink");
+            symlink(&elsewhere.slave, &link).expect("re-point");
+            Ok::<_, ClaimError>(port)
+        });
+        let _ = fs::remove_dir_all(&dir);
+        let claimed_holder = claimed_holder.expect("the open ran");
+        match refused {
+            Err(ClaimError::Held { pids, .. }) => {
+                assert!(pids.contains(&claimed_holder.id()), "{pids:?}");
+                assert!(!pids.contains(&elsewhere_holder.id()), "{pids:?}");
+            }
+            other => panic!(
+                "expected Held naming the opened device's holder: {:?}",
+                other.err()
+            ),
+        }
+    }
+
     fn unknowable_fd(_: BorrowedFd<'_>) -> io::Result<Holders> {
         Err(io::Error::from_raw_os_error(libc::EIO))
     }
@@ -560,6 +644,21 @@ mod tests {
                 taken_elsewhere,
                 unknowable_fd,
                 termios::shape,
+            )
+            .map(|_| ()),
+        );
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn an_unheld_open_whose_second_scan_cannot_identify_the_line_is_refused() {
+        let _alone = alone();
+        let pty = Pty::new();
+        refused_for_eio(
+            unheld_with(
+                &pty.path(),
+                || Ok::<_, ClaimError>(reopen(&pty.path()).expect("open the port")),
+                unknowable_fd,
             )
             .map(|_| ()),
         );

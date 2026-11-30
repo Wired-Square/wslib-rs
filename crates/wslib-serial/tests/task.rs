@@ -1,18 +1,20 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
+mod common;
+
 use std::{
-    ffi::CStr,
-    fs::File,
     future::Future,
-    io::{self, ErrorKind, Read, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::{ffi::OsStrExt, fs::symlink},
-    },
-    path::{Path, PathBuf},
-    ptr,
-    time::{Duration, SystemTime},
+    io::{ErrorKind, Read},
+    os::{fd::AsFd, unix::fs::symlink},
+    time::{Duration, Instant, SystemTime},
 };
+
+use common::{
+    Pty, RAW_EIGHT_N_ONE, SPEED_BITS, assert_control_flags, assert_no_line_processing, path,
+    queued_output, seeded_with_modem_control,
+};
+#[cfg(target_os = "linux")]
+use common::{exclusive_bites, reopen};
 
 use tokio::time::{sleep, timeout};
 use wslib_serial::{
@@ -25,86 +27,15 @@ const LINE: LineSettings = LineSettings {
     parity: Parity::None,
     stop_bits: 1,
 };
-
-/// A pty whose slave only the code under test holds open.
-struct Pty {
-    master: File,
-    slave: PathBuf,
-}
-
-/// The master and the slave, both open.
-fn openpty() -> io::Result<(OwnedFd, OwnedFd)> {
-    let (mut master, mut slave) = (-1, -1);
-    // SAFETY: both out-pointers are valid, and the name, termios and window
-    // size are optional.
-    let opened = unsafe {
-        libc::openpty(
-            &mut master,
-            &mut slave,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-        )
-    };
-    if opened == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: openpty returned two descriptors that nothing else owns.
-    Ok(unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) })
-}
-
-fn ttyname(fd: &OwnedFd) -> PathBuf {
-    let mut name = [0 as libc::c_char; 128];
-    // SAFETY: `fd` is open, and the buffer's length is the one passed.
-    let found = unsafe { libc::ttyname_r(fd.as_raw_fd(), name.as_mut_ptr(), name.len()) };
-    assert_eq!(found, 0, "ttyname_r");
-    // SAFETY: ttyname_r wrote a NUL-terminated name into `name`.
-    let name = unsafe { CStr::from_ptr(name.as_ptr()) };
-    PathBuf::from(std::ffi::OsStr::from_bytes(name.to_bytes()))
-}
-
-impl Pty {
-    /// macOS can hand out a pty whose old slave is still closing, which fails
-    /// `ENXIO`.
-    fn new() -> Self {
-        let (master, slave) = (0..100)
-            .find_map(|_| match openpty() {
-                Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {
-                    std::thread::sleep(Duration::from_millis(10));
-                    None
-                }
-                opened => Some(opened.expect("openpty")),
-            })
-            .expect("openpty kept failing ENXIO");
-        let slave_path = ttyname(&slave);
-        // SAFETY: `master` is open, and F_SETFL takes an int of flags.
-        let set = unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
-        assert_ne!(set, -1, "fcntl");
-        Self {
-            master: master.into(),
-            slave: slave_path,
-        }
-    }
-
-    fn send(&mut self, bytes: &[u8]) {
-        self.master.write_all(bytes).expect("write to the master");
-    }
-
-    /// The master reads a hang-up once no slave is open: zero on macOS, `EIO`
-    /// on Linux.
-    fn slave_closed(&mut self) -> bool {
-        match self.master.read(&mut [0]) {
-            Ok(0) => true,
-            Err(e) if e.raw_os_error() == Some(libc::EIO) => true,
-            Err(e) if e.kind() == ErrorKind::WouldBlock => false,
-            other => panic!("{other:?}"),
-        }
-    }
-}
-
-fn path(p: &Path) -> String {
-    p.to_str().expect("utf-8 path").to_owned()
-}
+const OUTPUT_CHUNK: usize = 256;
+const DRAIN_POLL: Duration = Duration::from_millis(5);
+const DRAINED_AFTER: Duration = Duration::from_millis(200);
+const RACES: usize = 20;
+const RACE_REOPEN: Duration = Duration::from_millis(1);
+const CLOSE_POLL: Duration = Duration::from_millis(5);
+const SETTLE: Duration = Duration::from_millis(50);
+const STALE: &[u8] = b"stale";
+const FRESH: &[u8] = b"fresh";
 
 fn quick() -> SerialOptions {
     SerialOptions {
@@ -150,12 +81,6 @@ fn is_hang_up(error: &SerialError) -> bool {
         SerialError::Read(e) => cfg!(target_os = "linux") && e.raw_os_error() == Some(libc::EIO),
         _ => false,
     }
-}
-
-#[cfg(target_os = "linux")]
-fn is_root() -> bool {
-    // SAFETY: geteuid has no preconditions.
-    unsafe { libc::geteuid() == 0 }
 }
 
 #[tokio::test]
@@ -309,12 +234,11 @@ async fn invalid_settings_are_refused_before_the_path_is_opened() {
     assert!(matches!(refused, Err(SerialError::InvalidSettings(l)) if l == bad));
 }
 
-/// macOS ptys ignore `TIOCEXCL`.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn an_exclusive_open_refuses_a_second_open() {
-    if is_root() {
-        eprintln!("skipped: root bypasses TIOCEXCL");
+    if !exclusive_bites() {
+        eprintln!("skipped: TIOCEXCL does not keep this process out");
         return;
     }
     let pty = Pty::new();
@@ -326,13 +250,116 @@ async fn an_exclusive_open_refuses_a_second_open() {
         ..quick()
     };
     match open(path(&pty.slave), LINE, relaxed.clone()) {
-        Err(SerialError::Open { source, .. }) => {
-            assert_eq!(source.raw_os_error(), Some(libc::EBUSY), "{source}");
+        Err(SerialError::Held { path: held, pids }) => {
+            assert_eq!(held, path(&pty.slave));
+            assert!(pids.is_empty(), "{pids:?}");
         }
         Err(other) => panic!("{other:?}"),
         Ok(_) => panic!("a second open got past TIOCEXCL"),
     }
     within(first.stop()).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stopping_an_exclusive_task_lets_another_holder_s_next_open_succeed() {
+    if !exclusive_bites() {
+        eprintln!("skipped: TIOCEXCL does not keep this process out");
+        return;
+    }
+    let pty = Pty::new();
+    let _other_holder = reopen(&pty.path()).expect("reopen");
+    let mut task = open(pty.path(), LINE, quick()).expect("open");
+    connected(&mut task).await;
+    assert_eq!(
+        reopen(&pty.path()).err().and_then(|e| e.raw_os_error()),
+        Some(libc::EBUSY),
+        "TIOCEXCL was not in force while the task held the port, so this test would prove nothing"
+    );
+
+    within(task.stop()).await;
+
+    let after = reopen(&pty.path());
+    assert!(
+        after.is_ok(),
+        "the stopped task left TIOCEXCL set: {:?}",
+        after.err()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn only_an_exclusive_open_refuses_a_line_another_discipline_is_attached_to() {
+    use common::{N_PPP, attach_discipline};
+
+    let pty = Pty::new();
+    let holder = reopen(&pty.path()).expect("reopen");
+    attach_discipline(holder.as_fd(), N_PPP);
+    match open(pty.path(), LINE, quick()) {
+        Err(SerialError::Held { pids, .. }) => assert!(pids.is_empty(), "{pids:?}"),
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("an exclusive open took a line another discipline holds"),
+    }
+    let relaxed = SerialOptions {
+        exclusive: false,
+        ..quick()
+    };
+    let task = open(pty.path(), LINE, relaxed).expect("a relaxed open");
+    within(task.stop()).await;
+}
+
+#[tokio::test]
+async fn a_read_only_port_s_control_flags_are_set_from_scratch() {
+    let pty = Pty::new();
+    let slave = seeded_with_modem_control(&pty.path());
+    let task = open(pty.path(), LINE, quick()).expect("open");
+    assert_control_flags(slave.as_fd(), RAW_EIGHT_N_ONE, SPEED_BITS);
+    assert_no_line_processing(slave.as_fd());
+    within(task.stop()).await;
+}
+
+async fn drain(pty: &mut Pty) -> usize {
+    let mut got = 0;
+    let mut quiet_since = Instant::now();
+    loop {
+        let mut buf = [0; OUTPUT_CHUNK];
+        match pty.master.read(&mut buf) {
+            Ok(n) => {
+                got += n;
+                quiet_since = Instant::now();
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                if quiet_since.elapsed() >= DRAINED_AFTER {
+                    return got;
+                }
+                sleep(DRAIN_POLL).await;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn bytes_received_before_a_read_only_open_are_not_read_after_it() {
+    let mut pty = Pty::new();
+    let _other_holder = common::reopen(&pty.path()).expect("reopen");
+    pty.send(STALE);
+    sleep(SETTLE).await;
+    let mut task = open(pty.path(), LINE, quick()).expect("open");
+    connected(&mut task).await;
+    pty.send(FRESH);
+    assert_eq!(read_exactly(&mut task, FRESH.len()).await, FRESH);
+    within(task.stop()).await;
+}
+
+#[tokio::test]
+async fn a_read_only_open_keeps_output_another_holder_queued() {
+    let mut pty = Pty::new();
+    let (_holder, queued) = queued_output(&pty.path());
+
+    let task = open(pty.path(), LINE, quick()).expect("open");
+    assert_eq!(within(drain(&mut pty)).await, queued);
+    within(task.stop()).await;
 }
 
 #[tokio::test]
@@ -346,6 +373,56 @@ async fn without_exclusive_a_second_open_succeeds() {
     let second = open(path(&pty.slave), LINE, relaxed).expect("second open");
     within(first.stop()).await;
     within(second.stop()).await;
+}
+
+fn racing() -> SerialOptions {
+    SerialOptions {
+        reopen: Some(RACE_REOPEN),
+        reopen_max: RACE_REOPEN,
+        ..waiting()
+    }
+}
+
+async fn race_a_reopen(name: &str, end: impl AsyncFn(SerialTask, &mut Pty)) {
+    let dir = std::env::temp_dir().join(format!("wslib-serial-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let link = dir.join("tty");
+    for _ in 0..RACES {
+        let _ = std::fs::remove_file(&link);
+        let mut pty = Pty::new();
+        let mut task = open(path(&link), LINE, racing()).expect("open");
+        let absent = next(&mut task).await;
+        assert!(
+            matches!(absent, SerialEvent::Disconnected { .. }),
+            "{absent:?}"
+        );
+        symlink(&pty.slave, &link).expect("symlink");
+        end(task, &mut pty).await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_stop_racing_a_reopen_returns_with_the_line_closed() {
+    race_a_reopen("stop-race", async |task, pty| {
+        within(task.stop()).await;
+        assert!(pty.slave_closed(), "a reopened port outlived stop");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_drop_racing_a_reopen_closes_the_line() {
+    race_a_reopen("drop-race", async |task, pty| {
+        drop(task);
+        within(async {
+            while !pty.slave_closed() {
+                sleep(CLOSE_POLL).await;
+            }
+        })
+        .await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -556,9 +633,14 @@ async fn a_read_only_port_refuses_writes_and_control_lines() {
 /// which a pty refuses with `ENOTTY`.
 #[cfg(all(feature = "write", target_os = "linux"))]
 mod writes {
-    use std::{fs::OpenOptions, time::Instant};
+    use std::{
+        fs::{File, OpenOptions},
+        io::Read,
+        os::fd::AsRawFd,
+        time::Instant,
+    };
 
-    use wslib_serial::{Access, SerialWriter, WriteRefused};
+    use wslib_serial::{Access, SerialPort, SerialWriter, WriteRefused};
 
     use super::*;
 
@@ -655,11 +737,7 @@ mod writes {
         let pty = Pty::new();
         let mut first = open(path(&pty.slave), LINE, read_write()).expect("open");
         connected(&mut first).await;
-        match open(path(&pty.slave), LINE, read_write()) {
-            Err(SerialError::Open { .. }) => {}
-            Err(other) => panic!("{other:?}"),
-            Ok(_) => panic!("a second open got past the exclusive open"),
-        }
+        assert_held(open(path(&pty.slave), LINE, read_write()));
         within(first.stop()).await;
 
         let shared = SerialOptions {
@@ -670,6 +748,42 @@ mod writes {
         let second = open(path(&pty.slave), LINE, shared).expect("second open");
         within(first.stop()).await;
         within(second.stop()).await;
+    }
+
+    fn assert_held<T>(opened: Result<T, SerialError>) {
+        match opened {
+            Err(SerialError::Held { pids, .. }) => assert!(pids.is_empty(), "{pids:?}"),
+            Err(other) => panic!("expected Held, got {other:?}"),
+            Ok(_) => panic!("opened a line another holder claimed"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_serial_port_on_a_line_an_exclusive_task_holds_is_held() {
+        let pty = Pty::new();
+        let mut tap = open(pty.path(), LINE, quick()).expect("open");
+        connected(&mut tap).await;
+        for exclusive in [true, false] {
+            let options = SerialOptions {
+                exclusive,
+                ..read_write()
+            };
+            assert_held(SerialPort::open(&pty.path(), LINE, &options));
+        }
+        within(tap.stop()).await;
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_device_returns_a_held_line_at_once() {
+        let pty = Pty::new();
+        let mut tap = open(pty.path(), LINE, quick()).expect("open");
+        connected(&mut tap).await;
+        let options = SerialOptions {
+            wait_for_device: true,
+            ..read_write()
+        };
+        assert_held(open(pty.path(), LINE, options));
+        within(tap.stop()).await;
     }
 
     #[tokio::test]

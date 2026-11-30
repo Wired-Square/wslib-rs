@@ -10,12 +10,14 @@ use std::{io, time::Duration, time::SystemTime};
 
 use tokio::{
     sync::mpsc,
-    task::JoinHandle,
+    task::{JoinError, JoinHandle, spawn_blocking},
     time::{Instant, sleep_until},
 };
 use wslib_backoff::Backoff;
 
-use crate::{LineSettings, Parity};
+#[cfg(unix)]
+use crate::ClaimError;
+use crate::LineSettings;
 
 #[cfg(any(windows, feature = "write"))]
 mod blocking;
@@ -45,9 +47,12 @@ pub enum Access {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SerialOptions {
     pub access: Access,
-    /// Refuse any later open of the line while it is held: `TIOCEXCL` on Linux
-    /// and macOS, and serialport's `flock` as well for `ReadWrite`. Windows
-    /// always opens a port exclusively.
+    /// On Linux and macOS, claim the line: scan for processes already holding it
+    /// (Linux only, as far as `/proc` can be read), take an exclusive `flock`,
+    /// and set `TIOCEXCL`. A first open that finds a holder is refused at once with
+    /// [`SerialError::Held`], and a reopen retries; so a host service that
+    /// briefly opens new serial devices to probe them can refuse an open made
+    /// while it probes. Windows always opens a port exclusively.
     pub exclusive: bool,
     /// The most one read returns.
     pub read_buffer: usize,
@@ -103,6 +108,14 @@ pub enum SerialEvent {
 pub enum SerialError {
     #[error("cannot open {path}")]
     Open { path: String, source: io::Error },
+    /// Another process holds the port; `pids` names those a scan saw, and is empty when the
+    /// kernel refused the open because of a holder: its lock, its exclusive flag, `EBUSY` from
+    /// the open, or a line discipline it attached.
+    #[error("{path} is held by another process")]
+    Held { path: String, pids: Vec<u32> },
+    /// Who holds the port could not be checked, so an exclusive open was refused.
+    #[error("cannot tell who holds {path}")]
+    Unchecked { path: String, source: io::Error },
     #[error("{0} baud is not supported")]
     UnsupportedBaud(u32),
     #[error("invalid line settings: {0:?}")]
@@ -133,8 +146,10 @@ pub struct SerialTask {
 }
 
 /// Opens the port now, on the caller's task, then spawns the task that reads
-/// it, which `wait_for_device` leaves a missing port to. Panics outside a
-/// tokio runtime.
+/// it, which `wait_for_device` leaves a missing port to. With `exclusive` on
+/// Linux the open scans every process's open descriptors for a holder of the
+/// line, and blocks the caller for as long as that takes; a reopen runs on the
+/// blocking pool. Panics outside a tokio runtime.
 pub fn open(
     path: impl Into<String>,
     line: LineSettings,
@@ -190,6 +205,19 @@ impl Drop for SerialTask {
     }
 }
 
+#[cfg(unix)]
+impl From<ClaimError> for SerialError {
+    fn from(error: ClaimError) -> Self {
+        match error {
+            ClaimError::Held { path, pids } => Self::Held { path, pids },
+            ClaimError::Unchecked { path, source } => Self::Unchecked { path, source },
+            ClaimError::Open { path, source } => Self::Open { path, source },
+            ClaimError::UnsupportedBaud(baud) => Self::UnsupportedBaud(baud),
+            ClaimError::InvalidSettings { settings, .. } => Self::InvalidSettings(settings),
+        }
+    }
+}
+
 impl SerialError {
     /// ENOENT or ENODEV: no port at the path.
     fn absent(&self) -> bool {
@@ -204,9 +232,14 @@ impl SerialError {
     }
 }
 
-fn check(line: LineSettings) -> Result<(), SerialError> {
-    line.validate()
-        .map_err(|_| SerialError::InvalidSettings(line))
+fn finished<T>(joined: Result<T, JoinError>) -> Result<T, SerialError> {
+    joined.map_err(|e| {
+        if e.is_panic() {
+            SerialError::Panicked
+        } else {
+            SerialError::Cancelled
+        }
+    })
 }
 
 enum Port {
@@ -346,7 +379,7 @@ impl Task {
                     () = sleep_until(until) => break,
                 }
             }
-            match Port::open(&self.path, self.line, &self.options) {
+            match self.open_off_thread().await {
                 Ok(port) => {
                     self.failures = 0;
                     self.backoff.reset();
@@ -355,6 +388,11 @@ impl Task {
                 Err(e) => error = e,
             }
         }
+    }
+
+    async fn open_off_thread(&self) -> Result<Port, SerialError> {
+        let (path, line, options) = (self.path.clone(), self.line, self.options.clone());
+        finished(spawn_blocking(move || Port::open(&path, line, &options)).await)?
     }
 
     /// Waits for room in the queue, serving writes meanwhile; false once the
@@ -382,8 +420,17 @@ fn futures_are_send(mut task: SerialTask) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::mpsc as std_mpsc;
 
+    use tokio::runtime::Builder;
+
+    use super::*;
+    #[cfg(unix)]
+    use crate::InvalidLineSettings;
+    #[cfg(any(unix, feature = "write"))]
+    use crate::Parity;
+
+    #[cfg(any(unix, feature = "write"))]
     fn line(data_bits: u8, stop_bits: u8) -> LineSettings {
         LineSettings {
             baud: 9600,
@@ -391,6 +438,51 @@ mod tests {
             parity: Parity::None,
             stop_bits,
         }
+    }
+
+    fn panicked<T: Send + 'static>() -> Result<T, JoinError> {
+        Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                spawn_blocking(|| -> T { panic!("a blocking call panicked") }).await
+            })
+    }
+
+    fn cancelled() -> Result<(), JoinError> {
+        let runtime = Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (release, held) = std_mpsc::channel::<()>();
+            let busy = spawn_blocking(move || held.recv());
+            let queued = spawn_blocking(|| ());
+            queued.abort();
+            release.send(()).unwrap();
+            busy.await.unwrap().unwrap();
+            queued.await
+        })
+    }
+
+    #[test]
+    fn a_blocking_call_that_panicked_is_panicked_and_one_cancelled_is_cancelled() {
+        assert!(matches!(
+            finished(panicked::<()>()),
+            Err(SerialError::Panicked)
+        ));
+        let cancelled = finished(cancelled());
+        assert!(
+            matches!(cancelled, Err(SerialError::Cancelled)),
+            "{cancelled:?}"
+        );
+    }
+
+    #[test]
+    fn a_blocking_call_that_returned_is_its_result() {
+        let runtime = Builder::new_current_thread().build().unwrap();
+        let joined = runtime.block_on(async { spawn_blocking(|| 1).await });
+        assert_eq!(finished(joined).unwrap(), 1);
     }
 
     #[test]
@@ -417,6 +509,72 @@ mod tests {
         assert!(open(io::Error::from_raw_os_error(libc::ENODEV)).absent());
         assert!(!open(io::ErrorKind::PermissionDenied.into()).absent());
         assert!(!SerialError::Closed.absent());
+        let held = SerialError::Held {
+            path: "/dev/ttyUSB0".into(),
+            pids: vec![1],
+        };
+        assert!(!held.absent());
+        let unchecked = SerialError::Unchecked {
+            path: "/dev/ttyUSB0".into(),
+            source: io::ErrorKind::NotFound.into(),
+        };
+        assert!(!unchecked.absent());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_error_becomes_the_serial_error_of_the_same_kind() {
+        const PATH: &str = "/dev/ttyUSB0";
+        const HOLDER: u32 = 4242;
+        const BAUD: u32 = 12_345;
+
+        let held = SerialError::from(ClaimError::Held {
+            path: PATH.into(),
+            pids: vec![HOLDER],
+        });
+        assert!(
+            matches!(&held, SerialError::Held { path, pids } if path == PATH && *pids == [HOLDER]),
+            "{held:?}"
+        );
+        assert_eq!(
+            held.to_string(),
+            format!("{PATH} is held by another process")
+        );
+        let opened = SerialError::from(ClaimError::Open {
+            path: PATH.into(),
+            source: io::ErrorKind::PermissionDenied.into(),
+        });
+        assert!(
+            matches!(&opened, SerialError::Open { path, source } if path == PATH && source.kind() == io::ErrorKind::PermissionDenied),
+            "{opened:?}"
+        );
+        let unchecked = SerialError::from(ClaimError::Unchecked {
+            path: PATH.into(),
+            source: io::Error::from_raw_os_error(libc::ENOSYS),
+        });
+        assert!(
+            matches!(&unchecked, SerialError::Unchecked { path, source } if path == PATH && source.raw_os_error() == Some(libc::ENOSYS)),
+            "{unchecked:?}"
+        );
+        assert_eq!(
+            unchecked.to_string(),
+            format!("cannot tell who holds {PATH}")
+        );
+        let baud = SerialError::from(ClaimError::UnsupportedBaud(BAUD));
+        assert!(
+            matches!(baud, SerialError::UnsupportedBaud(BAUD)),
+            "{baud:?}"
+        );
+        const BAD_DATA_BITS: u8 = 9;
+        let bad = line(BAD_DATA_BITS, 1);
+        let invalid = SerialError::from(ClaimError::InvalidSettings {
+            settings: bad,
+            source: InvalidLineSettings::DataBits(BAD_DATA_BITS),
+        });
+        assert!(
+            matches!(invalid, SerialError::InvalidSettings(l) if l == bad),
+            "{invalid:?}"
+        );
     }
 
     #[test]
@@ -490,17 +648,5 @@ mod tests {
             "{reopened:?}"
         );
         running.abort();
-    }
-
-    #[test]
-    fn five_to_eight_data_bits_and_one_or_two_stop_bits_are_valid() {
-        for data_bits in 5..=8 {
-            for stop_bits in 1..=2 {
-                assert!(check(line(data_bits, stop_bits)).is_ok());
-            }
-        }
-        for bad in [line(4, 1), line(9, 1), line(8, 0), line(8, 3)] {
-            assert!(matches!(check(bad), Err(SerialError::InvalidSettings(l)) if l == bad));
-        }
     }
 }

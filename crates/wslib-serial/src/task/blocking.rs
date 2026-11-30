@@ -5,9 +5,10 @@
 use std::{io, mem, time::Duration};
 
 use serialport::{DataBits, FlowControl, StopBits};
-use tokio::task::{JoinError, JoinHandle, spawn_blocking};
+use tokio::task::{JoinHandle, spawn_blocking};
 
-use super::{LineSettings, Parity, SerialError, SerialOptions, check};
+use super::{LineSettings, SerialError, SerialOptions, finished};
+use crate::Parity;
 
 const READ_TIMEOUT: Duration = Duration::from_millis(50);
 
@@ -62,10 +63,17 @@ impl SerialPort {
             .timeout(READ_TIMEOUT);
         #[cfg(unix)]
         let builder = builder.exclusive(options.exclusive);
-        let port = builder.open().map_err(|e| SerialError::Open {
-            path: path.to_owned(),
-            source: e.into(),
-        })?;
+        #[cfg(unix)]
+        let port: Boxed = {
+            let open = || builder.open_native().map_err(|e| refused(path, e));
+            Box::new(if options.exclusive {
+                crate::claim::unheld(path, open)
+            } else {
+                open()
+            }?)
+        };
+        #[cfg(not(unix))]
+        let port = builder.open().map_err(|e| refused(path, e))?;
         Ok(Self {
             state: State::Idle(port),
             unread: None,
@@ -146,7 +154,8 @@ impl SerialPort {
     }
 
     /// A second handle on the idle port, for a write that can't wait for a read.
-    /// It shares the port's settings, so it must not change them.
+    /// It shares the port's settings, so it must not change them, and on Unix
+    /// dropping it clears the port's exclusive flag.
     #[cfg(feature = "write")]
     pub fn try_clone(&self) -> io::Result<Box<dyn io::Write + Send>> {
         let State::Idle(port) = &self.state else {
@@ -210,14 +219,23 @@ impl SerialPort {
     }
 }
 
-fn finished<T>(joined: Result<T, JoinError>) -> Result<T, SerialError> {
-    joined.map_err(|e| {
-        if e.is_panic() {
-            SerialError::Panicked
-        } else {
-            SerialError::Cancelled
-        }
-    })
+fn refused(path: &str, error: serialport::Error) -> SerialError {
+    match error.kind() {
+        #[cfg(unix)]
+        serialport::ErrorKind::NoDevice => SerialError::Held {
+            path: path.to_owned(),
+            pids: Vec::new(),
+        },
+        _ => SerialError::Open {
+            path: path.to_owned(),
+            source: error.into(),
+        },
+    }
+}
+
+fn check(line: LineSettings) -> Result<(), SerialError> {
+    line.validate()
+        .map_err(|_| SerialError::InvalidSettings(line))
 }
 
 fn read_once(mut port: Boxed, len: usize) -> (Boxed, io::Result<Vec<u8>>) {
@@ -236,8 +254,6 @@ pub(super) mod tests {
         sync::mpsc,
     };
 
-    use tokio::runtime::Builder;
-
     use super::*;
 
     const LINE: LineSettings = LineSettings {
@@ -247,49 +263,21 @@ pub(super) mod tests {
         stop_bits: 1,
     };
 
-    fn panicked<T: Send + 'static>() -> Result<T, JoinError> {
-        Builder::new_current_thread()
-            .build()
-            .unwrap()
-            .block_on(async {
-                spawn_blocking(|| -> T { panic!("a blocking call panicked") }).await
-            })
-    }
-
-    fn cancelled() -> Result<(), JoinError> {
-        let runtime = Builder::new_current_thread()
-            .max_blocking_threads(1)
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let (release, held) = mpsc::channel::<()>();
-            let busy = spawn_blocking(move || held.recv());
-            let queued = spawn_blocking(|| ());
-            queued.abort();
-            release.send(()).unwrap();
-            busy.await.unwrap().unwrap();
-            queued.await
-        })
-    }
-
     #[test]
-    fn a_blocking_call_that_panicked_is_panicked_and_one_cancelled_is_cancelled() {
-        assert!(matches!(
-            finished(panicked::<()>()),
-            Err(SerialError::Panicked)
-        ));
-        let cancelled = finished(cancelled());
-        assert!(
-            matches!(cancelled, Err(SerialError::Cancelled)),
-            "{cancelled:?}"
-        );
-    }
-
-    #[test]
-    fn a_blocking_call_that_returned_is_its_result() {
-        let runtime = Builder::new_current_thread().build().unwrap();
-        let joined = runtime.block_on(async { spawn_blocking(|| 1).await });
-        assert_eq!(finished(joined).unwrap(), 1);
+    fn five_to_eight_data_bits_and_one_or_two_stop_bits_are_valid() {
+        let line = |data_bits, stop_bits| LineSettings {
+            data_bits,
+            stop_bits,
+            ..LINE
+        };
+        for data_bits in 5..=8 {
+            for stop_bits in 1..=2 {
+                assert!(check(line(data_bits, stop_bits)).is_ok());
+            }
+        }
+        for bad in [line(4, 1), line(9, 1), line(8, 0), line(8, 3)] {
+            assert!(matches!(check(bad), Err(SerialError::InvalidSettings(l)) if l == bad));
+        }
     }
 
     struct Fake(Option<mpsc::Sender<Vec<u8>>>);

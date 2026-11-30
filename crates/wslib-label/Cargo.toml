@@ -1,7 +1,7 @@
 [package]
 name = "wslib-label"
 version = "0.1.0"
-description = "Labels of text and QR codes composed into a 1-bit raster."
+description = "Labels of text and QR codes composed into a 1-bit raster, and a label printer trait."
 readme = "README.md"
 edition.workspace = true
 rust-version.workspace = true
@@ -21,3 +21,9 @@ ttf-parser = { version = "0.25.1", default-features = false, features = ["std", 
 
 [dev-dependencies]
 rqrr = { version = "0.11.0", default-features = false }
+serde_json = "1.0.85"
+tokio = { version = "1.53.3", default-features = false, features = ["macros", "rt", "time"] }
+
+[[test]]
+name = "serde"
+required-features = ["serde"]

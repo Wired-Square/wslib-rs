@@ -8917,6 +8917,8 @@ dependencies = [
  "qrcode",
  "rqrr",
  "serde",
+ "serde_json",
+ "tokio",
  "ttf-parser",
 ]
 

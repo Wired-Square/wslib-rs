@@ -1,15 +1,19 @@
 //! A label as a row of text, QR codes and gaps, composed into a 1-bit raster
-//! on a printer's media.
+//! on a printer's media, and the [`Printer`] that prints it.
 
 mod compose;
 mod font;
 mod label;
 mod media;
+mod printer;
 mod qr;
 mod raster;
+mod session;
 
 pub use compose::{ComposeError, compose};
 pub use label::{Align, Element, Label, Text, TextHeight};
 pub use media::Media;
+pub use printer::{Cut, Failure, FailureKind, JobSent, Phase, Printed, Printer};
 pub use qr::{ErrorCorrection, Qr};
 pub use raster::{OutOfBounds, Raster, RasterTooLong};
+pub use session::{Held, Session};

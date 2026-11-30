@@ -55,6 +55,7 @@ appliance chassis and every app beside it.
 | `wslib-http-server`      | HTTP, TLS and a redirect listener, bounded and drained        |
 | `wslib-instruments`      | Blocking bench-instrument probes: a 121GW, a WiredReflow      |
 | `wslib-isotp`            | ISO-TP on CAN and CAN FD: codec, link, tap, detection, a peer |
+| `wslib-label`†           | Labels: text and QR codes, a printer trait, P-touch over USB  |
 | `wslib-mcp`              | Hosting layer for tools-only MCP servers over rmcp            |
 | `wslib-mcu-flash`        | ESP32 and STM32 flashing: tty lookup, images, six backends    |
 | `wslib-mcumgr`           | SMP (mcumgr): image upload, test and confirm, files, UDP, BLE |
@@ -85,7 +86,8 @@ appliance chassis and every app beside it.
 † marks a crate that ships non-Rust sources, and says so at the top of its own
 README. `wslib-appliance-xtask` ships shell build scripts, Debian maintainer
 scripts, a systemd unit and a Dockerfile, as templates it renders into a
-product.
+product. `wslib-label` ships the font it sets text in, under the SIL Open Font
+Licence.
 
 ## Using a crate
 

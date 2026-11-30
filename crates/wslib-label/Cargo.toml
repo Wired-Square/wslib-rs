@@ -1,7 +1,7 @@
 [package]
 name = "wslib-label"
 version = "0.1.0"
-description = "Labels of text and QR codes composed into a 1-bit raster, and a label printer trait."
+description = "Labels of text and QR codes composed into a 1-bit raster, a label printer trait, the Brother P-touch raster protocol sans-io, and a P-touch printer over USB."
 readme = "README.md"
 edition.workspace = true
 rust-version.workspace = true
@@ -12,12 +12,17 @@ publish = ["wired-square"]
 
 [features]
 serde = ["dep:serde"]
+transport = ["dep:nusb", "dep:tokio"]
 
 [dependencies]
 fontdue = { version = "0.9.5", default-features = false, features = ["std"] }
 qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 serde = { version = "1.0.228", default-features = false, features = ["derive"], optional = true }
 ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "opentype-layout"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+nusb = { version = "0.2.7", default-features = false, features = ["tokio"], optional = true }
+tokio = { version = "1.53.3", default-features = false, features = ["time"], optional = true }
 
 [dev-dependencies]
 rqrr = { version = "0.11.0", default-features = false }
@@ -27,3 +32,7 @@ tokio = { version = "1.53.3", default-features = false, features = ["macros", "r
 [[test]]
 name = "serde"
 required-features = ["serde"]
+
+[[example]]
+name = "print"
+required-features = ["transport"]

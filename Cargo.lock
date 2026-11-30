@@ -8914,6 +8914,7 @@ name = "wslib-label"
 version = "0.1.0"
 dependencies = [
  "fontdue",
+ "nusb 0.2.7",
  "qrcode",
  "rqrr",
  "serde",

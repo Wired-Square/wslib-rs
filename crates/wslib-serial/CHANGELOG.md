@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.2.1
+
+Added:
+
+- Feature `claim` (Unix): `ClaimedPort`, a blocking read-write port with
+  exclusive access, and `ClaimError`, `PortError` and `Scan`. Exclusive
+  access is a scan of `/proc` for other holders (Linux), `flock(LOCK_EX)` and
+  `TIOCEXCL`. Reads and writes take a deadline; `inherit` hands the port to a
+  child process. `task` enables `claim`.
+- `SerialError::Held` (the port is in use) and `SerialError::Unchecked`
+  (whether it is in use could not be determined), and
+  `From<ClaimError> for SerialError`.
+- `LineSettings::eight_n_one`.
+
+Changed:
+
+- `SerialOptions::exclusive` now takes exclusive access as `ClaimedPort`
+  does. On the read-only port it adds the scan and `flock` to `TIOCEXCL`;
+  `SerialPort` adds the scan. On Linux this needs `statx` (Linux 4.11);
+  without it an exclusive open fails as `Unchecked`.
+- A port in use is now `Held`, where it was `Open` with `EBUSY` (read-only
+  port) or `Open` with `NotFound` (`SerialPort`, which `wait_for_device`
+  waited on as if unplugged). A first open returns `Held` at once; a reopen
+  retries it.
+- An exclusive read-only port clears `TIOCEXCL` when it closes.
+- An exclusive read-only port and a non-exclusive `SerialPort` on the same
+  device now refuse each other (exclusive and shared `flock`).
+- The read-only port sets every termios flag from scratch instead of keeping
+  what `cfmakeraw` leaves: input parity checking (`INPCK`) is off, `HUPCL` is
+  clear so closing no longer drops DTR, and on macOS a break is now delivered
+  rather than ignored (`IGNBRK`).
+- A reopen runs on the blocking pool. After a `SerialTask` is dropped
+  mid-reopen the port is closed when that open finishes; use `stop().await`
+  to wait for it.
+
 ## 0.2.0
 
 - `From<LineSettingsError> for String` is gone, so `?` keeps a

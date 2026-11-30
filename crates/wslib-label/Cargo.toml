@@ -1,0 +1,23 @@
+[package]
+name = "wslib-label"
+version = "0.1.0"
+description = "Labels of text and QR codes composed into a 1-bit raster."
+readme = "README.md"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT AND OFL-1.1"
+authors.workspace = true
+repository.workspace = true
+publish = ["wired-square"]
+
+[features]
+serde = ["dep:serde"]
+
+[dependencies]
+fontdue = { version = "0.9.5", default-features = false, features = ["std"] }
+qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
+serde = { version = "1.0.228", default-features = false, features = ["derive"], optional = true }
+ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "opentype-layout"] }
+
+[dev-dependencies]
+rqrr = { version = "0.11.0", default-features = false }

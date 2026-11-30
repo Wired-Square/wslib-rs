@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+- `Monitors::pause` returns a `Paused` guard that ends the pause when
+  dropped; `Monitors::resume` is removed. Hold the guard for the flash. A
+  `pause` cancelled at any point leaves no pause behind.
+- A port never runs two readers: a pause that ends while the line is still
+  closing waits for the close. This holds per port; a `subscribe` while a
+  `release` or `revoke` is closing the line creates a new port that can open
+  it before the close finishes.
+- A port's reader runs on its first subscriber's tokio runtime, which must
+  outlive the port. `pause` now runs on any executor; `subscribe` panics
+  outside a tokio runtime even when the port is already open.
+- `test-support`: `FakePorts::hold_closes` and `FakePorts::most_open`.
+
 ## 0.3.2
 
 - A state message's cause is written with wslib-error's `Chain`. A cause that

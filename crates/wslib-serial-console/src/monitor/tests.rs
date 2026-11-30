@@ -7,6 +7,7 @@ use crate::test_support::{FakeDevice, FakePorts, StopReaders, WRITES_REFUSED, Wi
 
 const PATH: &str = "/dev/ttyACM0";
 const WAIT: Duration = Duration::from_secs(5);
+const CANCELS: usize = 3;
 
 fn quick() -> MonitorOptions {
     MonitorOptions {
@@ -56,6 +57,15 @@ async fn quiet(subscription: &mut Subscription, wanted: impl Fn(&Update) -> bool
     })
     .await
     .is_err()
+}
+
+async fn closed(device: &FakeDevice) {
+    within(async {
+        while !device.is_closed() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
 }
 
 fn bytes(update: Update) -> Vec<u8> {
@@ -365,7 +375,7 @@ async fn a_flash_pauses_every_console_refuses_input_and_resumes_them_on_the_port
     let mut alex = console("alex").await;
     let mut olive = console("olive").await;
 
-    within(monitors.pause(&key)).await;
+    let flash = within(monitors.pause(&key)).await;
     assert!(first.is_closed(), "the port is closed once pause returns");
     reaches(&mut alex, MonitorState::Paused).await;
     reaches(&mut olive, MonitorState::Paused).await;
@@ -395,7 +405,7 @@ async fn a_flash_pauses_every_console_refuses_input_and_resumes_them_on_the_port
 
     drop(first);
     let mut replugged = ports.plug_usb("/dev/ttyACM1", "0042");
-    monitors.resume(&key);
+    drop(flash);
     let reading = until(&mut alex, |u| {
         matches!(
             u,
@@ -426,22 +436,183 @@ async fn a_port_stays_paused_until_every_flash_on_it_is_done() {
     let _first = bench.plug();
     let mut console = bench.console("alex").await;
 
-    within(bench.monitors.pause(&path())).await;
-    within(bench.monitors.pause(&path())).await;
+    let flash = within(bench.monitors.pause(&path())).await;
+    let other = within(bench.monitors.pause(&path())).await;
     let _second = bench.plug();
-    bench.monitors.resume(&path());
+    drop(flash);
     assert!(matches!(
         bench.monitors.write(&path(), b"x".to_vec(), None),
         Err(Refusal::Paused(_))
     ));
-    bench.monitors.resume(&path());
+    assert!(
+        quiet(&mut console, |u| matches!(
+            u,
+            Update::State {
+                state: MonitorState::Opening,
+                ..
+            }
+        ))
+        .await
+    );
+    drop(other);
     reaches(&mut console, MonitorState::Reading).await;
+}
+
+async fn pause_dropped_while_closing(bench: &Bench, device: &FakeDevice) {
+    bench.ports.hold_closes(true);
+    let key = path();
+    let mut pausing = std::pin::pin!(bench.monitors.pause(&key));
+    within(async {
+        tokio::select! {
+            _ = &mut pausing => panic!("pause returned while its close was held"),
+            () = closed(device) => {}
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_pause_dropped_before_it_returns_leaves_no_pause_behind() {
+    let bench = Bench::new();
+    let first = bench.plug();
+    let mut console = bench.console("alex").await;
+    let mut second = bench.plug();
+
+    pause_dropped_while_closing(&bench, &first).await;
+    bench.ports.hold_closes(false);
+    reaches(&mut console, MonitorState::Reading).await;
+    bench
+        .monitors
+        .write(&path(), b"y".to_vec(), None)
+        .expect("input is taken");
+    assert_eq!(within(second.read(1)).await, b"y");
+    assert_eq!(bench.ports.most_open(), 1);
+
+    assert_eq!(within(bench.monitors.release(&path())).await, Ok(true));
+    let mut late = bench.monitors.subscribe(path(), None, Bounds::default());
+    let first = within(late.next()).await;
+    assert!(
+        matches!(first, Some(Update::State { state, .. }) if state != MonitorState::Paused),
+        "{first:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_pause_ended_while_its_line_is_closing_reopens_it_only_once_closed() {
+    let bench = Bench::new();
+    let first = bench.plug();
+    let mut console = bench.console("alex").await;
+    let _second = bench.plug();
+
+    pause_dropped_while_closing(&bench, &first).await;
+    assert!(
+        quiet(&mut console, |u| matches!(
+            u,
+            Update::State {
+                state: MonitorState::Opening,
+                ..
+            }
+        ))
+        .await
+    );
+    bench.ports.hold_closes(false);
+    reaches(&mut console, MonitorState::Reading).await;
+    assert_eq!(bench.ports.most_open(), 1);
+}
+
+#[tokio::test]
+async fn a_pause_dropped_off_the_runtime_still_reopens_the_port() {
+    let bench = Bench::new();
+    let _first = bench.plug();
+    let mut console = bench.console("alex").await;
+    let flash = within(bench.monitors.pause(&path())).await;
+    let _second = bench.plug();
+
+    std::thread::spawn(move || drop(flash))
+        .join()
+        .expect("the pause ended without a runtime");
+    reaches(&mut console, MonitorState::Reading).await;
+}
+
+#[tokio::test]
+async fn a_pause_outliving_its_monitors_ends_quietly() {
+    let ports = FakePorts::default();
+    let monitors = ports.monitors(quick());
+    let _device = ports.plug(PATH);
+    let mut console = monitors.subscribe(path(), None, Bounds::default());
+    reaches(&mut console, MonitorState::Reading).await;
+    let flash = within(monitors.pause(&path())).await;
+    let _again = ports.plug(PATH);
+    drop(monitors);
+    drop(flash);
+    let next = until(&mut console, |u| match u {
+        Update::End(_) => true,
+        Update::State { state, .. } => *state != MonitorState::Paused,
+        _ => false,
+    })
+    .await;
+    assert_eq!(next, Update::End(EndReason::Released));
+}
+
+#[tokio::test]
+async fn a_pause_ended_after_the_runtime_it_ran_on_is_gone_still_reopens_the_port() {
+    let bench = Bench::new();
+    let _first = bench.plug();
+    let mut console = bench.console("alex").await;
+    let _second = bench.plug();
+    let monitors = bench.monitors.clone();
+    let ended = within(tokio::task::spawn_blocking(move || {
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a runtime");
+            let flash = runtime.block_on(monitors.pause(&path()));
+            drop(runtime);
+            drop(flash);
+        })
+        .join()
+    }))
+    .await
+    .expect("the thread was joined");
+    assert!(ended.is_ok(), "the pause ended off every runtime");
+    reaches(&mut console, MonitorState::Reading).await;
+}
+
+#[tokio::test]
+async fn a_pause_dropped_before_the_reader_sees_it_leaves_the_line_to_that_reader() {
+    let bench = Bench::new();
+    let mut first = bench.plug();
+    let mut console = bench.console("alex").await;
+    let _second = bench.plug();
+
+    let key = path();
+    for _ in 0..CANCELS {
+        let mut pausing = Box::pin(bench.monitors.pause(&key));
+        std::future::poll_fn(|cx| {
+            assert!(pausing.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(pausing);
+        bench
+            .monitors
+            .write(&key, b"x".to_vec(), None)
+            .expect("the line is still read");
+        assert_eq!(within(first.read(1)).await, b"x");
+    }
+    assert_eq!(bench.monitors.port(&key).unwrap().readers(), 1);
+
+    let flash = within(bench.monitors.pause(&key)).await;
+    assert!(first.is_closed());
+    drop(flash);
+    reaches(&mut console, MonitorState::Reading).await;
+    assert_eq!(bench.ports.most_open(), 1);
 }
 
 #[tokio::test]
 async fn a_port_first_subscribed_during_a_flash_opens_when_it_ends() {
     let bench = Bench::new();
-    within(bench.monitors.pause(&path())).await;
+    let flash = within(bench.monitors.pause(&path())).await;
     let mut console = bench.monitors.subscribe(path(), None, Bounds::default());
     let first = within(console.next()).await;
     assert_eq!(
@@ -453,7 +624,7 @@ async fn a_port_first_subscribed_during_a_flash_opens_when_it_ends() {
     );
 
     let _device = bench.plug();
-    bench.monitors.resume(&path());
+    drop(flash);
     reaches(&mut console, MonitorState::Reading).await;
 }
 
@@ -639,7 +810,7 @@ async fn release_is_refused_while_a_flash_has_the_port() {
     let bench = Bench::new();
     let _device = bench.plug();
     let _console = bench.console("alex").await;
-    within(bench.monitors.pause(&path())).await;
+    let _flash = within(bench.monitors.pause(&path())).await;
     assert_eq!(
         within(bench.monitors.release(&path())).await,
         Err(Refusal::Paused(path()))
@@ -653,9 +824,9 @@ async fn a_port_is_monitored_from_its_first_subscribe_until_released() {
     assert!(!bench.monitors.is_monitored(&path()));
     drop(bench.console("alex").await);
     assert!(bench.monitors.is_monitored(&path()));
-    within(bench.monitors.pause(&path())).await;
+    let flash = within(bench.monitors.pause(&path())).await;
     assert!(bench.monitors.is_monitored(&path()));
-    bench.monitors.resume(&path());
+    drop(flash);
     within(bench.monitors.release(&path())).await.unwrap();
     assert!(!bench.monitors.is_monitored(&path()));
 }
@@ -665,7 +836,7 @@ async fn revoke_ends_every_subscription_with_its_reason_and_closes_the_port_even
     let bench = Bench::new();
     let device = bench.plug();
     let mut console = bench.console("alex").await;
-    within(bench.monitors.pause(&path())).await;
+    let _flash = within(bench.monitors.pause(&path())).await;
 
     assert!(within(bench.monitors.revoke(&path(), "handed to an app")).await);
     until(&mut console, |u| *u == Update::End(EndReason::Released)).await;
@@ -697,12 +868,7 @@ async fn closing_when_idle_lets_go_of_the_line_keeps_the_ring_and_reopens_for_th
     until(&mut console, |u| matches!(u, Update::Output { .. })).await;
 
     drop(console);
-    within(async {
-        while !device.is_closed() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
+    closed(&device).await;
     assert_eq!(monitors.monitored()[0].open, None);
 
     let device = ports.plug(PATH);

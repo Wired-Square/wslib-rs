@@ -118,7 +118,7 @@ impl Link {
         match self {
             Self::Serial(_, task) => task.stop().await,
             #[cfg(any(test, feature = "test-support"))]
-            Self::Fake(_) => {}
+            Self::Fake(link) => link.close().await,
         }
     }
 }

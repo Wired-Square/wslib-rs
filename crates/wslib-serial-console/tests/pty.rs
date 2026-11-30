@@ -108,6 +108,6 @@ async fn a_console_reads_the_line_and_its_input_reaches_the_device_marked_theirs
     assert!(output.0.starts_with(b"ls"), "{output:?}");
     assert_eq!(output.1.first().map(|span| span.by.as_str()), Some("alex"));
 
-    within(monitors.pause(&key)).await;
+    let _flash = within(monitors.pause(&key)).await;
     assert!(monitors.write(&key, b"x".to_vec(), None).is_err());
 }

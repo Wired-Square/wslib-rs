@@ -4,6 +4,7 @@ use std::{
 };
 
 use tokio::{
+    runtime::Handle,
     sync::{broadcast, mpsc, watch},
     task::JoinHandle,
     time::{Duration, Instant, sleep, sleep_until},
@@ -40,7 +41,9 @@ pub(super) struct Port {
     /// Set while the line is open, so input never waits for a reopen.
     commands: Mutex<Option<mpsc::UnboundedSender<Command>>>,
     paused: watch::Sender<bool>,
-    task: Mutex<Option<JoinHandle<()>>>,
+    runtime: Handle,
+    latest: Mutex<Latest>,
+    readers: watch::Sender<usize>,
     subscribers: watch::Sender<usize>,
     close_when_idle: bool,
     /// The path of the line while it is open.
@@ -48,6 +51,12 @@ pub(super) struct Port {
     /// A path already resolved for the next open.
     pub(super) next_path: Mutex<Option<String>>,
     pub(super) revoked: Arc<OnceLock<String>>,
+}
+
+#[derive(Default)]
+struct Latest {
+    task: Option<JoinHandle<()>>,
+    leaving: bool,
 }
 
 enum Ended {
@@ -95,6 +104,7 @@ impl Port {
         options: &MonitorOptions,
         paused: bool,
         close_when_idle: bool,
+        runtime: Handle,
     ) -> Self {
         let state = match paused {
             true => MonitorState::Paused,
@@ -109,7 +119,9 @@ impl Port {
             roster: Mutex::default(),
             commands: Mutex::default(),
             paused: watch::Sender::new(paused),
-            task: Mutex::default(),
+            runtime,
+            latest: Mutex::default(),
+            readers: watch::Sender::new(0),
             subscribers: watch::Sender::new(0),
             close_when_idle,
             open: Mutex::default(),
@@ -119,8 +131,37 @@ impl Port {
     }
 
     pub(super) fn start(self: &Arc<Self>, opener: Opener, backoff: Backoff) {
+        let mut latest = lock(&self.latest);
         self.paused.send_replace(false);
-        *lock(&self.task) = Some(tokio::spawn(self.clone().run(opener, backoff)));
+        let serving = latest.task.as_ref().is_some_and(|task| !task.is_finished());
+        if serving && !latest.leaving {
+            return;
+        }
+        let reader = Reader::new(self.clone());
+        let earlier = latest.task.take();
+        latest.leaving = false;
+        latest.task = Some(self.runtime.spawn(async move {
+            if let Some(earlier) = earlier {
+                let _ = earlier.await;
+            }
+            reader.0.clone().run(opener, backoff).await;
+            drop(reader);
+        }));
+    }
+
+    fn leaving(&self) -> bool {
+        let mut latest = lock(&self.latest);
+        latest.leaving = *self.paused.borrow();
+        latest.leaving
+    }
+
+    async fn until_paused(&self, paused: &mut watch::Receiver<bool>) {
+        loop {
+            until(paused, |paused| *paused).await;
+            if self.leaving() {
+                return;
+            }
+        }
     }
 
     pub(super) fn signal_stop(&self) {
@@ -129,10 +170,16 @@ impl Port {
 
     pub(super) async fn stop(&self) {
         self.signal_stop();
-        let task = lock(&self.task).take();
-        if let Some(task) = task {
-            let _ = task.await;
-        }
+        let _ = self
+            .readers
+            .subscribe()
+            .wait_for(|readers| *readers == 0)
+            .await;
+    }
+
+    #[cfg(test)]
+    pub(super) fn readers(&self) -> usize {
+        *self.readers.borrow()
     }
 
     pub(super) fn is_paused(&self) -> bool {
@@ -195,11 +242,11 @@ impl Port {
         let mut paused = self.paused.subscribe();
         let mut subscribers = self.subscribers.subscribe();
         let mut echoes = EchoMatcher::default();
-        while !*paused.borrow_and_update() {
+        while !self.leaving() {
             if self.close_when_idle {
                 tokio::select! {
                     biased;
-                    () = until_paused(&mut paused) => break,
+                    () = self.until_paused(&mut paused) => break,
                     () = until(&mut subscribers, |count| *count > 0) => {}
                 }
             }
@@ -246,7 +293,7 @@ impl Port {
             self.set_status(state, Some(why));
             tokio::select! {
                 biased;
-                () = until_paused(&mut paused) => break,
+                () = self.until_paused(&mut paused) => break,
                 () = sleep(wait) => {}
             }
         }
@@ -266,7 +313,7 @@ impl Port {
             let expiry = echoes.next_expiry();
             tokio::select! {
                 biased;
-                () = until_paused(paused) => break Ended::Paused,
+                () = self.until_paused(paused) => break Ended::Paused,
                 () = until(subscribers, |count| *count == 0), if self.close_when_idle => break Ended::Idle,
                 () = sleep_until(expiry.unwrap_or_else(Instant::now)), if expiry.is_some() => {
                     for unechoed in echoes.expire(Instant::now()) {
@@ -342,8 +389,19 @@ impl Port {
     }
 }
 
-async fn until_paused(paused: &mut watch::Receiver<bool>) {
-    until(paused, |paused| *paused).await;
+struct Reader(Arc<Port>);
+
+impl Reader {
+    fn new(port: Arc<Port>) -> Self {
+        port.readers.send_modify(|readers| *readers += 1);
+        Self(port)
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.0.readers.send_modify(|readers| *readers -= 1);
+    }
 }
 
 async fn until<T>(watched: &mut watch::Receiver<T>, wanted: impl FnMut(&T) -> bool) {

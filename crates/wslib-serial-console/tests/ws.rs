@@ -372,7 +372,7 @@ async fn a_reset_refused_during_a_flash_reaches_only_the_console_that_sent_it() 
     let mut olive = bench.console("olive").await;
     let key = PortKey::Tty(PATH.into());
 
-    within(bench.monitors.pause(&key)).await;
+    let _flash = within(bench.monitors.pause(&key)).await;
     paused(&mut alex).await;
     paused(&mut olive).await;
     alex.send(Message::Text(r#"{"action":"reset"}"#.into()))

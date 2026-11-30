@@ -7,7 +7,7 @@ use std::{
     time::SystemTime,
 };
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use wslib_serial::{SerialError, SerialEvent};
 
 use crate::{
@@ -35,9 +35,12 @@ pub struct FakePorts(Arc<Mutex<Plugged>>);
 
 #[derive(Default)]
 struct Plugged {
-    waiting: HashMap<String, VecDeque<FakeLink>>,
+    waiting: HashMap<String, VecDeque<Line>>,
     /// What each plugged-in device answers to, and its path.
     usb: HashMap<PortKey, String>,
+    open: usize,
+    most_open: usize,
+    closes_held: watch::Sender<bool>,
 }
 
 /// What the monitor put on a fake device's line.
@@ -54,9 +57,23 @@ pub struct FakeDevice {
     unplug: Option<(FakePorts, PortKey)>,
 }
 
-pub(crate) struct FakeLink {
+struct Line {
     events: mpsc::UnboundedReceiver<SerialEvent>,
     wire: mpsc::UnboundedSender<Wired>,
+}
+
+pub(crate) struct FakeLink {
+    line: Line,
+    closes_held: watch::Receiver<bool>,
+    _open: Open,
+}
+
+struct Open(FakePorts);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.lock().open -= 1;
+    }
 }
 
 impl FakePorts {
@@ -84,12 +101,11 @@ impl FakePorts {
         let (reads, events) = mpsc::unbounded_channel();
         let (wire, wired) = mpsc::unbounded_channel();
         let _ = reads.send(SerialEvent::Connected);
-        let link = FakeLink { events, wire };
         self.lock()
             .waiting
             .entry(path.to_owned())
             .or_default()
-            .push_back(link);
+            .push_back(Line { events, wire });
         FakeDevice {
             reads,
             wire: wired,
@@ -102,14 +118,33 @@ impl FakePorts {
     }
 
     pub(crate) fn open(&self, path: &str) -> Result<FakeLink, SerialError> {
-        self.lock()
+        let mut plugged = self.lock();
+        let line = plugged
             .waiting
             .get_mut(path)
             .and_then(VecDeque::pop_front)
             .ok_or_else(|| SerialError::Open {
                 path: path.to_owned(),
                 source: io::ErrorKind::NotFound.into(),
-            })
+            })?;
+        plugged.open += 1;
+        plugged.most_open = plugged.most_open.max(plugged.open);
+        Ok(FakeLink {
+            line,
+            closes_held: plugged.closes_held.subscribe(),
+            _open: Open(self.clone()),
+        })
+    }
+
+    /// While `held`, the monitor's close of a line waits, as a slow driver's
+    /// does, though its device already reads as closed.
+    pub fn hold_closes(&self, held: bool) {
+        self.lock().closes_held.send_replace(held);
+    }
+
+    /// The most lines the monitor has had open at once.
+    pub fn most_open(&self) -> usize {
+        self.lock().most_open
     }
 
     fn lock(&self) -> MutexGuard<'_, Plugged> {
@@ -176,7 +211,17 @@ impl Drop for FakeDevice {
 
 impl FakeLink {
     pub(crate) async fn next_event(&mut self) -> Option<SerialEvent> {
-        self.events.recv().await
+        self.line.events.recv().await
+    }
+
+    pub(crate) async fn close(self) {
+        let Self {
+            line,
+            mut closes_held,
+            _open,
+        } = self;
+        drop(line);
+        let _ = closes_held.wait_for(|held| !held).await;
     }
 
     pub(crate) fn write(&self, bytes: Vec<u8>) -> Result<(), SerialError> {
@@ -188,7 +233,7 @@ impl FakeLink {
     }
 
     fn put(&self, wired: Wired) -> Result<(), SerialError> {
-        self.wire.send(wired).map_err(|_| {
+        self.line.wire.send(wired).map_err(|_| {
             SerialError::Write(io::Error::new(io::ErrorKind::BrokenPipe, WRITES_REFUSED))
         })
     }

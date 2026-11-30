@@ -9,9 +9,9 @@ use wslib_serial_console::{Monitors, MonitorOptions, ws};
 
 let monitors = Monitors::new(MonitorOptions::default());
 let app = axum::Router::new().route("/ws/serial", ws::console(monitors.clone(), hooks));
-// a flash takes the port, and gives it back
-monitors.pause(&key).await;
-monitors.resume(&key);
+// a flash takes the port, and gives it back when `paused` is dropped
+let paused = monitors.pause(&key).await;
+drop(paused);
 ```
 
 - The wire types need no feature: `ConsoleEvent`, `MonitorState`, `Span`,
@@ -21,7 +21,9 @@ monitors.resume(&key);
   of recent output for `tail` and `since_ms`, reopens a lost line, and
   attributes each echo to whoever typed it. Input the device doesn't echo
   within 300 ms is shown as a count, never the bytes. A flash `pause`s the
-  port: its consoles stay attached and their input is refused, not queued.
+  port until every `Paused` on it is dropped: its consoles stay attached
+  and their input is refused, not queued. A port's reader runs on its first
+  subscriber's tokio runtime, which must outlive the port.
   `revoke` ends a port's consoles with a reason; `closing_when_idle` lets
   go of a line nobody watches; `monitored` lists the ports held.
 - `ws::console`: a console with no bounds joins the shared session and may

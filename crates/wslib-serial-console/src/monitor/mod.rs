@@ -12,12 +12,12 @@ mod tests;
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
-use tokio::time::Duration;
+use tokio::{runtime::Handle, time::Duration};
 use wslib_backoff::Backoff;
 
 pub use bounds::Bounds;
@@ -126,7 +126,7 @@ struct Shared {
 #[derive(Default)]
 struct Registry {
     ports: HashMap<PortKey, Arc<Port>>,
-    /// Pauses not yet resumed; a port keyed here opens paused.
+    /// Pauses not yet ended; a port keyed here opens paused.
     flashing: HashMap<PortKey, usize>,
 }
 
@@ -163,7 +163,9 @@ impl Monitors {
     }
 
     /// `baud` opens the port when this is its first subscriber, and is
-    /// ignored after that. Panics outside a tokio runtime.
+    /// ignored after that. The port's reader runs on the first subscriber's
+    /// tokio runtime, which must outlive the port: once it has shut down, an
+    /// ended pause cannot restart the reader. Panics outside a tokio runtime.
     pub fn subscribe(&self, key: PortKey, baud: Option<u32>, bounds: Bounds) -> Subscription {
         self.subscribe_resolved(key, None, baud, bounds)
     }
@@ -178,29 +180,27 @@ impl Monitors {
         baud: Option<u32>,
         bounds: Bounds,
     ) -> Subscription {
-        let (port, start) = {
-            let mut registry = lock(&self.0.registry);
-            let paused = registry.flashing.contains_key(&key);
-            let (port, start) = match registry.ports.get(&key) {
-                Some(port) => (port.clone(), false),
-                None => {
-                    let baud = baud.unwrap_or(self.0.options.default_baud);
-                    let idle = self.0.close_when_idle.load(Ordering::Relaxed);
-                    let port = Port::new(key.clone(), baud, &self.0.options, paused, idle);
-                    let port = Arc::new(port);
-                    registry.ports.insert(key, port.clone());
-                    (port, !paused)
-                }
-            };
-            if path.is_some() && lock(&port.open).is_none() {
-                *lock(&port.next_path) = path;
-            }
-            (port, start)
-        };
+        let runtime = Handle::current();
         let id = self.0.next_subscriber.fetch_add(1, Ordering::Relaxed);
+        let mut registry = lock(&self.0.registry);
+        let paused = registry.flashing.contains_key(&key);
+        let (port, start) = match registry.ports.get(&key) {
+            Some(port) => (port.clone(), false),
+            None => {
+                let baud = baud.unwrap_or(self.0.options.default_baud);
+                let idle = self.0.close_when_idle.load(Ordering::Relaxed);
+                let port = Port::new(key.clone(), baud, &self.0.options, paused, idle, runtime);
+                let port = Arc::new(port);
+                registry.ports.insert(key, port.clone());
+                (port, !paused)
+            }
+        };
+        if path.is_some() && lock(&port.open).is_none() {
+            *lock(&port.next_path) = path;
+        }
         let subscription = port.subscribe(id, bounds);
         if start {
-            self.start(&port);
+            self.0.start(&port);
         }
         subscription
     }
@@ -220,40 +220,25 @@ impl Monitors {
 
     /// Lets go of the port for a flash, returning once it is closed. Its
     /// consoles stay attached, shown [`MonitorState::Paused`], and their input
-    /// is refused until every pause is resumed.
-    pub async fn pause(&self, key: &PortKey) {
-        let port = {
+    /// is refused until every [`Paused`] is dropped; the last reopens the
+    /// port, resolving its USB serial afresh. Dropped before it returns, it
+    /// leaves no pause behind.
+    pub async fn pause(&self, key: &PortKey) -> Paused {
+        let (paused, port) = {
             let mut registry = lock(&self.0.registry);
             *registry.flashing.entry(key.clone()).or_default() += 1;
-            registry.ports.get(key).cloned()
+            let paused = Paused {
+                monitors: Arc::downgrade(&self.0),
+                key: key.clone(),
+            };
+            (paused, registry.ports.get(key).cloned())
         };
         if let Some(port) = port {
             port.stop().await;
             port.set_status(MonitorState::Paused, None);
         }
         tracing::info!(port = %key, "serial port paused for a flash");
-    }
-
-    /// Ends one [`pause`](Self::pause); the last reopens the port, resolving
-    /// its USB serial afresh.
-    pub fn resume(&self, key: &PortKey) {
-        let port = {
-            let mut registry = lock(&self.0.registry);
-            match registry.flashing.get_mut(key) {
-                Some(count) if *count > 1 => {
-                    *count -= 1;
-                    return;
-                }
-                Some(_) => registry.flashing.remove(key),
-                None => return,
-            };
-            registry.ports.get(key).cloned()
-        };
-        tracing::info!(port = %key, "serial port resumed");
-        if let Some(port) = port {
-            lock(&port.next_path).take();
-            self.start(&port);
-        }
+        paused
     }
 
     /// Shown to the consoles of a paused port, as the flash's progress.
@@ -331,11 +316,40 @@ impl Monitors {
             .cloned()
             .ok_or_else(|| Refusal::NotOpen(key.clone()))
     }
+}
 
+impl Shared {
     fn start(&self, port: &Arc<Port>) {
-        let options = &self.0.options;
-        let backoff = Backoff::new(options.reopen, options.reopen_max);
-        port.start(self.0.opener.clone(), backoff);
+        let backoff = Backoff::new(self.options.reopen, self.options.reopen_max);
+        port.start(self.opener.clone(), backoff);
+    }
+}
+
+/// One [`Monitors::pause`] of a port, ended when dropped.
+#[must_use]
+pub struct Paused {
+    monitors: Weak<Shared>,
+    key: PortKey,
+}
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        let Some(shared) = self.monitors.upgrade() else {
+            return;
+        };
+        let mut registry = lock(&shared.registry);
+        let Some(count) = registry.flashing.get_mut(&self.key) else {
+            return;
+        };
+        *count -= 1;
+        if *count > 0 {
+            return;
+        }
+        registry.flashing.remove(&self.key);
+        if let Some(port) = registry.ports.get(&self.key) {
+            lock(&port.next_path).take();
+            shared.start(port);
+        }
     }
 }
 
@@ -344,12 +358,18 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[allow(dead_code)]
-fn futures_are_send(monitors: Monitors, mut subscription: Subscription, key: PortKey) {
+fn futures_are_send(
+    monitors: Monitors,
+    mut subscription: Subscription,
+    key: PortKey,
+    paused: Paused,
+) {
     fn is_send<T: Send>(_: &T) {}
     fn is_sync<T: Sync>(_: &T) {}
     is_send(&subscription.seat());
     is_sync(&subscription.seat());
     is_send(&monitors.pause(&key));
+    is_send(&paused);
     is_send(&monitors.release(&key));
     is_send(&monitors.revoke(&key, ""));
     is_send(&subscription.next());

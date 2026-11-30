@@ -26,15 +26,17 @@ use tracing::{debug, warn};
 #[cfg_attr(not(any(feature = "wifi-prov", feature = "smp")), allow(dead_code))]
 pub(crate) struct PeripheralLease {
     peripheral: Peripheral,
+    pairs: bool,
     ready: tokio::sync::Mutex<bool>,
     scan_controller: Arc<ScanController>,
 }
 
 impl PeripheralLease {
-    fn new(peripheral: Peripheral, scan_controller: Arc<ScanController>) -> Self {
+    fn new(peripheral: Peripheral, pairs: bool, scan_controller: Arc<ScanController>) -> Self {
         scan_controller.lease_acquired();
         Self {
             peripheral,
+            pairs,
             ready: tokio::sync::Mutex::new(false),
             scan_controller,
         }
@@ -42,24 +44,53 @@ impl PeripheralLease {
 
     /// Connects and discovers services, again if the peripheral has dropped
     /// since.
-    #[cfg_attr(not(any(feature = "wifi-prov", feature = "smp")), allow(dead_code))]
-    pub(crate) async fn ensure_ready(&self) -> Result<&Peripheral, btleplug::Error> {
-        let mut guard = self.ready.lock().await;
-        let connected = self.peripheral.is_connected().await?;
-        if *guard && !connected {
-            *guard = false;
-        }
-        if !*guard {
-            self.peripheral.connect().await?;
-            self.peripheral.discover_services().await?;
-            *guard = true;
+    #[cfg(any(feature = "wifi-prov", feature = "smp"))]
+    pub(crate) async fn ensure_ready(&self) -> Result<&Peripheral, crate::Error> {
+        let mut ready = self.ready.lock().await;
+        let link_up = self.peripheral.is_connected().await?;
+        let step = Step::after(*ready, link_up);
+        if step != Step::Keep {
+            *ready = false;
+            if step == Step::Reconnect {
+                self.peripheral.disconnect().await?;
+            }
+            crate::ble::pairing::connect(&self.peripheral, self.pairs).await?;
+            *ready = true;
         }
         Ok(&self.peripheral)
     }
 
     #[cfg_attr(not(feature = "wifi-prov"), allow(dead_code))]
     pub(crate) async fn is_connected(&self) -> bool {
-        self.peripheral.is_connected().await.unwrap_or(false)
+        let link_up = async { self.peripheral.is_connected().await.unwrap_or(false) };
+        ready_and(&self.ready, link_up).await
+    }
+}
+
+#[cfg_attr(not(any(feature = "wifi-prov", feature = "smp")), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Keep,
+    Connect,
+    Reconnect,
+}
+
+#[cfg_attr(not(any(feature = "wifi-prov", feature = "smp")), allow(dead_code))]
+impl Step {
+    fn after(ready: bool, link_up: bool) -> Self {
+        match (ready, link_up) {
+            (true, true) => Self::Keep,
+            (false, true) => Self::Reconnect,
+            (_, false) => Self::Connect,
+        }
+    }
+}
+
+#[cfg_attr(not(feature = "wifi-prov"), allow(dead_code))]
+async fn ready_and(ready: &tokio::sync::Mutex<bool>, link_up: impl Future<Output = bool>) -> bool {
+    match ready.try_lock() {
+        Ok(ready) => *ready && link_up.await,
+        Err(_) => false,
     }
 }
 
@@ -149,7 +180,7 @@ impl BlePeripheralStore {
     /// The live lease, else a new one over the latest handle; `None` for a
     /// device the scanner never saw.
     #[cfg_attr(not(any(feature = "wifi-prov", feature = "smp")), allow(dead_code))]
-    pub async fn acquire_lease(&self, id: &DeviceId) -> Option<Arc<PeripheralLease>> {
+    pub async fn acquire_lease(&self, id: &DeviceId, pairs: bool) -> Option<Arc<PeripheralLease>> {
         let mut entries = self.entries.lock().expect("BlePeripheralStore lock");
         let entry = entries.get_mut(id)?;
         if let Some(existing) = entry.lease.upgrade() {
@@ -158,6 +189,7 @@ impl BlePeripheralStore {
         let peripheral = entry.peripheral.clone()?;
         let fresh = Arc::new(PeripheralLease::new(
             peripheral,
+            pairs,
             Arc::clone(&self.scan_controller),
         ));
         entry.lease = Arc::downgrade(&fresh);
@@ -330,6 +362,47 @@ mod tests {
 
     fn empty_props() -> PeripheralProperties {
         PeripheralProperties::default()
+    }
+
+    #[tokio::test]
+    async fn a_lease_is_connected_only_when_ready_with_its_link_up() {
+        for (ready, link_up) in [(false, false), (false, true), (true, false), (true, true)] {
+            let lease = tokio::sync::Mutex::new(ready);
+            let connected = ready_and(&lease, async { link_up }).await;
+            assert_eq!(connected, ready && link_up, "{ready} {link_up}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lease_being_readied_is_not_connected_and_is_not_waited_for() {
+        let lease = tokio::sync::Mutex::new(true);
+        let readying = lease.lock().await;
+        assert!(!ready_and(&lease, async { true }).await);
+        drop(readying);
+        assert!(ready_and(&lease, async { true }).await);
+    }
+
+    #[tokio::test]
+    async fn a_link_that_is_not_ready_is_never_asked_whether_it_is_up() {
+        let lease = tokio::sync::Mutex::new(false);
+        let connected = ready_and(&lease, async { panic!("asked") }).await;
+        assert!(!connected);
+    }
+
+    #[test]
+    fn a_ready_link_that_is_up_is_kept() {
+        assert_eq!(Step::after(true, true), Step::Keep);
+    }
+
+    #[test]
+    fn a_link_that_is_down_is_connected() {
+        assert_eq!(Step::after(true, false), Step::Connect);
+        assert_eq!(Step::after(false, false), Step::Connect);
+    }
+
+    #[test]
+    fn a_link_left_up_by_an_abandoned_open_is_dropped_and_connected_again() {
+        assert_eq!(Step::after(false, true), Step::Reconnect);
     }
 
     #[test]

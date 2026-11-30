@@ -1,6 +1,9 @@
 //! A serial line: its settings and wire time, the SLIP and delimiter framers,
-//! and with `task` a port read by a task that reopens it.
+//! with `claim` a port this process claims outright, and with `task` a port
+//! read by a task that reopens it.
 
+#[cfg(all(unix, feature = "claim"))]
+mod claim;
 mod framing;
 mod line;
 #[cfg(feature = "ports")]
@@ -9,6 +12,8 @@ pub mod slip;
 #[cfg(feature = "task")]
 mod task;
 
+#[cfg(all(unix, feature = "claim"))]
+pub use claim::{ClaimError, ClaimedPort, PortError, Scan};
 pub use framing::{DelimiterFramer, DelimiterOptions, Framed};
 pub use line::{InvalidLineSettings, LineSettings, LineSettingsError, Parity, UnknownParity};
 #[cfg(feature = "ports")]

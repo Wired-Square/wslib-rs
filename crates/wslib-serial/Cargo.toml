@@ -11,6 +11,7 @@ repository.workspace = true
 publish = ["wired-square"]
 
 [features]
+claim = ["dep:libc"]
 task = ["dep:tokio", "dep:wslib-backoff", "dep:libc"]
 ports = ["dep:serialport"]
 write = ["task", "ports"]
@@ -40,3 +41,11 @@ libc = "0.2.183"
 [[test]]
 name = "task"
 required-features = ["task"]
+
+[[test]]
+name = "claim"
+required-features = ["claim"]
+
+[[test]]
+name = "claim_children"
+required-features = ["claim"]

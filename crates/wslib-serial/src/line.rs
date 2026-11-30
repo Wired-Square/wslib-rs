@@ -67,6 +67,9 @@ pub enum LineSettingsError {
     Line(#[from] InvalidLineSettings),
 }
 
+const EIGHT_DATA_BITS: u8 = 8;
+const ONE_STOP_BIT: u8 = 1;
+
 /// A serial line's rate and character framing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LineSettings {
@@ -79,6 +82,16 @@ pub struct LineSettings {
 }
 
 impl LineSettings {
+    /// 8N1 at `baud`.
+    pub const fn eight_n_one(baud: u32) -> Self {
+        Self {
+            baud,
+            data_bits: EIGHT_DATA_BITS,
+            parity: Parity::None,
+            stop_bits: ONE_STOP_BIT,
+        }
+    }
+
     /// Start, data, parity and stop bits: what one character takes on the wire.
     pub fn bits_per_char(&self) -> u32 {
         1 + u32::from(self.data_bits)
@@ -106,10 +119,10 @@ impl LineSettings {
             .filter(|p| !p.is_empty())
             .map_or(Ok(Parity::None), str::parse)?;
         let line = Self {
-            baud,
-            data_bits: data_bits.unwrap_or(8),
+            data_bits: data_bits.unwrap_or(EIGHT_DATA_BITS),
             parity,
-            stop_bits: stop_bits.unwrap_or(1),
+            stop_bits: stop_bits.unwrap_or(ONE_STOP_BIT),
+            ..Self::eight_n_one(baud)
         };
         line.validate()?;
         Ok(line)
@@ -151,6 +164,18 @@ mod tests {
         parity: Parity::None,
         stop_bits: 1,
     };
+
+    const EIGHT_N_ONE: LineSettings = LineSettings::eight_n_one(LINE_9600_8N1.baud);
+
+    #[test]
+    fn eight_n_one_is_the_line_parse_reads_with_every_field_absent() {
+        assert_eq!(EIGHT_N_ONE, LINE_9600_8N1);
+        assert_eq!(
+            LineSettings::parse(LINE_9600_8N1.baud, None, None, None).ok(),
+            Some(EIGHT_N_ONE)
+        );
+        assert!(EIGHT_N_ONE.validate().is_ok());
+    }
 
     #[test]
     fn a_character_counts_its_start_parity_and_stop_bits() {

@@ -37,7 +37,9 @@ assert_eq!(reply, Report::Voltage(Voltage::Input { input: 0, level: Level::Milli
   (`Level::Millivolts` or `Level::Raw`) or the field name.
 - `command::name` names every command code a firmware names.
 - `Wiegand26` reads a 0x41 card read and builds a card's 26 bits with
-  parity.
+  parity. `data()` is the card without parity, `facility << 16 | number`,
+  and the value to key a card by; `bits()` adds both parity bits and is a
+  different number.
 
 ```toml
 wslib-wiredcan = { version = "0.1", registry = "wired-square" }

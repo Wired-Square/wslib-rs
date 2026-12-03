@@ -12,7 +12,7 @@ use AlarmInputState::{ContactClosed, ContactOpen, OpenCircuit, ShortCircuit};
 const ADDRESS: u32 = 0xD_2F0C;
 
 fn profile() -> Profile {
-    DeviceType::WiredReader.profile(FirmwareVersion::new(0, 1, 36))
+    DeviceType::WiredReader.profile_at(FirmwareVersion::new(0, 1, 36))
 }
 
 fn sends(request: Request, command: u8, data: &[u8]) {
@@ -409,7 +409,7 @@ fn temperature_is_hundredths_of_a_degree_from_0_1_36() {
 
 #[test]
 fn temperature_is_whole_degrees_on_0_1_33() {
-    let profile = DeviceType::WiredReader.profile(FirmwareVersion::new(0, 1, 33));
+    let profile = DeviceType::WiredReader.profile_at(FirmwareVersion::new(0, 1, 33));
     let report = Report::decode(0x12, &[0x00, 0x00, 0x00, 0x23], &profile);
     assert_eq!(report, Ok(Report::Temperature(Temperature::Celsius(35))));
 }

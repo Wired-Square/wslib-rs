@@ -11,7 +11,7 @@ use AlarmInputState::{ContactOpen, OpenCircuit, ShortCircuit};
 const ADDRESS: u32 = 0x3_4780;
 
 fn profile() -> Profile {
-    DeviceType::WiredIo.profile(FirmwareVersion::new(1, 0, 2))
+    DeviceType::WiredIo.profile_at(FirmwareVersion::new(1, 0, 2))
 }
 
 fn sends(request: Request, command: u8, data: &[u8]) {

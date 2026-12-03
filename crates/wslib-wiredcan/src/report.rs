@@ -131,7 +131,9 @@ impl Report {
                 bitmap: u32::from_le_bytes(take(command, data)?),
             }),
             c::VOLTAGE => match &profile.alarm {
-                Some(layout) => Voltage::decode(layout, take(command, data)?).map(Self::Voltage),
+                Some(layout) => {
+                    Voltage::decode(profile, layout, take(command, data)?).map(Self::Voltage)
+                }
                 None => None,
             },
             c::ALARM_STATE => {
@@ -334,20 +336,24 @@ pub enum Voltage {
 }
 
 impl Voltage {
-    fn decode(layout: &AlarmLayout, [channel, value @ ..]: [u8; 5]) -> Option<Self> {
+    fn decode(
+        profile: &Profile,
+        layout: &AlarmLayout,
+        [channel, value @ ..]: [u8; 5],
+    ) -> Option<Self> {
         if layout.supply_channel == Some(channel) {
             return Some(Self::Supply {
                 millivolts: i32::from_be_bytes(value),
             });
         }
+        let input = channel
+            .checked_sub(layout.first_voltage_channel)
+            .filter(|&input| input < profile.alarm_inputs)?;
         let level = match layout.unit {
             AlarmUnit::Millivolts => Level::Millivolts(i32::from_be_bytes(value)),
             AlarmUnit::Raw => Level::Raw(value[3]),
         };
-        Some(Self::Input {
-            input: channel.checked_sub(layout.first_voltage_channel)?,
-            level,
-        })
+        Some(Self::Input { input, level })
     }
 
     fn encode(self, profile: &Profile) -> Result<Vec<u8>, EncodeError> {

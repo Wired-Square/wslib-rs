@@ -44,7 +44,9 @@ marked **unverified** is not in either firmware.
 an address over 20 bits are refused:
 `id::an_id_with_bits_above_28_is_refused`,
 `id::an_address_over_20_bits_is_refused`,
-`profiles::a_request_to_an_address_over_20_bits_is_refused`.
+`profiles::a_request_to_an_address_over_20_bits_is_refused`. A transport
+masks a driver's wider integer with `CanId::ID_MASK` first:
+`id::the_id_mask_clears_a_drivers_flag_bits_above_28`.
 
 The command is kept as a raw byte so an unknown one survives.
 `command::name` names every code either firmware names, 0x01 included, and no
@@ -164,7 +166,8 @@ do not strictly ascend, since a state would then be unreachable:
 
 ## What differs by device type
 
-These are data in `Profile`, from `DeviceType::profile`. `Profile::default()`
+These are data in `Profile`, from `DeviceType::profile`, or `profile_at` for
+the data keyed by firmware version (below). `Profile::default()`
 knows none of them, and decoding leaves each such frame `Report::Other`:
 `profiles::per_type_frames_stay_other_without_their_layout`,
 `profiles::type_independent_frames_decode_without_a_profile`. Encoding one
@@ -187,6 +190,9 @@ without its layout is `EncodeError::NoLayout`:
 A value in another unit than its type's is `EncodeError::UnitMismatch`:
 `profiles::a_value_in_the_wrong_unit_is_refused`. An input past the profile's
 count is `EncodeError::NoSuchInput`: `profiles::an_input_past_the_profile_is_refused`.
+Decoding agrees: a 0x32 channel past the inputs, other than the supply's, is
+`Report::Other`:
+`profiles::a_voltage_channel_past_the_profiles_inputs_decodes_as_other`.
 So is an input a profile's target map cannot place (past 16, or a first shift
 too small), and such a profile leaves a 0x37 map `Report::Other`:
 `profiles::a_target_map_a_profile_cannot_fit_is_other_and_refused_without_panicking`.
@@ -205,7 +211,9 @@ squashed, so whether 0.1.34 and 0.1.35 send whole degrees or hundredths is
 **unverified**, and their 0x12 stays `Report::Other`.
 `device::wired_reader_temperature_is_whole_degrees_to_0_1_33_and_hundredths_from_0_1_36`,
 `wired_reader::temperature_is_hundredths_of_a_degree_from_0_1_36`,
-`wired_reader::temperature_is_whole_degrees_on_0_1_33`.
+`wired_reader::temperature_is_whole_degrees_on_0_1_33`. A profile with no
+firmware version (`DeviceType::profile`) leaves 0x12 `Report::Other` too:
+`device::a_profile_without_a_firmware_version_has_no_temperature_unit`.
 
 The WR dispatcher test's device reports version 0.1.33 while running the
 0.1.36 codec; its capabilities and version vectors keep 0.1.33 as data.

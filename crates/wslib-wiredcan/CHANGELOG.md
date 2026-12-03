@@ -3,12 +3,14 @@
 ## 0.1.0
 
 - `CanId` splits and joins the 29-bit id: the host bit, the 20-bit device
-  address and the raw command byte. `command` names every code a firmware
-  names.
+  address and the raw command byte. `CanId::ID_MASK` clears a driver's bits
+  above 28 before `decode`, which refuses them. `command` names every code a
+  firmware names.
 - `DeviceType` (WiredSwitch, WiredIO, WiredReflow, WiredReader) gives a
-  `Profile` for a firmware version: input, output and reader counts, and the
-  layouts that differ by type (0x32, 0x36, the 0x37 map, 0x01, 0x12).
-  `Profile::default()` knows none of them.
+  `Profile`: input, output and reader counts, and the layouts that differ by
+  type (0x32, 0x36, the 0x37 map, 0x01). `profile_at` adds those keyed by
+  firmware version (the 0x12 temperature unit). `Profile::default()` knows
+  none of them.
 - `Capabilities` keeps unknown flag bits and type bytes, and gives its
   device's profile.
 - `Report` decodes and encodes a device's frames, typed where the layout is

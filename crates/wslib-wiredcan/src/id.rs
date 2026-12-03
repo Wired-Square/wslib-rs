@@ -2,7 +2,6 @@ use thiserror::Error;
 
 const HOST_BIT: u32 = 1 << 28;
 const ADDRESS_SHIFT: u32 = 8;
-const ID_MAX: u32 = 0x1FFF_FFFF;
 
 /// The largest device address: 20 bits.
 pub const ADDRESS_MAX: u32 = 0xF_FFFF;
@@ -18,9 +17,12 @@ pub struct CanId {
 }
 
 impl CanId {
+    /// The 29 bits of an extended id, for a transport to mask a driver's wider integer with before [`Self::decode`].
+    pub const ID_MASK: u32 = 0x1FFF_FFFF;
+
     /// Splits a raw id, refusing one wider than 29 bits.
     pub fn decode(raw: u32) -> Result<Self, IdError> {
-        if raw > ID_MAX {
+        if raw > Self::ID_MASK {
             return Err(IdError::IdTooWide(raw));
         }
         Ok(Self {
@@ -79,6 +81,16 @@ mod tests {
             Err(IdError::IdTooWide(0x2000_0000))
         );
         assert!(CanId::decode(0x1FFF_FFFF).is_ok());
+    }
+
+    #[test]
+    fn the_id_mask_clears_a_drivers_flag_bits_above_28() {
+        let from_driver: u32 = 0x8000_0000 | 0x1D2F_0C36;
+        assert!(CanId::decode(from_driver).is_err());
+        assert_eq!(
+            CanId::decode(from_driver & CanId::ID_MASK),
+            CanId::decode(0x1D2F_0C36)
+        );
     }
 
     #[test]

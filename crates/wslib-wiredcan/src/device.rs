@@ -35,18 +35,27 @@ impl DeviceType {
         }
     }
 
-    /// This type's layouts at a firmware version; a type with none known gets [`Profile::default`].
-    pub fn profile(self, firmware: FirmwareVersion) -> Profile {
+    /// This type's layouts that do not depend on its firmware version; a type with none known gets [`Profile::default`].
+    pub fn profile(self) -> Profile {
         match self {
-            Self::WiredReader => Profile {
-                temperature: WIRED_READER_TEMPERATURE
-                    .iter()
-                    .find(|(from, _)| *from <= firmware)
-                    .and_then(|(_, unit)| *unit),
-                ..WIRED_READER
-            },
+            Self::WiredReader => WIRED_READER,
             Self::WiredIo => WIRED_IO,
             Self::WiredSwitch | Self::WiredReflow => Profile::default(),
+        }
+    }
+
+    /// [`Self::profile`] with the layouts keyed by firmware version filled in.
+    pub fn profile_at(self, firmware: FirmwareVersion) -> Profile {
+        let temperature = match self {
+            Self::WiredReader => WIRED_READER_TEMPERATURE
+                .iter()
+                .find(|(from, _)| *from <= firmware)
+                .and_then(|(_, unit)| *unit),
+            _ => None,
+        };
+        Profile {
+            temperature,
+            ..self.profile()
         }
     }
 }
@@ -264,7 +273,7 @@ impl Capabilities {
     /// The profile for this device's type and firmware, or the default for an unknown type.
     pub fn profile(&self) -> Profile {
         DeviceType::from_wire(self.device_type)
-            .map_or_else(Profile::default, |t| t.profile(self.firmware))
+            .map_or_else(Profile::default, |t| t.profile_at(self.firmware))
     }
 }
 
@@ -291,7 +300,7 @@ mod tests {
     fn wired_reader_temperature_is_whole_degrees_to_0_1_33_and_hundredths_from_0_1_36() {
         let unit = |patch| {
             DeviceType::WiredReader
-                .profile(FirmwareVersion::new(0, 1, patch))
+                .profile_at(FirmwareVersion::new(0, 1, patch))
                 .temperature
         };
         assert_eq!(unit(33), Some(TemperatureUnit::Celsius));
@@ -300,27 +309,40 @@ mod tests {
         assert_eq!(unit(36), Some(TemperatureUnit::CentiCelsius));
         assert_eq!(
             DeviceType::WiredReader
-                .profile(FirmwareVersion::new(1, 0, 0))
+                .profile_at(FirmwareVersion::new(1, 0, 0))
                 .temperature,
             Some(TemperatureUnit::CentiCelsius)
         );
     }
 
     #[test]
+    fn a_profile_without_a_firmware_version_has_no_temperature_unit() {
+        let reader = DeviceType::WiredReader.profile();
+        assert_eq!(reader.temperature, None);
+        let at = DeviceType::WiredReader.profile_at(FirmwareVersion::new(0, 1, 36));
+        assert_eq!(
+            Profile {
+                temperature: None,
+                ..at
+            },
+            reader
+        );
+    }
+
+    #[test]
     fn per_type_counts() {
-        let v = FirmwareVersion::new(1, 0, 0);
-        let reader = DeviceType::WiredReader.profile(v);
+        let reader = DeviceType::WiredReader.profile();
         assert_eq!(
             (reader.alarm_inputs, reader.outputs, reader.reader_ports),
             (3, 0x37, 1)
         );
-        let io = DeviceType::WiredIo.profile(v);
+        let io = DeviceType::WiredIo.profile();
         assert_eq!(
             (io.alarm_inputs, io.outputs.count_ones(), io.reader_ports),
             (16, 21, 0)
         );
-        assert_eq!(DeviceType::WiredSwitch.profile(v), Profile::default());
-        assert_eq!(DeviceType::WiredReflow.profile(v), Profile::default());
+        assert_eq!(DeviceType::WiredSwitch.profile(), Profile::default());
+        assert_eq!(DeviceType::WiredReflow.profile(), Profile::default());
     }
 
     #[test]

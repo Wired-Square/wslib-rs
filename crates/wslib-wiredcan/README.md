@@ -22,11 +22,15 @@ assert_eq!(reply, Report::Voltage(Voltage::Input { input: 0, level: Level::Milli
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-- A `Profile` comes from the device type and firmware version
-  (`DeviceType::profile`, or `Capabilities::profile`). It carries the input,
-  output and reader counts and every layout that differs by type: the 0x32
-  channel numbering and unit, the 0x36 threshold width, the 0x37 target map,
-  the 0x01 heartbeat and the 0x12 temperature unit.
+- A `Profile` comes from the device type (`DeviceType::profile`), or the
+  type and firmware version (`DeviceType::profile_at`, which
+  `Capabilities::profile` uses). It carries the input, output and reader
+  counts and every layout that differs by type: the 0x32 channel numbering
+  and unit, the 0x36 threshold width, the 0x37 target map and the 0x01
+  heartbeat. The 0x12 temperature unit depends on the firmware version, so
+  only `profile_at` knows it.
+- A transport masks a driver's wider id with `CanId::ID_MASK` before
+  `CanId::decode`, which refuses bits above 28.
 - `Profile::default()` knows none of those. With it, frames whose layout
   does not differ by type still decode, and the rest are `Report::Other`.
 - A typed frame too short for its command is a `DecodeError` naming the

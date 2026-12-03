@@ -8,14 +8,12 @@ use wslib_wiredcan::{
 
 use AlarmInputState::{ContactClosed, ContactOpen, OpenCircuit, ShortCircuit};
 
-const FIRMWARE: FirmwareVersion = FirmwareVersion::new(1, 0, 0);
-
 fn reader() -> Profile {
-    DeviceType::WiredReader.profile(FIRMWARE)
+    DeviceType::WiredReader.profile_at(FirmwareVersion::new(1, 0, 0))
 }
 
 fn io() -> Profile {
-    DeviceType::WiredIo.profile(FIRMWARE)
+    DeviceType::WiredIo.profile()
 }
 
 fn round_trips(report: Report, profile: &Profile) {
@@ -151,8 +149,8 @@ fn type_independent_frames_decode_without_a_profile() {
 fn per_type_frames_stay_other_without_their_layout() {
     for profile in [
         Profile::default(),
-        DeviceType::WiredSwitch.profile(FIRMWARE),
-        DeviceType::WiredReflow.profile(FIRMWARE),
+        DeviceType::WiredSwitch.profile(),
+        DeviceType::WiredReflow.profile(),
     ] {
         for (command, data) in [
             (0x01, vec![0xFB, 0x04, 0xBA, 0x0B, 0xC4]),
@@ -280,6 +278,22 @@ fn a_per_type_frame_without_a_layout_is_refused() {
         supply.encode(&io()),
         Err(EncodeError::NoLayout { command: 0x32 })
     );
+}
+
+#[test]
+fn a_voltage_channel_past_the_profiles_inputs_decodes_as_other() {
+    for (profile, channel) in [(reader(), 4), (io(), 16)] {
+        let data = vec![channel, 0x00, 0x00, 0x03, 0x90];
+        assert_eq!(
+            Report::decode(0x32, &data, &profile),
+            Ok(Report::Other {
+                command: 0x32,
+                data
+            })
+        );
+    }
+    let last = Report::decode(0x32, &[0x03, 0, 0, 0x03, 0x90], &reader()).unwrap();
+    assert!(last.encode(&reader()).is_ok());
 }
 
 #[test]

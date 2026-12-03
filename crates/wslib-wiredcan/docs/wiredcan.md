@@ -1,0 +1,235 @@
+# WiredCAN: the wire facts this crate relies on
+
+No other written spec of WiredCAN exists. This one is taken from two
+firmwares, which are ground truth:
+
+- **WR**: WiredReader-firmware `3fd20c7`, version 0.1.36, device type 4.
+  `core/src/can_protocol.c`, its headers, and its 70-case dispatcher test
+  `core/tests/can_protocol`. Readers in the field run 0.1.33.
+- **IO**: WiredIO `beaf862`, version 1.0.2, device type 2.
+  `src/wio_wiredcan.c`, `src/wio_alarms.c`, `src/wio_health.h` and the
+  dispatcher test `tests/core/src/test_wiredcan.c`.
+
+Each fact names its source and the test that pins it. A test name is
+`module::name` for a unit test in `src/`, or `file::name` under `tests/`. The
+two firmware test files are rewritten as `wired_reader.rs` and `wired_io.rs`:
+every request builds the bytes the firmware test sends, and every reply
+decodes to the value it means and encodes back to the same bytes. Anything
+marked **unverified** is not in either firmware.
+
+## Bus
+
+- Classic CAN, 29-bit extended ids only. WR at 50 kbit/s
+  (`TWAI_TIMING_CONFIG_50KBITS`); IO's bitrate lives in its board
+  definition, outside its repo, so is **unverified**.
+- A device's acceptance filter passes only its own address with the host bit
+  set. There is no broadcast. (WR `wiredcan.c`; IO `wio_link.c`.)
+- Remote frames are ignored. (WR, IO dispatchers.)
+- On IO, commands 0x40 to 0x7F are reserved for a firmware-update link and
+  never reach the WiredCAN dispatcher. (IO README.)
+- **The payload length decides what a request means**, not merely whether it
+  has data: 0x36 reads at one byte and writes at seven (WR) or four (IO). So
+  `Request` has one variant per form.
+
+## The id
+
+| Bits | Field |
+| --- | --- |
+| 28 | Set on a frame from a host to a device |
+| 8 to 27 | The device's 20-bit address, in both directions |
+| 0 to 7 | The command |
+
+`id::bit_28_is_the_host_bit_and_bits_8_to_27_the_address` (WR
+`WR_CAN_HOST_BIT`, `WR_CAN_DEVICE_MASK`; IO the same). An id over 29 bits and
+an address over 20 bits are refused:
+`id::an_id_with_bits_above_28_is_refused`,
+`id::an_address_over_20_bits_is_refused`,
+`profiles::a_request_to_an_address_over_20_bits_is_refused`.
+
+The command is kept as a raw byte so an unknown one survives.
+`command::name` names every code either firmware names, 0x01 included, and no
+other: `command::every_firmware_code_has_a_name_and_no_other_does`.
+
+## Device types
+
+| Byte | Type | Alarm inputs | Outputs | Reader ports | Source |
+| --- | --- | --- | --- | --- | --- |
+| 0x01 | WiredSwitch | none known | none known | none known | names only |
+| 0x02 | WiredIO | 16 | 21, numbered 0 to 20 | 0 | IO |
+| 0x03 | WiredReflow | none known | none known | none known | names only |
+| 0x04 | WiredReader | 3 | 0, 1, 2, 4, 5 (no 3) | 1 | WR |
+
+`device::device_type_bytes_and_names`, `device::per_type_counts`. Another
+byte is an unknown type, kept raw in `Capabilities`:
+`device::an_unknown_type_byte_and_flag_bit_survive_a_round_trip`. Types 0x01
+and 0x03 have no firmware here, so every frame whose layout differs by type is
+**unverified** for them and decodes to `Report::Other`.
+
+## Commands
+
+DLC is the payload length. "Any" means the device ignores the payload.
+Multi-byte values are big-endian unless marked LE. Inputs and outputs are
+0-based unless stated.
+
+| Code | Name | Host sends | Device sends | Types |
+| --- | --- | --- | --- | --- |
+| 0x00 | Capabilities | any | 7: flags u16, type u8, major u8, minor u8, patch u16. Also at boot | both |
+| 0x01 | Heartbeat | none | 5: die °C i8, Vref mV u16, Vbat mV u16, every 10 s | IO |
+| 0x05 | Presence | 0 | 1: 1 when a BLE connection is open. Also on change | WR |
+| 0x12 | Temperature | none | 4: i32, every 6 s; see below | WR |
+| 0x13 | Pressure | none | 4: u32, unit **unverified** | WR with a BME280 |
+| 0x14 | Humidity | none | 4: u32, unit **unverified** | WR with a BME280 |
+| 0x16 | Output | 2: output, on | 2: output, state | both; see below |
+| 0x17 | Outputs | 4: bitmap u32 LE sets; 0 queries (IO only) | 4: bitmap u32 LE | both |
+| 0x32 | Voltage | 1: channel | 5: channel, i32 | both; see below |
+| 0x33 | Alarm state | any | 8: a nibble per input. Also on change | both |
+| 0x34 | Arm bulk | 2: bitmap u16 LE sets; another DLC queries | 2: bitmap u16 LE | both |
+| 0x35 | Arm channel | 2: input, armed sets; 1: input queries | 2: input, armed | both |
+| 0x36 | Thresholds | 1: input queries; a full payload sets and persists | input then three thresholds | both; see below |
+| 0x37 | Input target | 2: input, target; 4: a target map sets; another DLC queries the map | 2: input, its present **state**; or 4: the target map | both; see below |
+| 0x38 | Current | none | 5: output, i32 mA, every 2 s per load switch | WR |
+| 0x40 | Fault reset | any | 0, only if the reset succeeded | WR |
+| 0x41 | Card read | none | 8: bit count, card data u32 LE, three zeros | WR |
+| 0xA3 | BLE power | 3 sets; another DLC queries | 3: advertising, connection, fallback; none while BLE is off | WR |
+| 0xA4 | BLE on boot | 1 sets, persists and restarts; another DLC queries | 1 | WR |
+| 0xA5 | Report interval | 3: input, 0, seconds sets, unanswered; 1: input queries | 3: input, 0, seconds | IO |
+| 0xF0 | OTA | 0 starts, unanswered | 1: status, or 5: state, size u32 | WR |
+| 0xF1 to 0xF8 | Actions | 0; never answered | none | WR; IO 0xF2 only |
+| 0xFA | Version | 0 (WR); any (IO) | 4: major, minor, patch u16 | both |
+| 0xFB | Build | 0 (WR); any (IO) | 5: ten digits, one per nibble | both |
+
+The actions are 0xF1 OTA rollback, 0xF2 restart, 0xF3 erase every setting
+then restart, 0xF4 Wi-Fi start, 0xF5 Wi-Fi stop, 0xF6 provisioning start then
+restart, 0xF7 provisioning stop, 0xF8 provisioning reset. WR acts only on DLC
+0; IO restarts on 0xF2 at any DLC, saving its settings first. After a restart
+the boot frames are the only sign it happened.
+
+Pinned by `wired_reader::*` and `wired_io::*`, one test per command:
+
+- 0x00: `wired_reader::capabilities_are_flags_type_and_version_big_endian`,
+  `wired_io::capabilities_are_0x1880_type_2_version_1_0_2`. A short one is an
+  error: `device::short_capabilities_are_an_error`.
+- 0x01: `wired_io::the_heartbeat_is_signed_die_celsius_then_vref_and_vbat_big_endian`.
+  WR has none: `profiles::the_wired_reader_has_no_heartbeat_and_the_wired_io_no_temperature`.
+- 0x05: `wired_reader::presence_is_one_byte`.
+- 0x13, 0x14: `wired_reader::pressure_and_humidity_are_big_endian_u32`.
+- 0x16: `wired_reader::an_output_is_its_channel_and_the_state_read_back`,
+  `wired_io::an_output_set_is_echoed`,
+  `wired_io::an_echoed_nonzero_level_reads_as_on_and_re_encodes_as_1`.
+- 0x17: `wired_reader::the_outputs_bitmap_is_byte_0_with_outputs_0_1_2_4_5`,
+  `wired_io::the_outputs_bitmap_is_a_little_endian_u32_of_21_outputs`.
+- 0x33: `wired_reader::alarm_state_packs_input_0_in_the_high_nibble`,
+  `wired_io::alarm_state_packs_sixteen_inputs_two_to_a_byte`,
+  `alarm::a_nibble_is_state_in_bits_0_and_1_armed_in_bit_2_alarm_in_bit_3`.
+- 0x34: `wired_reader::arm_bulk_is_a_little_endian_bitmap`,
+  `wired_io::arm_bulk_is_a_little_endian_u16`.
+- 0x35: `wired_reader::arm_channel_is_queried_with_one_byte_and_set_with_two`,
+  `wired_io::arm_channel`.
+- 0x37 one input: `wired_reader::setting_one_target_is_answered_with_the_inputs_state`,
+  `wired_io::setting_one_target_is_answered_with_the_inputs_state`.
+- 0x38: `wired_reader::current_is_an_output_and_big_endian_milliamps`.
+- 0x40: `wired_reader::a_fault_reset_is_answered_empty`.
+- 0x41: `wired_reader::a_card_read_is_the_bit_count_then_the_card_little_endian`.
+- 0xA3, 0xA4: `wired_reader::ble_power_and_ble_on_boot`.
+- 0xA5: `wired_io::the_report_interval_is_queried_with_one_byte_and_set_with_three`.
+- 0xF0: `wired_reader::ota_status_is_one_byte_and_progress_five`.
+- 0xF0 to 0xF8: `wired_reader::actions_are_empty_frames`,
+  `wired_io::version_build_and_restart`.
+- 0xFA, 0xFB: `wired_reader::version_and_build`,
+  `wired_io::version_build_and_restart`.
+
+A frame too short for its command is a `DecodeError` naming the command, the
+length needed and the length seen:
+`profiles::a_typed_frame_too_short_is_an_error_naming_the_command_and_both_lengths`.
+A command this crate does not type is `Report::Other` with its bytes:
+`profiles::an_unknown_command_is_other_with_its_bytes`.
+
+### Alarm inputs
+
+An input reads one of four states, two bits on the wire: 0 short circuit, 1
+contact closed, 2 contact open, 3 open circuit. An armed input not in its
+target state is in alarm. (WR `alarm.h`; IO `wio_alarms.h`.)
+
+0x33 carries 16 inputs in 8 bytes, input n in byte n / 2, the high nibble for
+even n. Within a nibble: state in bits 0 and 1, armed in bit 2, alarm in bit
+3. A device with fewer inputs leaves the rest zero, so the caller keeps its
+own count.
+
+Thresholds split a reading: below `short` a short circuit, below `contact`
+closed, below `open` open, and the rest open circuit (WR `alarm.c`; IO
+`wio_alarms.c`). **Neither firmware checks their order**; a device stores
+whatever it is sent. `AlarmThresholds::check_order` refuses thresholds that
+do not strictly ascend, since a state would then be unreachable:
+`alarm::thresholds_must_strictly_ascend`.
+
+## What differs by device type
+
+These are data in `Profile`, from `DeviceType::profile`. `Profile::default()`
+knows none of them, and decoding leaves each such frame `Report::Other`:
+`profiles::per_type_frames_stay_other_without_their_layout`,
+`profiles::type_independent_frames_decode_without_a_profile`. Encoding one
+without its layout is `EncodeError::NoLayout`:
+`profiles::a_per_type_frame_without_a_layout_is_refused`.
+
+| Frame | WiredReader | WiredIO | Test |
+| --- | --- | --- | --- |
+| 0x32 channel | input + 1; channel 0 is the supply | input | `wired_reader::voltage_inputs_are_one_based_on_the_wire_and_channel_0_is_the_supply`, `wired_io::voltage_inputs_are_zero_based_with_the_raw_reading_in_byte_4` |
+| 0x32 value | i32 mV at the ADC pin | raw u8 in byte 4 (12-bit ADC >> 4), bytes 1 to 3 zero | the same |
+| 0x32 unprompted | channel 0, the supply in mV, every 2 s; inputs only by query | each input every N s once 0xA5 sets N | not pinned: device behaviour |
+| 0x36 | 7 bytes: input, three u16 mV | 4 bytes: input, three raw u8 | `wired_reader::thresholds_are_three_big_endian_millivolts_queried_with_one_byte_and_set_with_seven`, `wired_io::thresholds_are_three_raw_bytes_queried_with_one_byte_and_set_with_four` |
+| 0x36 defaults | 576, 848, 1200 mV | 0x10, 0xB0, 0xDA | `wired_reader::default_thresholds_are_576_848_1200_mv`, `wired_io::default_thresholds_are_0x10_0xb0_0xda` |
+| 0x37 map | three inputs at bits 4, 2, 0 of byte 0 | four inputs a byte at bits 6, 4, 2, 0 | `wired_reader::the_target_map_packs_three_inputs_from_bit_4`, `wired_io::the_target_map_packs_four_inputs_a_byte_from_bit_6` |
+| 0x01 heartbeat | none | every 10 s | `profiles::the_wired_reader_has_no_heartbeat_and_the_wired_io_no_temperature` |
+| 0x12 temperature | see below | none | the same |
+| 0x16 reply | the state read back, 0 or 1; outputs 0, 1, 2, 4, 5 only | the request echoed, any non-zero on | `wired_io::an_echoed_nonzero_level_reads_as_on_and_re_encodes_as_1` |
+| 0x17 query | not answered | answered | not pinned: the request is an empty frame either way |
+
+A value in another unit than its type's is `EncodeError::UnitMismatch`:
+`profiles::a_value_in_the_wrong_unit_is_refused`. An input past the profile's
+count is `EncodeError::NoSuchInput`: `profiles::an_input_past_the_profile_is_refused`.
+So is an input a profile's target map cannot place (past 16, or a first shift
+too small), and such a profile leaves a 0x37 map `Report::Other`:
+`profiles::a_target_map_a_profile_cannot_fit_is_other_and_refused_without_panicking`.
+
+Every typed report round-trips on each profile:
+`profiles::every_report_round_trips_on_the_wired_reader`,
+`profiles::every_report_round_trips_on_the_wired_io`.
+
+## What differs by firmware version
+
+The WiredReader's 0x12 is the high-side driver's die temperature, not
+ambient. It is hundredths of a degree from 0.1.36 (WR
+`WR_CAN_TEMPERATURE_UNITS_PER_C`; its commit says the frame carried whole
+degrees before) and whole degrees on 0.1.33. The firmware's history is
+squashed, so whether 0.1.34 and 0.1.35 send whole degrees or hundredths is
+**unverified**, and their 0x12 stays `Report::Other`.
+`device::wired_reader_temperature_is_whole_degrees_to_0_1_33_and_hundredths_from_0_1_36`,
+`wired_reader::temperature_is_hundredths_of_a_degree_from_0_1_36`,
+`wired_reader::temperature_is_whole_degrees_on_0_1_33`.
+
+The WR dispatcher test's device reports version 0.1.33 while running the
+0.1.36 codec; its capabilities and version vectors keep 0.1.33 as data.
+
+Also changed in WR 0.1.34 and 0.1.35, per its PRs #5, #7 and #9 and not
+visible in the squashed history: 0x35, 0x16, 0xA4 and which Wiegand reads
+are accepted. What 0.1.33 does differently there is **unverified**.
+
+## Card reads and Wiegand-26
+
+0x41 carries the bit count, then the card's data bits with both parity bits
+stripped, as a little-endian u32. WR 0.1.36 sends only 26-bit reads whose
+parity holds. A 26-bit card's 24 data bits are the facility code (8) above
+the number (16). On the wire the 26 bits are even parity over the first 12
+data bits, the data, then odd parity over the last 12. (WR `wiegand.c`,
+`wiegand.h` and `core/tests/wiegand`.)
+
+- `wiegand::facility_is_the_top_8_data_bits_and_number_the_low_16`
+- `wiegand::a_card_read_of_another_width_is_not_wiegand_26`
+- `wiegand::leading_parity_is_even_and_trailing_parity_odd`
+- `wiegand::a_wrong_parity_bit_or_a_bit_past_26_is_refused`
+
+## Reserved values
+
+WR's tests send 0x80000000 on 0x13, 0x14, 0x32 and 0x38 under the name "no
+value is reserved as invalid". Where the firmware sends it is **unverified**,
+so the crate keeps it as the integer it is.

@@ -1,0 +1,156 @@
+use crate::alarm::{AlarmInputState, AlarmThresholds};
+use crate::command as c;
+use crate::device::Profile;
+use crate::error::EncodeError;
+use crate::id::CanId;
+use crate::report::{BlePower, targets_payload, thresholds_payload};
+
+/// A frame from a host to a device. The payload's length decides what a device does with it, so each form has its own variant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    Capabilities,
+    Presence,
+    SetOutput {
+        output: u8,
+        on: bool,
+    },
+    /// A WiredReader does not answer this.
+    Outputs,
+    /// Bit n is output n.
+    SetOutputs {
+        bitmap: u32,
+    },
+    Voltage {
+        input: u8,
+    },
+    AlarmState,
+    Armed,
+    /// Bit n is input n.
+    SetArmed {
+        bitmap: u16,
+    },
+    ArmChannel {
+        input: u8,
+    },
+    SetArmChannel {
+        input: u8,
+        armed: bool,
+    },
+    Thresholds {
+        input: u8,
+    },
+    /// Persists on the device.
+    SetThresholds {
+        input: u8,
+        thresholds: AlarmThresholds,
+    },
+    /// Answered with the input's present state, not its target.
+    SetTarget {
+        input: u8,
+        target: AlarmInputState,
+    },
+    Targets,
+    /// From input 0; inputs past the end are set to short circuit.
+    SetTargets(Vec<AlarmInputState>),
+    FaultReset,
+    BlePower,
+    SetBlePower(BlePower),
+    BleOnBoot,
+    /// Persists, and restarts the device.
+    SetBleOnBoot {
+        enabled: bool,
+    },
+    ReportInterval {
+        input: u8,
+    },
+    /// Not answered.
+    SetReportInterval {
+        input: u8,
+        interval_s: u8,
+    },
+    OtaStart,
+    OtaRollback,
+    Restart,
+    /// Erases every setting the device keeps, then restarts it.
+    EraseConfig,
+    WifiStart,
+    WifiStop,
+    ProvisioningStart,
+    ProvisioningStop,
+    ProvisioningReset,
+    Version,
+    Build,
+}
+
+impl Request {
+    /// The id and payload that send this request to the device at `address`.
+    pub fn frame(&self, address: u32, profile: &Profile) -> Result<(u32, Vec<u8>), EncodeError> {
+        let command = self.command();
+        let id = CanId {
+            to_device: true,
+            address,
+            command,
+        }
+        .encode()
+        .map_err(EncodeError::Id)?;
+        let data = match self {
+            Self::SetOutput { output: index, on }
+            | Self::SetArmChannel {
+                input: index,
+                armed: on,
+            } => {
+                vec![*index, u8::from(*on)]
+            }
+            Self::SetOutputs { bitmap } => bitmap.to_le_bytes().to_vec(),
+            Self::Voltage { input } => vec![
+                profile
+                    .alarm(command)?
+                    .wire_channel(profile, *input, command)?,
+            ],
+            Self::SetArmed { bitmap } => bitmap.to_le_bytes().to_vec(),
+            Self::ArmChannel { input }
+            | Self::Thresholds { input }
+            | Self::ReportInterval { input } => vec![*input],
+            Self::SetThresholds { input, thresholds } => {
+                thresholds_payload(profile, *input, thresholds)?
+            }
+            Self::SetTarget { input, target } => vec![*input, *target as u8],
+            Self::SetTargets(targets) => targets_payload(profile, targets)?,
+            Self::SetBlePower(power) => power.encode().to_vec(),
+            Self::SetBleOnBoot { enabled } => vec![u8::from(*enabled)],
+            Self::SetReportInterval { input, interval_s } => vec![*input, 0, *interval_s],
+            _ => vec![],
+        };
+        Ok((id, data))
+    }
+
+    pub fn command(&self) -> u8 {
+        match self {
+            Self::Capabilities => c::CAPABILITIES,
+            Self::Presence => c::PRESENCE,
+            Self::SetOutput { .. } => c::OUTPUT,
+            Self::Outputs | Self::SetOutputs { .. } => c::OUTPUTS,
+            Self::Voltage { .. } => c::VOLTAGE,
+            Self::AlarmState => c::ALARM_STATE,
+            Self::Armed | Self::SetArmed { .. } => c::ARM_BULK,
+            Self::ArmChannel { .. } | Self::SetArmChannel { .. } => c::ARM_CHANNEL,
+            Self::Thresholds { .. } | Self::SetThresholds { .. } => c::THRESHOLDS,
+            Self::SetTarget { .. } | Self::Targets | Self::SetTargets(_) => c::INPUT_TARGET,
+            Self::FaultReset => c::FAULT_RESET,
+            Self::BlePower | Self::SetBlePower(_) => c::BLE_POWER,
+            Self::BleOnBoot | Self::SetBleOnBoot { .. } => c::BLE_ON_BOOT,
+            Self::ReportInterval { .. } | Self::SetReportInterval { .. } => c::REPORT_INTERVAL,
+            Self::OtaStart => c::OTA,
+            Self::OtaRollback => c::OTA_ROLLBACK,
+            Self::Restart => c::RESTART,
+            Self::EraseConfig => c::ERASE_CONFIG,
+            Self::WifiStart => c::WIFI_START,
+            Self::WifiStop => c::WIFI_STOP,
+            Self::ProvisioningStart => c::PROVISIONING_START,
+            Self::ProvisioningStop => c::PROVISIONING_STOP,
+            Self::ProvisioningReset => c::PROVISIONING_RESET,
+            Self::Version => c::VERSION,
+            Self::Build => c::BUILD,
+        }
+    }
+}

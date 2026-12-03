@@ -1,0 +1,44 @@
+# wslib-wiredcan
+
+WiredCAN with no I/O: the 29-bit id, the device types and what differs
+between them, typed reports from a device and requests from a host.
+[`docs/wiredcan.md`](docs/wiredcan.md) is the written spec, and names the test
+that pins each fact.
+
+```rust
+use wslib_wiredcan::{CanId, Capabilities, Report, Request, Voltage, Level};
+
+// A device's boot frame names its type and firmware, and so its profile.
+let id = CanId::decode(0x0D2F_0C00)?;
+let caps = Capabilities::decode(&[0x3A, 0xA4, 0x04, 0x00, 0x01, 0x00, 0x24])?;
+let profile = caps.profile();
+
+// Ask for input 0's level: a WiredReader numbers that channel 1.
+let (raw_id, data) = Request::Voltage { input: 0 }.frame(id.address, &profile)?;
+assert_eq!((raw_id, data.as_slice()), (0x1D2F_0C32, [0x01].as_slice()));
+
+let reply = Report::decode(0x32, &[0x01, 0x00, 0x00, 0x03, 0x90], &profile)?;
+assert_eq!(reply, Report::Voltage(Voltage::Input { input: 0, level: Level::Millivolts(912) }));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+- A `Profile` comes from the device type and firmware version
+  (`DeviceType::profile`, or `Capabilities::profile`). It carries the input,
+  output and reader counts and every layout that differs by type: the 0x32
+  channel numbering and unit, the 0x36 threshold width, the 0x37 target map,
+  the 0x01 heartbeat and the 0x12 temperature unit.
+- `Profile::default()` knows none of those. With it, frames whose layout
+  does not differ by type still decode, and the rest are `Report::Other`.
+- A typed frame too short for its command is a `DecodeError` naming the
+  command and both lengths. A command this crate does not type is
+  `Report::Other` with its bytes.
+- Inputs are 0-based everywhere in the API; the profile maps them to the
+  wire. Wire integers are kept as they come, with the unit in the type
+  (`Level::Millivolts` or `Level::Raw`) or the field name.
+- `command::name` names every command code a firmware names.
+- `Wiegand26` reads a 0x41 card read and builds a card's 26 bits with
+  parity.
+
+```toml
+wslib-wiredcan = { version = "0.1", registry = "wired-square" }
+```

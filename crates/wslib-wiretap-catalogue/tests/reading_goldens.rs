@@ -72,7 +72,7 @@ impl Differences {
 
 /// The model a consumer is served, with this release's additions taken out,
 /// is the one its adapters' goldens were built from: everything here is
-/// additive (D2).
+/// additive (D2), but for a tunnel's `protocol`, camelCase since 0.5.0.
 #[test]
 fn the_served_models_change_only_by_addition() {
     for name in ["sbrxxx", "modbus", "serial"] {
@@ -117,6 +117,12 @@ fn the_served_models_change_only_by_addition() {
             }
             if strip_case_order(frame.get_mut("mux")) {
                 added.push("mux caseOrder".into());
+            }
+            if let Some(protocol) = frame.get_mut("tunnel").map(|t| &mut t["protocol"])
+                && *protocol == "modbusRtu"
+            {
+                *protocol = json!("modbus_rtu");
+                added.push(format!("{key} tunnel protocol modbusRtu"));
             }
             if can && frame.remove("name").is_some() {
                 added.push(format!("{key} name"));
@@ -167,6 +173,7 @@ fn the_served_models_change_only_by_addition() {
                 "0x01c interval from tx_interval_ms",
                 "0x01d interval from tx_interval_ms",
                 "0x01e interval from tx_interval_ms",
+                "0x1E0 tunnel protocol modbusRtu",
                 "0x71A interval from tx_interval_ms",
                 "0x71B interval from tx_interval_ms",
                 "0x71C interval from tx_interval_ms",

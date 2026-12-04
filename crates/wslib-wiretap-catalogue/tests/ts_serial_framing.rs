@@ -13,10 +13,10 @@ fn decl<T: TS>() -> String {
 }
 
 #[test]
-fn a_framing_mode_is_its_snake_case_name() {
+fn a_framing_mode_is_its_camel_case_name() {
     assert_eq!(
         decl::<FramingMode>(),
-        r#"type FramingMode = "raw" | "slip" | "delimiter" | "modbus_rtu";"#
+        r#"type FramingMode = "raw" | "slip" | "delimiter" | "modbusRtu";"#
     );
 }
 

@@ -38,10 +38,11 @@ pub use typed::{
 type JsonMap = Map<String, Json>;
 
 /// One comment-preserving edit, as an edit request's params carry it
-/// (internally tagged on `op`); an extra `content` param is ignored.
+/// (internally tagged on `op`); an extra `content` param is ignored. Its fields,
+/// and its field sets', are camelCase, and their snake_case names are read too.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[serde(tag = "op")]
+#[serde(tag = "op", rename_all_fields = "camelCase")]
 pub enum EditOp {
     /// Create-or-update the table at `path`, setting every key in `value`.
     /// `managed_keys` present in the table but absent from `value` are removed
@@ -54,19 +55,19 @@ pub enum EditOp {
         #[cfg_attr(feature = "ts", ts(type = "{ [key in string]: unknown }"))]
         value: JsonMap,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "managed_keys")]
         managed_keys: Vec<String>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "replace_contents")]
         replace_contents: bool,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "sort_parent_numeric")]
         sort_parent_numeric: bool,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "skip_if_exists")]
         skip_if_exists: bool,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "error_if_exists")]
         error_if_exists: bool,
     },
     /// Upsert a `[frame.<protocol>.<key>]` table, preserving its existing
@@ -80,16 +81,16 @@ pub enum EditOp {
         #[cfg_attr(feature = "ts", ts(type = "{ [key in string]: unknown }"))]
         value: JsonMap,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "managed_keys")]
         managed_keys: Vec<String>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "rename_from")]
         rename_from: Option<String>,
         #[cfg_attr(
             feature = "ts",
             ts(optional = nullable, type = "Array<{ [key in string]: unknown }>")
         )]
-        #[serde(default)]
+        #[serde(default, alias = "initial_signals")]
         initial_signals: Vec<JsonMap>,
     },
     /// Insert (or replace at `index`) a table in the array-of-tables at
@@ -97,6 +98,7 @@ pub enum EditOp {
     /// entry in sorted position so existing entries — and their comments — do
     /// not move. Works on inline `signals = [{…}]` arrays too.
     UpsertArrayItem {
+        #[serde(alias = "array_path")]
         array_path: Vec<String>,
         #[cfg_attr(feature = "ts", ts(type = "{ [key in string]: unknown }"))]
         value: JsonMap,
@@ -104,16 +106,17 @@ pub enum EditOp {
         #[serde(default)]
         index: Option<usize>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "sort_keys")]
         sort_keys: Vec<String>,
     },
     /// Remove the array entry at `index`; optionally drop the whole array when
     /// it becomes empty.
     RemoveArrayItem {
+        #[serde(alias = "array_path")]
         array_path: Vec<String>,
         index: usize,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "remove_if_empty")]
         remove_if_empty: bool,
     },
     /// Rename `old`→`new` within the table at `parent_path` (carrying the child's
@@ -121,6 +124,7 @@ pub enum EditOp {
     /// re-sorting the parent numerically, and rewriting CAN `transmitter`
     /// references. `error_if_exists` rejects a collision with an existing `new`.
     RenameKey {
+        #[serde(alias = "parent_path")]
         parent_path: Vec<String>,
         old: String,
         new: String,
@@ -128,31 +132,32 @@ pub enum EditOp {
             feature = "ts",
             ts(optional = nullable, type = "{ [key in string]: unknown } | null")
         )]
-        #[serde(default)]
+        #[serde(default, alias = "set_value")]
         set_value: Option<JsonMap>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "managed_keys")]
         managed_keys: Vec<String>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "sort_numeric")]
         sort_numeric: bool,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "update_transmitter_refs")]
         update_transmitter_refs: bool,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "error_if_exists")]
         error_if_exists: bool,
     },
     /// Remove the key at `path` (no-op if absent).
     DeleteAtPath {
         path: Vec<String>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "sort_parent_numeric")]
         sort_parent_numeric: bool,
     },
     /// Insert (or update at `index`) a signal in the `signals` of the frame or
     /// mux case at `owner_path`, in `start_bit` order.
     UpsertSignal {
+        #[serde(alias = "owner_path")]
         owner_path: Vec<String>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
@@ -164,7 +169,7 @@ pub enum EditOp {
         protocol: Protocol,
         key: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "rename_from")]
         rename_from: Option<String>,
         frame: FrameFields,
     },
@@ -177,6 +182,7 @@ pub enum EditOp {
     },
     /// Create or update the `mux` of the frame or mux case at `owner_path`.
     SetMux {
+        #[serde(alias = "owner_path")]
         owner_path: Vec<String>,
         mux: MuxFields,
     },

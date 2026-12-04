@@ -16,6 +16,7 @@ use wslib_modbus::{ManifestError, ModbusManifest};
 use crate::model::*;
 use crate::mux_case::{compare_mux_case_keys, is_mux_case_key};
 use crate::rtu::rtu_options_for;
+use crate::serial_framing::FramingMode;
 use crate::uds::{parse_uds_config, parse_uds_tables};
 use crate::uds_frame::uds_frames;
 
@@ -684,7 +685,7 @@ fn parse_can_config(root: &Value) -> Option<CanConfig> {
 fn parse_serial_config(root: &Value) -> Option<SerialConfig> {
     let section = get(root, "meta").and_then(|m| get(m, "serial"))?;
 
-    let encoding = as_str(section, "encoding").and_then(|e| e.parse().ok());
+    let encoding = as_str(section, "encoding").and_then(|e| FramingMode::from_toml(e).ok());
 
     let checksum = get(section, "checksum").and_then(parse_serial_checksum);
     let fields = parse_header_fields(get(section, "fields"), true);
@@ -1202,7 +1203,6 @@ impl Catalogue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::FramingMode;
 
     fn sig<'a>(f: &'a Frame, name: &str) -> &'a Signal {
         f.signals
@@ -1467,7 +1467,7 @@ notes = "Mixed"
         assert_eq!(
             json["frames"][1]["tunnel"],
             serde_json::json!({
-                "protocol": "iso_tp",
+                "protocol": "isoTp",
                 "peer": 0x613,
                 "addressing": "extended",
                 "address": 0x10,

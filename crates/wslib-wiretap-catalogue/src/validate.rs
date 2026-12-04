@@ -248,7 +248,7 @@ fn validate_serial_encoding(
             continue;
         };
         declared = true;
-        if let Err(e) = encoding.as_str().unwrap_or_default().parse::<FramingMode>() {
+        if let Err(e) = FramingMode::from_toml(encoding.as_str().unwrap_or_default()) {
             errors.push(err(format!("{prefix}.encoding"), e.to_string()));
         }
     }
@@ -1620,6 +1620,7 @@ length = 4
             ("cobs", true),
             ("length_prefixed", true),
             ("Slip", true),
+            ("modbusRtu", true),
         ] {
             let toml = format!(
                 "[meta]\nname = \"x\"\n[meta.serial]\nencoding = \"{encoding}\"\nbyte_order = \"big\"\n"

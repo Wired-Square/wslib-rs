@@ -175,15 +175,18 @@ pub struct Mux {
     pub case_order: Vec<String>,
 }
 
-/// The protocol carried inside a tunnel frame's payload.
+/// The protocol carried inside a tunnel frame's payload. Served camelCase, and
+/// read in the snake_case a catalogue file writes too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub enum TunnelProtocol {
     /// Modbus RTU — a byte stream chopped across consecutive frames, with
     /// message boundaries recovered from the RTU length rules and CRC.
+    #[serde(alias = "modbus_rtu")]
     ModbusRtu,
     /// ISO-TP (ISO 15765-2): requests on this frame's id, answers on its `peer`.
+    #[serde(alias = "iso_tp")]
     IsoTp,
 }
 

@@ -149,6 +149,15 @@
   to 2048 bits wherever it checks a signal's `bit_length`, a CAN frame's and
   its mux cases' as well as a UDS frame's, as `validate_signal_fields`
   already did. It reported such a CAN signal over 64 bits.
+- Breaking, JSON: `TunnelProtocol` is served as `modbusRtu` and `isoTp`,
+  `FramingMode::ModbusRtu` as `modbusRtu` (a served `SerialConfig::encoding`
+  too), and `EditOp`'s fields and those of its field sets are camelCase
+  (`managedKeys`, `ownerPath`, `startBit`, `defaultByteOrder` and the rest);
+  the TS declarations follow. Every old spelling is still read. A catalogue
+  file keeps its own: `protocol = "modbus_rtu"`, `encoding = "modbus_rtu"`.
+  `FramingMode`'s `Display` still writes `modbus_rtu`, and `FromStr` reads
+  `modbusRtu` as well; a file's `encoding` takes `modbus_rtu` alone, which
+  `SetSerialConfig` writes for either.
 
 ## 0.4.0
 

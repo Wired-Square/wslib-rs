@@ -29,13 +29,15 @@ use crate::uds_frame::UdsSide;
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct SignalFields {
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub name: String,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    #[serde(alias = "start_bit")]
     pub start_bit: u32,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    #[serde(alias = "bit_length")]
     pub bit_length: u32,
     /// Not written when 1.
     pub factor: Option<f64>,
@@ -48,7 +50,11 @@ pub struct SignalFields {
         feature = "ts",
         ts(optional = nullable, as = "Option<OrBlank<Endianness>>")
     )]
-    #[serde(alias = "endianness", deserialize_with = "blank_is_none")]
+    #[serde(
+        alias = "byte_order",
+        alias = "endianness",
+        deserialize_with = "blank_is_none"
+    )]
     pub byte_order: Option<Endianness>,
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -78,12 +84,12 @@ pub struct SignalFields {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct FrameFields {
     /// Bytes, but registers (or coils) for Modbus, which must cover at least one.
     pub length: Option<u32>,
     pub transmitter: Option<String>,
-    #[serde(alias = "interval")]
+    #[serde(alias = "interval_ms", alias = "interval")]
     pub interval_ms: Option<u64>,
     #[cfg_attr(
         feature = "ts",
@@ -95,18 +101,22 @@ pub struct FrameFields {
     pub fd: Option<bool>,
     pub bus: Option<u32>,
     pub copy: Option<String>,
+    #[serde(alias = "mirror_of")]
     pub mirror_of: Option<String>,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub delimiter: Vec<u8>,
     /// Not written when the key already names the register.
+    #[serde(alias = "register_number")]
     pub register_number: Option<u16>,
+    #[serde(alias = "node_address")]
     pub node_address: Option<u8>,
     /// Not written when `holding`.
+    #[serde(alias = "register_type")]
     pub register_type: Option<RegisterType>,
     /// UDS, as are the six below. Not written when it is the key.
     pub name: Option<String>,
     pub node: Option<String>,
-    /// UDS, required. Written as upper-case hex pairs separated by spaces, as is `response`.
+    /// Required. Written as upper-case hex pairs separated by spaces, as is `response`.
     pub request: Option<HexBytes>,
     /// Not written when `response`.
     pub side: Option<UdsSide>,
@@ -223,14 +233,16 @@ pub struct UdsEntryFields {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct MuxFields {
     /// Blank is named by [`mux_name`].
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub name: String,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    #[serde(alias = "start_bit")]
     pub start_bit: u32,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    #[serde(alias = "bit_length")]
     pub bit_length: u32,
     #[cfg_attr(
         feature = "ts",
@@ -243,11 +255,12 @@ pub struct MuxFields {
 /// `[meta]`, for [`super::EditOp::SetMeta`].
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct MetaFields {
     pub name: String,
     pub version: u32,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    #[serde(default)]
+    #[serde(default, alias = "default_frame")]
     pub default_frame: Option<Protocol>,
 }
 
@@ -255,13 +268,18 @@ pub struct MetaFields {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct CanConfigFields {
     /// Not written when it is decode's default and the file states none.
+    #[serde(alias = "default_byte_order")]
     pub default_byte_order: Option<Endianness>,
+    #[serde(alias = "default_interval")]
     pub default_interval: Option<u64>,
+    #[serde(alias = "default_extended")]
     pub default_extended: Option<bool>,
+    #[serde(alias = "default_fd")]
     pub default_fd: Option<bool>,
+    #[serde(alias = "frame_id_mask")]
     pub frame_id_mask: Option<Mask>,
     /// A blank name, or a field with no mask or position, drops the field.
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
@@ -272,14 +290,19 @@ pub struct CanConfigFields {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct SerialConfigFields {
+    /// A [`crate::FramingMode`] in either spelling is written as `Display` spells it.
     pub encoding: Option<String>,
+    #[serde(alias = "byte_order")]
     pub byte_order: Option<Endianness>,
+    #[serde(alias = "frame_id_mask")]
     pub frame_id_mask: Option<Mask>,
     /// Not written when 0.
+    #[serde(alias = "header_length")]
     pub header_length: Option<u32>,
     /// Not written when 0.
+    #[serde(alias = "min_frame_length")]
     pub min_frame_length: Option<u32>,
     pub checksum: Option<SerialChecksumFields>,
     /// A blank name, or a field with no mask or position, drops the field.
@@ -293,11 +316,11 @@ pub struct SerialConfigFields {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct HeaderFieldFields {
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub mask: Mask,
-    #[serde(alias = "startByte")]
+    #[serde(alias = "start_byte")]
     pub start_byte: Option<i32>,
     pub bytes: Option<u32>,
     /// Not written when 0.
@@ -305,7 +328,7 @@ pub struct HeaderFieldFields {
     /// Not written when `hex`.
     pub format: Option<String>,
     /// Not written when big.
-    #[serde(alias = "endianness")]
+    #[serde(alias = "byte_order", alias = "endianness")]
     pub byte_order: Option<Endianness>,
 }
 
@@ -344,34 +367,34 @@ impl Mask {
     }
 }
 
-/// `[meta.serial.checksum]`, with a frame checksum's keys. The camelCase names,
-/// a served [`crate::model::FrameChecksum`]'s, are accepted as aliases.
+/// `[meta.serial.checksum]`, with a served [`crate::model::FrameChecksum`]'s keys.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
+#[serde(rename_all = "camelCase")]
 pub struct SerialChecksumFields {
     pub name: Option<String>,
     pub algorithm: String,
-    #[serde(alias = "startByte")]
+    #[serde(alias = "start_byte")]
     pub start_byte: i32,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    #[serde(alias = "byteLength", default = "one")]
+    #[serde(alias = "byte_length", default = "one")]
     pub byte_length: u32,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    #[serde(alias = "calcStartByte", default)]
+    #[serde(alias = "calc_start_byte", default)]
     pub calc_start_byte: i32,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    #[serde(alias = "calcEndByte", default)]
+    #[serde(alias = "calc_end_byte", default)]
     pub calc_end_byte: Option<i32>,
     #[serde(alias = "byte_order")]
     pub endianness: Option<Endianness>,
     pub polynomial: Option<u16>,
     pub init: Option<u16>,
-    #[serde(alias = "xorOut")]
+    #[serde(alias = "xor_out")]
     pub xor_out: Option<u16>,
-    #[serde(alias = "reflectIn")]
+    #[serde(alias = "reflect_in")]
     pub reflect_in: Option<bool>,
-    #[serde(alias = "reflectOut")]
+    #[serde(alias = "reflect_out")]
     pub reflect_out: Option<bool>,
     pub offset: Option<u8>,
     #[cfg_attr(
@@ -449,12 +472,17 @@ impl<T: ts_rs::TS> ts_rs::TS for OrBlank<T> {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ModbusConfigFields {
+    #[serde(alias = "device_address")]
     pub device_address: Option<u8>,
+    #[serde(alias = "register_base")]
     pub register_base: Option<u8>,
+    #[serde(alias = "default_interval")]
     pub default_interval: Option<u64>,
+    #[serde(alias = "default_byte_order")]
     pub default_byte_order: Option<Endianness>,
+    #[serde(alias = "default_word_order")]
     pub default_word_order: Option<Endianness>,
 }
 
@@ -1011,7 +1039,13 @@ impl SerialConfigFields {
             ])
         });
         Ok(vec![
-            ("encoding", text(&self.encoding)),
+            (
+                "encoding",
+                opt(trimmed(&self.encoding).map(|e| {
+                    e.parse::<crate::FramingMode>()
+                        .map_or_else(|_| e.to_string(), |mode| mode.to_string())
+                })),
+            ),
             ("byte_order", order(self.byte_order)),
             ("frame_id_mask", mask(&self.frame_id_mask)?),
             ("header_length", uint(self.header_length.filter(|n| *n > 0))),

@@ -166,7 +166,7 @@ fn the_resolved_model_is_served_camel_case() {
     );
     assert_eq!(
         decl::<TunnelProtocol>(),
-        "type TunnelProtocol = \"modbus_rtu\" | \"iso_tp\";"
+        "type TunnelProtocol = \"modbusRtu\" | \"isoTp\";"
     );
     assert_eq!(
         decl::<TunnelAddressing>(),

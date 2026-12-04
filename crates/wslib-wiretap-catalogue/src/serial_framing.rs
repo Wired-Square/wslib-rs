@@ -20,16 +20,18 @@ use wslib_modbus::{ModbusRtuMessage, ModbusRtuStream};
 /// framing, the bytes as read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub enum FramingMode {
     #[default]
     Raw,
     Slip,
     Delimiter,
+    #[serde(alias = "modbus_rtu")]
     ModbusRtu,
 }
 
-/// The serde spelling: `raw`, `slip`, `delimiter` or `modbus_rtu`.
+/// A catalogue's `encoding` and the stored tag: `raw`, `slip`, `delimiter` or
+/// `modbus_rtu`.
 impl fmt::Display for FramingMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -45,7 +47,7 @@ impl fmt::Display for FramingMode {
 #[error("Unknown serial framing '{0}' — use raw, slip, delimiter or modbus_rtu")]
 pub struct UnknownFramingMode(pub String);
 
-/// The serde spelling.
+/// The `Display` spelling, or serde's, `modbusRtu`.
 impl FromStr for FramingMode {
     type Err = UnknownFramingMode;
 
@@ -54,9 +56,19 @@ impl FromStr for FramingMode {
             "raw" => Ok(FramingMode::Raw),
             "slip" => Ok(FramingMode::Slip),
             "delimiter" => Ok(FramingMode::Delimiter),
-            "modbus_rtu" => Ok(FramingMode::ModbusRtu),
+            "modbus_rtu" | "modbusRtu" => Ok(FramingMode::ModbusRtu),
             _ => Err(UnknownFramingMode(s.to_owned())),
         }
+    }
+}
+
+impl FramingMode {
+    /// A catalogue's `encoding`, which takes the `Display` spelling alone.
+    pub(crate) fn from_toml(s: &str) -> Result<Self, UnknownFramingMode> {
+        s.parse()
+            .ok()
+            .filter(|mode: &Self| mode.to_string() == s)
+            .ok_or_else(|| UnknownFramingMode(s.to_owned()))
     }
 }
 
@@ -326,16 +338,25 @@ impl SerialFramer {
 mod tests {
     use super::*;
 
+    const MODES: [FramingMode; 4] = [
+        FramingMode::Raw,
+        FramingMode::Slip,
+        FramingMode::Delimiter,
+        FramingMode::ModbusRtu,
+    ];
+
     #[test]
-    fn a_framing_mode_parses_its_display_spelling_only() {
-        for mode in [
-            FramingMode::Raw,
-            FramingMode::Slip,
-            FramingMode::Delimiter,
-            FramingMode::ModbusRtu,
-        ] {
+    fn a_framing_mode_parses_its_display_and_serde_spellings_and_toml_its_display_alone() {
+        for mode in MODES {
             assert_eq!(mode.to_string().parse(), Ok(mode));
+            assert_eq!(FramingMode::from_toml(&mode.to_string()), Ok(mode));
+            let serde = serde_json::to_value(mode).unwrap();
+            assert_eq!(serde.as_str().unwrap().parse(), Ok(mode));
         }
+        assert_eq!(
+            FramingMode::from_toml("modbusRtu"),
+            Err(UnknownFramingMode("modbusRtu".into()))
+        );
         for other in ["cobs", "length_prefixed", "Slip", ""] {
             assert_eq!(
                 other.parse::<FramingMode>(),
@@ -405,17 +426,13 @@ mod tests {
     }
 
     #[test]
-    fn a_framing_mode_displays_as_it_serialises() {
-        for mode in [
-            FramingMode::Raw,
-            FramingMode::Slip,
-            FramingMode::Delimiter,
-            FramingMode::ModbusRtu,
-        ] {
-            assert_eq!(
-                serde_json::to_value(mode).unwrap(),
-                serde_json::json!(mode.to_string())
-            );
+    fn a_framing_mode_serialises_camel_case_and_reads_its_display_spelling_too() {
+        let json = |mode| serde_json::to_value(mode).unwrap();
+        let read = |json| serde_json::from_value::<FramingMode>(json).unwrap();
+        assert_eq!(json(FramingMode::ModbusRtu), "modbusRtu");
+        for mode in MODES {
+            assert_eq!(read(json(mode)), mode);
+            assert_eq!(read(serde_json::json!(mode.to_string())), mode);
         }
     }
 }

@@ -59,11 +59,13 @@ tmp=$(mktemp -d)
 postgres_container=
 trap 'rm -rf "$tmp"; [[ -z $postgres_container ]] || docker rm -f "$postgres_container" >/dev/null 2>&1' EXIT
 # Clippy and check need no object code, and sqlite3.c cannot be cross-compiled for msvc off Windows.
+# aws-lc-sys asks for NASM on msvc unless a feature elsewhere in the graph allows its prebuilt objects.
 if $cross_windows; then
   # shellcheck disable=SC2016
   printf '#!/bin/sh\nfor a; do case $a in -out:*) touch "${a#-out:}";; esac; done\n' >"$tmp/ar"
   chmod +x "$tmp/ar"
   export CC_x86_64_pc_windows_msvc=true AR_x86_64_pc_windows_msvc="$tmp/ar"
+  export AWS_LC_SYS_PREBUILT_NASM=1
 fi
 
 metadata=$(cargo metadata --format-version 1 --no-deps --locked)

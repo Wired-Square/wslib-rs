@@ -15,16 +15,16 @@ use wslib_bits::hex;
 
 use super::{
     cmp_value, hex_value, int_value, item_at_mut, json_to_value, navigate_create, norm,
-    op_upsert_frame, sort_table_numeric, table_exists,
+    numeric_key_compare, op_upsert_frame, table_exists,
 };
 use crate::model::{
     Catalogue, Confidence, DisplayHint, EffectiveDefaults, Endianness, Frame, Protocol,
     RegisterType, TunnelAddressing, TunnelPayload, TunnelProtocol, header_mask,
 };
-use crate::parse::parse_id;
+use crate::parse::{declares_node, parse_id, parse_tunnel_addressing, parse_tunnel_payload};
 use crate::uds::{DeclaredSafety, DtcFormat, is_security_level, is_session, rule, safety_tag};
 use crate::uds_frame::{
-    LENGTH_RULE, SECURITY_RULE, SESSION_RULE, UdsSide, canonical_request, duplicate_of, is_length,
+    LENGTH_RULE, SECURITY_RULE, SESSION_RULE, UdsSide, canonical_request, clash, is_length,
     parse_side, request_problem, response_problem,
 };
 use crate::validate::no_such_node;
@@ -120,7 +120,8 @@ pub struct FrameFields {
     /// UDS, as are the six below. Not written when it is the key.
     pub name: Option<String>,
     pub node: Option<String>,
-    /// Required. Written as upper-case hex pairs separated by spaces, as is `response`.
+    /// Required: the bytes the answer echoes. Written as upper-case hex pairs
+    /// separated by spaces, as is `response`.
     pub request: Option<HexBytes>,
     /// Not written when `response`.
     pub side: Option<UdsSide>,
@@ -823,7 +824,10 @@ impl FrameFields {
                 ),
             ),
             ("node", text(&self.node)),
-            ("request", hex_field(existing, "request", &request)),
+            (
+                "request",
+                hex_field(existing, "request", &request, canonical_request),
+            ),
             (
                 "side",
                 kept(
@@ -835,7 +839,9 @@ impl FrameFields {
             ),
             (
                 "response",
-                response.map_or(Field::Absent, |r| hex_field(existing, "response", &r)),
+                response.map_or(Field::Absent, |r| {
+                    hex_field(existing, "response", &r, <[u8]>::to_vec)
+                }),
             ),
             ("length", uint(length)),
             (
@@ -852,7 +858,7 @@ impl FrameFields {
                 ),
             ),
             ("security", opt(self.security.map(hex_byte))),
-            ("notes", note_list(&self.notes)),
+            ("notes", notes_field(existing, &self.notes)),
         ])
     }
 
@@ -941,28 +947,56 @@ impl TunnelFields {
             ),
             (
                 "allow_broadcast",
-                opt(self.allow_broadcast.filter(|b| *b && modbus)),
+                kept(
+                    existing,
+                    "allow_broadcast",
+                    |old| modbus && old.as_bool() == Some(self.allow_broadcast.unwrap_or(false)),
+                    opt(self.allow_broadcast.filter(|b| *b && modbus)),
+                ),
             ),
             ("peer", id("peer", self.peer)),
             (
                 "addressing",
-                opt(addressing.map(TunnelAddressing::toml_name)),
+                kept(
+                    existing,
+                    "addressing",
+                    |old| {
+                        isotp
+                            && old.as_str().and_then(parse_tunnel_addressing)
+                                == Some(self.addressing.unwrap_or(TunnelAddressing::Normal))
+                    },
+                    opt(addressing.map(TunnelAddressing::toml_name)),
+                ),
             ),
             ("address", opt(address.map(hex_byte))),
             (
                 "peer_address",
-                opt(self
-                    .peer_address
-                    .filter(|p| address.is_some() && Some(*p) != address)
-                    .map(hex_byte)),
+                kept(
+                    existing,
+                    "peer_address",
+                    |old| address.is_some() && as_byte(old) == self.peer_address.or(address),
+                    opt(self
+                        .peer_address
+                        .filter(|p| address.is_some() && Some(*p) != address)
+                        .map(hex_byte)),
+                ),
             ),
             ("functional", id("functional", self.functional)),
             (
                 "carries",
-                opt((isotp && self.carries == Some(TunnelPayload::Uds)).then_some("uds")),
+                kept(
+                    existing,
+                    "carries",
+                    |old| {
+                        isotp
+                            && old.as_str().and_then(parse_tunnel_payload)
+                                == Some(self.carries.unwrap_or(TunnelPayload::Raw))
+                    },
+                    opt((isotp && self.carries == Some(TunnelPayload::Uds)).then_some("uds")),
+                ),
             ),
             ("node", opt(trimmed(&self.node).filter(|_| isotp))),
-            ("notes", note_list(&self.notes)),
+            ("notes", notes_field(existing, &self.notes)),
         ]
     }
 }
@@ -977,18 +1011,14 @@ impl UdsConfigFields {
 }
 
 impl UdsEntryFields {
-    fn record(&self, table: UdsTableName) -> Result<Record, String> {
-        let service = table == UdsTableName::Service;
-        if self.safety.is_some() && !service {
-            return Err("safety is declared only for a vendor service".to_string());
-        }
+    fn record(&self, table: UdsTableName, existing: &dyn TableLike) -> Record {
         let mut record = vec![("name", text(&self.name))];
-        if service {
+        if table == UdsTableName::Service {
             let safety = self.safety.map(|s| safety_tag(s.class()));
             record.push(("safety", opt(safety)));
         }
-        record.push(("notes", note_list(&self.notes)));
-        Ok(record)
+        record.push(("notes", notes_field(existing, &self.notes)));
+        record
     }
 }
 
@@ -1034,13 +1064,38 @@ fn kept(
     }
 }
 
-fn hex_field(existing: &dyn TableLike, key: &str, bytes: &[u8]) -> Field {
+/// `bytes` as hex, unless the value written reads as the same bytes once
+/// `same` has made both comparable.
+fn hex_field(
+    existing: &dyn TableLike,
+    key: &str,
+    bytes: &[u8],
+    same: fn(&[u8]) -> Vec<u8>,
+) -> Field {
     let reads_as = |old: &Value| {
         old.as_str()
             .and_then(|text| hex::parse_bytes(text).ok())
-            .is_some_and(|old| old == bytes)
+            .is_some_and(|old| same(&old) == same(bytes))
     };
     kept(existing, key, reads_as, val(spaced_hex(bytes)))
+}
+
+/// A one-note list keeps its spelling while its notes are unchanged.
+fn notes_field(existing: &dyn TableLike, list: &[String]) -> Field {
+    let new: Vec<&str> = list
+        .iter()
+        .map(|n| n.trim())
+        .filter(|n| !n.is_empty())
+        .collect();
+    let reads_as = |old: &Value| match old {
+        Value::String(note) => new == [note.value().as_str()],
+        Value::Array(notes) => notes
+            .iter()
+            .map(Value::as_str)
+            .eq(new.iter().map(|n| Some(*n))),
+        _ => false,
+    };
+    kept(existing, "notes", reads_as, note_list(list))
 }
 
 fn spaced_hex(bytes: &[u8]) -> String {
@@ -1306,6 +1361,10 @@ pub(super) fn set_frame(
     frame: &FrameFields,
 ) -> Result<(), String> {
     let key = frame_key(key)?;
+    let clashed = match protocol {
+        Protocol::Uds => clashes(&parsed(doc)?.1, rename_from.map_or(key, norm)),
+        _ => Vec::new(),
+    };
     op_upsert_frame(
         doc,
         protocol.as_str(),
@@ -1317,7 +1376,7 @@ pub(super) fn set_frame(
     )?;
     let path = frame_path(protocol, key);
     if protocol == Protocol::Uds {
-        return set_uds_frame(doc, key, &path, frame);
+        return set_uds_frame(doc, key, &path, frame, &clashed);
     }
     let inherited = inherited(doc, protocol, key, frame)?;
     let record = frame.record(protocol, key, &inherited)?;
@@ -1325,30 +1384,52 @@ pub(super) fn set_frame(
     Ok(())
 }
 
-fn set_uds_frame(
-    doc: &mut DocumentMut,
-    key: &str,
-    path: &[String],
-    frame: &FrameFields,
-) -> Result<(), String> {
-    if let Some(node) = trimmed(&frame.node).filter(|node| !is_declared(doc, node)) {
-        return Err(no_such_node(node));
-    }
-    let table = navigate_create(doc.as_table_mut(), path);
-    let record = frame.uds_record(key, table)?;
-    write_record(table, record);
-    let catalogue = Catalogue::parse(&doc.to_string()).map_err(|e| e.to_string())?;
+/// The document as TOML and as a catalogue.
+fn parsed(doc: &DocumentMut) -> Result<(toml::Value, Catalogue), String> {
+    let text = doc.to_string();
+    let root: toml::Value = toml::from_str(&text).map_err(|e| e.to_string())?;
+    let catalogue = Catalogue::parse_root(&root, &text);
+    Ok((root, catalogue))
+}
+
+/// The frames UDS frame `key` clashes with, by key, and why.
+fn clashes(catalogue: &Catalogue, key: &str) -> Vec<(String, String)> {
     let frames = || {
         catalogue
             .frames
             .iter()
             .filter(|f| f.protocol == Protocol::Uds)
     };
-    let Some(written) = frames().find(|f| f.key == key) else {
-        return Ok(());
+    let Some(frame) = frames().find(|f| f.key == key) else {
+        return Vec::new();
     };
-    match frames().find(|f| f.key != key && f.uds_identity() == written.uds_identity()) {
-        Some(other) => Err(duplicate_of(&other.key, written)),
+    frames()
+        .filter(|f| f.key != key)
+        .filter_map(|other| Some((other.key.clone(), clash(other, frame)?)))
+        .collect()
+}
+
+/// Refuses what `validate` would report of the frame, a clash it already had
+/// excepted.
+fn set_uds_frame(
+    doc: &mut DocumentMut,
+    key: &str,
+    path: &[String],
+    frame: &FrameFields,
+    clashed: &[(String, String)],
+) -> Result<(), String> {
+    let table = navigate_create(doc.as_table_mut(), path);
+    let record = frame.uds_record(key, table)?;
+    write_record(table, record);
+    let (root, catalogue) = parsed(doc)?;
+    if let Some(node) = trimmed(&frame.node).filter(|node| !declares_node(&root, node)) {
+        return Err(no_such_node(node));
+    }
+    match clashes(&catalogue, key)
+        .into_iter()
+        .find(|(other, _)| !clashed.iter().any(|(before, _)| before == other))
+    {
+        Some((_, why)) => Err(why),
         None => Ok(()),
     }
 }
@@ -1512,14 +1593,37 @@ fn respace(item: Option<&mut Item>) {
 
 /// The table at `path`, standard or inline, each missing one made implicit.
 fn table_like_create<'a>(doc: &'a mut DocumentMut, path: &[String]) -> &'a mut dyn TableLike {
-    path.iter()
-        .fold(doc.as_table_mut() as &mut dyn TableLike, |table, key| {
-            child_table(table, norm(key))
-        })
+    let mut item = doc.as_item_mut();
+    for key in path {
+        let key = norm(key);
+        let table = item.as_table_like_mut().expect("a table on the path");
+        if !table.get(key).is_some_and(Item::is_table_like) {
+            child_table(table, key);
+            respace(Some(&mut *item));
+        }
+        item = item
+            .as_table_like_mut()
+            .and_then(|table| table.get_mut(key))
+            .expect("a table on the path");
+    }
+    item.as_table_like_mut().expect("a table on the path")
+}
+
+fn sort_numeric(item: Option<&mut Item>) {
+    match item {
+        Some(Item::Table(table)) => {
+            table.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()))
+        }
+        Some(Item::Value(Value::InlineTable(table))) => {
+            table.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()))
+        }
+        _ => {}
+    }
 }
 
 /// Another spelling of the entry's key, as `"3"` for `0x03`, is renamed to
-/// the canonical one; two spellings refuse the op.
+/// the canonical one; two spellings refuse the op. A table is sorted only
+/// when its keys change.
 pub(super) fn set_uds_entry(
     doc: &mut DocumentMut,
     node: Option<&str>,
@@ -1531,14 +1635,24 @@ pub(super) fn set_uds_entry(
     if !fits(key) {
         return Err(broken.to_string());
     }
+    if entry.is_some_and(|e| e.safety.is_some()) && table != UdsTableName::Service {
+        return Err("safety is declared only for a vendor service".to_string());
+    }
     let mut path = match node {
         None => vec!["meta".to_string()],
-        Some(node) if is_declared(doc, node) => vec!["node".into(), node.into()],
-        Some(node) => return Err(no_such_node(node)),
+        Some(node) if !declares_node(&parsed(doc)?.0, node) => return Err(no_such_node(node)),
+        Some(node)
+            if !(doc.get("node").and_then(|nodes| nodes.get(node)))
+                .is_some_and(Item::is_table_like) =>
+        {
+            return Err(format!(
+                "[node.{node}] is not a table, so holds no uds tables"
+            ));
+        }
+        Some(node) => vec!["node".into(), node.into()],
     };
     path.extend(["uds".into(), table.as_str().into()]);
-    let record = entry.map(|e| e.record(table)).transpose()?;
-    let entries = match record {
+    let entries = match entry {
         Some(_) => table_like_create(doc, &path),
         None => match item_at_mut(doc, &path).and_then(Item::as_table_like_mut) {
             Some(entries) => entries,
@@ -1559,11 +1673,22 @@ pub(super) fn set_uds_entry(
     {
         entries.insert(&canonical, body);
     }
-    match record {
+    match entry {
         None => {
             entries.remove(&canonical);
         }
-        Some(record) => write_record(child_table(entries, &canonical), record),
+        Some(entry) => {
+            let body = child_table(entries, &canonical);
+            let body_keys = key_list(body);
+            let record = entry.record(table, body);
+            write_record(body, record);
+            if key_list(body) != body_keys {
+                respace(entries.get_mut(&canonical));
+            }
+        }
+    }
+    if key_list(entries) == keys {
+        return Ok(());
     }
     let (last, parent) = path.split_last().expect("a table path");
     if entries.is_empty() {
@@ -1574,23 +1699,10 @@ pub(super) fn set_uds_entry(
         respace(parent);
         return Ok(());
     }
-    sort_table_numeric(doc, &path);
-    let entries = item_at_mut(doc, &path);
-    if entries
-        .as_deref()
-        .and_then(Item::as_table_like)
-        .map(key_list)
-        != Some(keys)
-    {
-        respace(entries);
-    }
+    let mut entries = item_at_mut(doc, &path);
+    sort_numeric(entries.as_deref_mut());
+    respace(entries);
     Ok(())
-}
-
-fn is_declared(doc: &DocumentMut, node: &str) -> bool {
-    doc.get("node")
-        .and_then(|nodes| nodes.get(node))
-        .is_some_and(Item::is_table_like)
 }
 
 pub(super) fn set_table<'a>(

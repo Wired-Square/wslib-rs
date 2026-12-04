@@ -337,6 +337,17 @@ tunnel = { protocol = "iso_tp", peer = "0x613", carries = "uds", node = "BMS" }
 }
 
 #[test]
+fn a_delete_that_removes_nothing_leaves_an_inline_section_byte_for_byte() {
+    let toml =
+        "[meta]\nname = \"x\"\n[frame]\ncan = { 0x200 = { length = 1 }, 0x100 = { length = 1 } }\n";
+    let out = edit(
+        toml,
+        json!({ "op": "DeleteAtPath", "path": ["frame", "can", "0x300"], "sortParentNumeric": true }),
+    );
+    assert_eq!(out, toml);
+}
+
+#[test]
 fn node_rename_updates_references_in_inline_frames() {
     let toml = r#"[meta]
 name = "d"

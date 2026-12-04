@@ -960,14 +960,8 @@ fn item_at_mut<'a>(doc: &'a mut DocumentMut, path: &[String]) -> Option<&'a mut 
 }
 
 fn sort_table_numeric(doc: &mut DocumentMut, path: &[String]) {
-    match item_at_mut(doc, path) {
-        Some(Item::Table(tbl)) => {
-            tbl.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()))
-        }
-        Some(Item::Value(Value::InlineTable(tbl))) => {
-            tbl.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()))
-        }
-        _ => {}
+    if let Some(tbl) = navigate_existing_mut(doc, path) {
+        tbl.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()));
     }
 }
 

@@ -105,12 +105,14 @@
   bytes packed big-endian, or `NAME_KEYED_FRAME_ID` past four, for which
   `Frame::is_keyed_by_name` is true.
 - A positive response's prefix is derived: the service id plus 0x40, then
-  the rest of the request. For a service ISO 14229-1 defines, it holds only
-  as much of the rest as `wslib_uds::answers` requires the response to echo:
-  the sub-function, a DID, a routine id. For ClearDiagnosticInformation,
-  ReadMemoryByAddress, RequestDownload, RequestUpload, RequestTransferExit,
-  WriteMemoryByAddress and the other services that echo nothing, it is the
-  response id alone. `response` declares the prefix for a vendor service
+  every other byte of the request, a sub-function's suppress bit clear. Five
+  services answer with none of the request's bytes, and derive the response
+  id alone: ClearDiagnosticInformation (0x14), ReadMemoryByAddress (0x23),
+  RequestDownload (0x34), RequestUpload (0x35) and RequestTransferExit
+  (0x37). So `request` is the bytes the answer echoes: `"19 02"`, not
+  `"19 02 FF"`, which derives `59 02 FF`; a request with parameters the
+  answer does not echo matches its request and no response, never another
+  record's answer. `response` declares the prefix for a vendor service
   only, and may not start with 0x7F or with a byte that starts a standard
   service's request or response.
 - `Catalogue::uds_frame(node, message)` finds the frame whose layout
@@ -130,8 +132,9 @@
 - `validate` reports, under `frame.uds.<key>`: a missing, unreadable or
   empty `request`; one starting with no request service id (a response's,
   0x3F or 0xBF); a 0x22 request naming other than one DID; two frames with
-  the same request bytes, the suppress bit aside, and side for the same
-  node, or both for every ECU; a `node` that is not declared; a `side` it
+  the same request bytes, the suppress bit aside, or the same response
+  prefix, and side for the same node, or both for every ECU, of which only
+  the first ever matches; a `node` that is not declared; a `side` it
   cannot read; a `length` under 1 or over 65536; a signal or selector past
   `length`; an unreadable `response`, one on any service but a vendor one,
   or one starting as above; a `session` outside 0x01 to 0x7F; and a
@@ -148,19 +151,23 @@
   and `notes`, and no `transmitter` or interval. `request`, which is
   required, and `response` are `HexBytes`, bytes or hex text, and are written
   as upper-case hex pairs separated by spaces, whatever the spelling given;
-  a request with its suppress-positive-response bit clear. A `name` that is
-  the key and a `response` side are not written. A value the file already
-  holds keeps its spelling: `"22f190"`, `session = [0x03]`. The op refuses
-  what `validate` would report of these keys: an undeclared `node`, a
-  `request` or `response` as above, a `session`, `security` or `length` out
-  of range, and the request bytes and side of another frame.
+  a new or changed request with its suppress-positive-response bit clear. A
+  `name` that is the key and a `response` side are not written. A value the
+  file already holds keeps its spelling: `"22f190"`, `session = [0x03]`,
+  `notes = ["…"]`, and a request that differs from the file's only in the
+  suppress bit, `"31 81 02 03"` for `31 01 02 03`. The op refuses what
+  `validate` would report of these keys: an undeclared `node` (by the same
+  rule `validate` uses), a `request` or `response` as above, a `session`,
+  `security` or `length` out of range, and a clash with another frame's
+  request bytes or response prefix that the frame did not already have.
 - `EditOp::SetTunnel` writes a `[frame.can.<key>]`'s `tunnel` from
   `TunnelFields`, the frame existing: both protocols' keys, of which it
   writes the chosen one's and removes the other's. Normal addressing, raw
   messages, a peer address equal to the address and a false
-  `allow_broadcast` are not written; an id keeps its spelling while its
-  value is unchanged, and is otherwise written as `"0x612"`. An inline
-  `tunnel = { … }` stays inline, with the keys it does not model.
+  `allow_broadcast` are not written unless the file already states them; an
+  id keeps its spelling while its value is unchanged, and is otherwise
+  written as `"0x612"`. An inline `tunnel = { … }` stays inline, with the
+  keys it does not model.
 - `EditOp::SetUdsConfig` writes `[meta.uds]`'s `default_byte_order` and
   `dtc_format` (`UdsConfigFields`), keeping its tables. `EditOp::SetUdsEntry`
   sets an entry of a `UdsTableName` table, the file's or a declared node's,
@@ -168,8 +175,11 @@
   no `entry` removes it, and its table when that empties, in a standard
   table or an inline one alike. Its key is written `0x03`, or `0x0A1F00` for
   a DTC, and another spelling of the same key is renamed to it. A key the
-  table cannot hold, a `safety` outside `service`, or two spellings of the
-  key already in the file refuse the op.
+  table cannot hold, a `safety` outside `service`, two spellings of the key
+  already in the file, or a node that is no table refuse the op. A table is
+  sorted only when its keys change.
+- Every tunnel and UDS op that changes nothing leaves the file byte for
+  byte, inline tables and one-note lists included.
 - `EditOp::UpsertSignal` and `SetMux`, and `edit::mux_name`, take a UDS
   frame's path. `EditOp::SetMeta` refuses `default_frame = "uds"`.
 - Breaking: `Protocol::Uds` and `TunnelProtocol::IsoTp` are new variants, and

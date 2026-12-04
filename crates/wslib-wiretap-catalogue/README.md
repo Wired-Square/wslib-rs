@@ -39,7 +39,9 @@ for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
   `Catalogue::isotp_tap` builds the `wslib_isotp::IsoTpTap` that reassembles
   both directions.
 - `uds_frame`: a `[frame.uds.<key>]` is a UDS service instance named by its
-  `request` bytes, with the layout of its request or response.
+  `request` bytes, with the layout of its request or response. `request` is
+  the bytes the answer echoes, with no parameters after them: a longer one
+  matches its request and no response.
   `Catalogue::uds_frame` finds the frame for a message the tap rebuilt, and
   `uds_did_read` splits a read of several DIDs into its records.
 - `uds`: `[meta.uds]` and `[node.<name>.uds]` name sessions, security levels,

@@ -1,17 +1,17 @@
 //! UDS frames: `[frame.uds.<key>]`, a service instance named by the request
 //! bytes that identify it, with the layout of its request or its response.
 
-use std::collections::HashMap;
-
 use serde::{Deserialize, Serialize};
 use toml::Value;
 use wslib_bits::hex;
-use wslib_uds::{Answer, answers, sid};
+use wslib_uds::sid;
 
 use crate::decode::{FrameDecode, decode_frame};
 use crate::isotp::MAX_MESSAGE;
 use crate::model::{Catalogue, Frame, Mux, NAME_KEYED_FRAME_ID, Protocol, ValidationError};
-use crate::parse::{as_str, as_u8, as_u32, frame_signals, get, parse_mux, parse_notes};
+use crate::parse::{
+    as_str, as_u8, as_u32, declares_node, frame_signals, get, parse_mux, parse_notes,
+};
 use crate::uds::{
     is_request_service, is_security_level, is_session, is_standard_service, is_vendor_service,
 };
@@ -114,21 +114,18 @@ pub(crate) fn canonical_request(request: &[u8]) -> Vec<u8> {
     canonical
 }
 
-/// The service id plus 0x40, then all of the rest of a request to a service
-/// ISO 14229-1 does not define, or of a request to one it does, as much as
-/// [`wslib_uds::answers`] requires a positive response to echo.
+/// Services whose positive response carries none of the request's bytes:
+/// ClearDiagnosticInformation, ReadMemoryByAddress, RequestDownload,
+/// RequestUpload and RequestTransferExit.
+const ECHOES_NOTHING: [u8; 5] = [0x14, 0x23, 0x34, 0x35, 0x37];
+
+/// The service id plus 0x40, then the rest of the request, its suppress bit
+/// clear; the response id alone for a service that echoes nothing.
 fn derived_prefix(request: &[u8]) -> Vec<u8> {
     let mut echo = canonical_request(request);
     echo[0] += sid::POSITIVE_OFFSET;
-    if sid::name(request[0]).is_some() {
-        let echoed = (1..echo.len())
-            .take_while(|&at| {
-                let mut other = echo.clone();
-                other[at] ^= 0xFF;
-                answers(request, &other) != Some(Answer::Positive)
-            })
-            .count();
-        echo.truncate(1 + echoed);
+    if ECHOES_NOTHING.contains(&request[0]) {
+        echo.truncate(1);
     }
     echo
 }
@@ -337,14 +334,32 @@ pub(crate) fn is_length(n: u32) -> bool {
     (1..=MAX_MESSAGE).contains(&n)
 }
 
-/// `frame` identifies the same messages as `[frame.uds.<first>]`.
-pub(crate) fn duplicate_of(first: &str, frame: &Frame) -> String {
+/// Why `frame` never matches beside `first`: in one scope (one node, or
+/// every ECU) and side, they have the same request bytes, the suppress bit
+/// aside, or describe responses with the same prefix.
+pub(crate) fn clash(first: &Frame, frame: &Frame) -> Option<String> {
+    if first.uds_node != frame.uds_node || first.uds_side != frame.uds_side {
+        return None;
+    }
+    let same = if frame.uds_identity().is_some() && frame.uds_identity() == first.uds_identity() {
+        "request bytes and side"
+    } else if frame.uds_side != Some(UdsSide::Request)
+        && frame.uds_response_prefix().is_some()
+        && frame.uds_response_prefix() == first.uds_response_prefix()
+    {
+        "response prefix"
+    } else {
+        return None;
+    };
     let scope = if frame.uds_node.is_some() {
         "for the same node"
     } else {
         "for every ECU"
     };
-    format!("[frame.uds.{first}] has the same request bytes and side {scope}")
+    Some(format!(
+        "[frame.uds.{}] has the same {same} {scope}",
+        first.key
+    ))
 }
 
 /// What makes a `[frame.uds.<key>]` unusable, which the parser reads as absent
@@ -357,11 +372,10 @@ pub(crate) fn validate_uds_frames(root: &toml::Table, errors: &mut Vec<Validatio
     else {
         return;
     };
-    let nodes = root.get("node").and_then(Value::as_table);
-    let parsed = uds_frames(&Value::Table(root.clone()));
-    let mut seen: HashMap<Identity, &str> = HashMap::new();
+    let root = Value::Table(root.clone());
+    let parsed = uds_frames(&root);
     let int = |v: &Value| v.as_integer().and_then(|i| u32::try_from(i).ok());
-    for ((key, body), frame) in frames.iter().zip(&parsed) {
+    for (at, ((key, body), frame)) in frames.iter().zip(&parsed).enumerate() {
         let prefix = format!("frame.uds.{key}");
         let mut report = |field: &str, message: String| {
             let field = match field {
@@ -394,14 +408,12 @@ pub(crate) fn validate_uds_frames(root: &toml::Table, errors: &mut Vec<Validatio
                 }
             }
         }
-        if let Some(identity) = frame.uds_identity()
-            && let Some(first) = seen.insert(identity, key)
-        {
-            report("request", duplicate_of(first, frame));
+        if let Some(clash) = parsed[..at].iter().find_map(|first| clash(first, frame)) {
+            report("request", clash);
         }
 
         match table.get("node") {
-            Some(Value::String(node)) if !nodes.is_some_and(|n| n.contains_key(node)) => {
+            Some(Value::String(node)) if !declares_node(&root, node) => {
                 report("node", no_such_node(node))
             }
             Some(Value::String(_)) | None => {}
@@ -933,29 +945,78 @@ side = "request"
         );
     }
 
-    /// What a standard service's positive response echoes is what
-    /// `wslib_uds::answers` checks.
     #[test]
-    fn a_standard_services_response_prefix_is_what_its_answer_echoes() {
+    fn a_response_prefix_echoes_every_request_byte_but_for_five_services() {
         let prefix = |request: &[u8]| derived_prefix(request);
         assert_eq!(prefix(&[0x22, 0xF1, 0x90]), [0x62, 0xF1, 0x90]);
+        assert_eq!(prefix(&[0x31, 0x81, 0x02, 0x03]), [0x71, 0x01, 0x02, 0x03]);
+        assert_eq!(prefix(&[0x19, 0x02, 0xFF]), [0x59, 0x02, 0xFF]);
+        assert_eq!(prefix(&[0x19, 0x02]), [0x59, 0x02]);
         assert_eq!(
-            prefix(&[0x31, 0x81, 0x02, 0x03, 0x05]),
-            [0x71, 0x01, 0x02, 0x03]
+            prefix(&[0x3D, 0x12, 0x20, 0x00, 0x01]),
+            [0x7D, 0x12, 0x20, 0x00, 0x01]
         );
-        assert_eq!(prefix(&[0x19, 0x02, 0xFF]), [0x59, 0x02]);
-        assert_eq!(prefix(&[0x27, 0x02, 0xAA, 0xBB]), [0x67, 0x02]);
-        assert_eq!(prefix(&[0x2E, 0xF1, 0x90, 0x01]), [0x6E, 0xF1, 0x90]);
         assert_eq!(prefix(&[0xBA, 0x01, 0x02]), [0xFA, 0x01, 0x02]);
         assert_eq!(prefix(&[0x01, 0x0C]), [0x41, 0x0C]);
 
-        let response_id_alone: Vec<u8> = sid::iso()
-            .filter(|&s| !sid::has_sub_function(s) && prefix(&[s, 0x01, 0x02, 0x03]).len() == 1)
+        let response_id_alone: Vec<u8> = (0..=0xFF)
+            .filter(|&s| is_request_service(s) && prefix(&[s, 0x01, 0x02, 0x03]).len() == 1)
             .collect();
+        assert_eq!(response_id_alone, [0x14, 0x23, 0x34, 0x35, 0x37]);
+    }
+
+    /// A frame whose request carries more than its answer echoes matches no
+    /// response, never another record's.
+    #[test]
+    fn a_frame_never_takes_another_records_answer() {
+        let cases: [(&str, &[u8]); 4] = [
+            ("24 F1 90", &[0x64, 0xF1, 0x91, 0x01]),
+            ("2C 01 F2 00 F1 90 01 04", &[0x6C, 0x01, 0xF2, 0x01]),
+            (
+                "19 04 12 34 56 01",
+                &[0x59, 0x04, 0xAB, 0xCD, 0xEF, 0x08, 0x01],
+            ),
+            ("3D 12 20 00 01 AA", &[0x7D, 0x12, 0x30, 0x00, 0x01]),
+        ];
+        for (request, answer) in cases {
+            let text = format!("[meta]\nname = \"x\"\n[frame.uds.only]\nrequest = \"{request}\"\n");
+            let c = Catalogue::parse(&text).unwrap();
+            assert_eq!(found(&c, None, answer), None, "{request}");
+        }
+    }
+
+    #[test]
+    fn two_frames_with_one_response_prefix_in_one_scope_are_reported() {
+        let text = r#"
+[meta]
+name = "x"
+[node.BMS]
+[frame.uds.a_clear]
+request = "14 FF FF FF"
+[frame.uds.b_clear]
+request = "14 00 00 01"
+[frame.uds.c_clear]
+node = "BMS"
+request = "14 00 00 02"
+[frame.uds.d_log]
+request = "BA 01"
+response = "FB 01"
+[frame.uds.e_log]
+request = "BB 01"
+response = "FB 01"
+[frame.uds.f_log]
+request = "BC 01"
+response = "FB"
+"#;
         assert_eq!(
-            response_id_alone,
-            [0x14, 0x23, 0x24, 0x2A, 0x34, 0x35, 0x37, 0x38, 0x3D, 0x84]
+            findings(text),
+            [
+                "frame.uds.b_clear.request: [frame.uds.a_clear] has the same response prefix for every ECU",
+                "frame.uds.e_log.request: [frame.uds.d_log] has the same response prefix for every ECU",
+            ]
         );
+        let c = Catalogue::parse(text).unwrap();
+        assert_eq!(found(&c, None, &[0x54]).unwrap().0, "a_clear");
     }
 
     #[test]

@@ -510,7 +510,8 @@ pub struct Frame {
     /// node, the legacy `[meta.modbus].device_address`, else `1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modbus_device_address: Option<u8>,
-    /// UDS-specific: the request bytes that identify the frame.
+    /// UDS-specific: the request bytes that identify the frame, those its
+    /// answer echoes; a parameter after them leaves it matching no response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uds_request: Option<Vec<u8>>,
     /// UDS-specific: which message the layout describes.

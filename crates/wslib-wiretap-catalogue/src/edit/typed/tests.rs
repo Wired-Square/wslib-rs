@@ -1456,6 +1456,80 @@ fn a_uds_request_is_written_with_its_suppress_bit_clear() {
     );
 }
 
+#[test]
+fn a_request_differing_only_in_its_suppress_bit_keeps_the_files_spelling() {
+    let authored =
+        "[meta]\nname = \"x\"\n[frame.uds.r]\nrequest = \"31 81 02 03\"\nside = \"request\"\n";
+    let routine = |request_text| {
+        uds_frame(
+            "r",
+            FrameFields {
+                side: Some(UdsSide::Request),
+                ..request(request_text)
+            },
+        )
+    };
+    assert_eq!(edit(authored, routine("31 81 02 03")), authored);
+    assert_eq!(edit(authored, routine("31 01 02 03")), authored);
+    assert_eq!(
+        edit(authored, routine("31 82 02 03")),
+        authored.replace("31 81 02 03", "31 02 02 03")
+    );
+}
+
+#[test]
+fn a_frame_already_clashing_can_be_resaved_but_no_clash_is_created() {
+    let authored = "[meta]\nname = \"x\"\n[frame.uds.a]\nrequest = \"22 F1 90\"\n[frame.uds.b]\nrequest = \"22F190\"\n[frame.uds.c]\nrequest = \"22 F1 91\"\n";
+    assert_eq!(
+        edit(authored, uds_frame("a", request("22 F1 90"))),
+        authored
+    );
+    assert_eq!(
+        said(apply_edit(authored, uds_frame("c", request("22 F1 90")))),
+        Err("[frame.uds.a] has the same request bytes and side for every ECU".to_string())
+    );
+    assert_eq!(
+        said(apply_edit(authored, uds_frame("d", request("22 F1 91")))),
+        Err("[frame.uds.c] has the same request bytes and side for every ECU".to_string())
+    );
+}
+
+/// The op and `validate` share one rule for a declared node.
+#[test]
+fn a_uds_frame_on_a_node_validate_accepts_can_be_resaved() {
+    let authored = "[meta]\nname = \"x\"\n[node]\nBMS = \"pack\"\n[frame.uds.a]\nrequest = \"22 F1 90\"\nnode = \"BMS\"\n";
+    assert_clean(authored);
+    let fields = FrameFields {
+        node: Some("BMS".into()),
+        ..request("22 F1 90")
+    };
+    assert_eq!(edit(authored, uds_frame("a", fields)), authored);
+}
+
+#[test]
+fn a_one_note_list_keeps_its_spelling() {
+    let frame = "[meta]\nname = \"x\"\n[frame.uds.v]\nrequest = \"22 F1 90\"\nnotes = [\"Layout unknown\"]\n";
+    let fields = FrameFields {
+        notes: vec!["Layout unknown".into()],
+        ..request("22 F1 90")
+    };
+    assert_eq!(edit(frame, uds_frame("v", fields)), frame);
+
+    let entry = "[meta]\nname = \"x\"\n[meta.uds.session.0x03]\nname = \"ext\"\nnotes = [\"a\"]\n";
+    let fields = UdsEntryFields {
+        name: Some("ext".into()),
+        notes: vec!["a".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        edit(
+            entry,
+            uds_entry(None, UdsTableName::Session, 3, Some(fields))
+        ),
+        entry
+    );
+}
+
 /// Each refusal is the finding `validate` would report of the written frame.
 #[test]
 fn a_uds_frame_edit_refuses_what_validate_reports() {
@@ -1731,6 +1805,33 @@ fn a_uds_entry_edits_an_inline_table_in_place() {
     let removed = edit(&added, uds_entry(None, UdsTableName::Session, 0x03, None));
     let sessions = assert_clean(&removed).uds.unwrap().tables.sessions;
     assert_eq!(sessions.keys().collect::<Vec<_>>(), [&0x60]);
+}
+
+#[test]
+fn a_no_op_uds_entry_edit_leaves_an_unsorted_table_byte_for_byte() {
+    let inline = "[meta]\nname = \"x\"\n[meta.uds]\nsession = { 0x03 = { name = \"ext\" }, 0x02 = { name = \"prog\" } }\n";
+    let of_inline_entries = "[meta]\nname = \"x\"\n[meta.uds.session]\n0x03 = { name = \"ext\" }\n0x02 = { name = \"prog\" }\n";
+    for authored in [inline, of_inline_entries] {
+        assert_clean(authored);
+        let op = uds_entry(None, UdsTableName::Session, 3, named("ext"));
+        assert_eq!(edit(authored, op), authored);
+        let absent = uds_entry(None, UdsTableName::Session, 0x10, None);
+        assert_eq!(edit(authored, absent), authored);
+    }
+}
+
+#[test]
+fn an_entry_added_to_an_inline_node_is_spaced_as_written() {
+    let authored = "[meta]\nname = \"x\"\n[node]\nBMS = { device_address = 1 }\n";
+    let edited = edit(
+        authored,
+        uds_entry(Some("BMS"), UdsTableName::Session, 3, named("ext")),
+    );
+    assert_eq!(
+        edited,
+        "[meta]\nname = \"x\"\n[node]\nBMS = { device_address = 1, uds = { session = { 0x03 = { name = \"ext\" } } } }\n"
+    );
+    assert_clean(&edited);
 }
 
 #[test]

@@ -468,6 +468,13 @@ fn parse_serial_checksum(section: &Value) -> Option<FrameChecksum> {
     Some(checksum)
 }
 
+/// Whether `[node]` declares `node`: every key of it is a node.
+pub(crate) fn declares_node(root: &Value, node: &str) -> bool {
+    get(root, "node")
+        .and_then(|nodes| get(nodes, node))
+        .is_some()
+}
+
 /// Parse the `[node]` table into ordered peer definitions.
 fn parse_nodes(root: &Value) -> Vec<NodeDef> {
     let Some(table) = get(root, "node").and_then(Value::as_table) else {

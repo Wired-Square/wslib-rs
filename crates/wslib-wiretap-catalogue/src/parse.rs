@@ -321,6 +321,7 @@ fn parse_tunnel(body: &Value) -> Option<FrameTunnel> {
     let t = get(body, "tunnel")?;
     let protocol = match as_str(t, "protocol")? {
         "modbus_rtu" => TunnelProtocol::ModbusRtu,
+        "iso_tp" => TunnelProtocol::IsoTp,
         _ => return None,
     };
     Some(FrameTunnel {
@@ -328,8 +329,45 @@ fn parse_tunnel(body: &Value) -> Option<FrameTunnel> {
         device_address: as_u8(t, "device_address"),
         vendor_functions: as_u8_array(t, "vendor_functions"),
         allow_broadcast: as_bool(t, "allow_broadcast").unwrap_or(false),
+        peer: as_can_id(t, "peer"),
+        addressing: as_str(t, "addressing").and_then(parse_tunnel_addressing),
+        address: as_u8(t, "address"),
+        peer_address: as_u8(t, "peer_address"),
+        functional: as_can_id(t, "functional"),
+        carries: as_str(t, "carries").and_then(parse_tunnel_payload),
+        node: as_str(t, "node").map(str::to_string),
         notes: parse_notes(t),
     })
+}
+
+fn as_can_id(v: &Value, key: &str) -> Option<u32> {
+    get(v, key).and_then(can_id)
+}
+
+/// A CAN id written as an integer or as a string `parse_id` reads.
+pub(crate) fn can_id(v: &Value) -> Option<u32> {
+    match v {
+        Value::String(s) => parse_id(s),
+        Value::Integer(i) => u32::try_from(*i).ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_tunnel_addressing(s: &str) -> Option<TunnelAddressing> {
+    match s {
+        "normal" => Some(TunnelAddressing::Normal),
+        "extended" => Some(TunnelAddressing::Extended),
+        "mixed" => Some(TunnelAddressing::Mixed),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_tunnel_payload(s: &str) -> Option<TunnelPayload> {
+    match s {
+        "raw" => Some(TunnelPayload::Raw),
+        "uds" => Some(TunnelPayload::Uds),
+        _ => None,
+    }
 }
 
 /// A TOML array of bytes, empty when the key is absent or holds anything else.
@@ -1341,6 +1379,107 @@ protocol = "carrier_pigeon"
 "#;
         let c = Catalogue::parse(toml).unwrap();
         assert!(c.frame(0x1E0).unwrap().tunnel.is_none());
+    }
+
+    #[test]
+    fn parses_an_isotp_tunnel_in_each_addressing_form() {
+        let toml = r#"
+[meta]
+name = "x"
+[node.BMS]
+[frame.can."0x602".tunnel]
+protocol = "iso_tp"
+peer = "0x612"
+[frame.can."0x603".tunnel]
+protocol = "iso_tp"
+peer = 0x613
+addressing = "extended"
+address = 0x10
+functional = "0x7DF"
+carries = "uds"
+node = "BMS"
+[frame.can."0x604".tunnel]
+protocol = "iso_tp"
+peer = "0x614"
+addressing = "mixed"
+address = 0x33
+peer_address = 0x44
+carries = "raw"
+notes = "Mixed"
+"#;
+        let c = Catalogue::parse(toml).unwrap();
+        let tunnel = |id| c.frame(id).unwrap().tunnel.clone().unwrap();
+
+        let normal = tunnel(0x602);
+        assert_eq!(normal.protocol, TunnelProtocol::IsoTp);
+        assert_eq!(normal.peer, Some(0x612));
+        assert_eq!(
+            (normal.addressing, normal.address, normal.carries),
+            (None, None, None)
+        );
+
+        let extended = tunnel(0x603);
+        assert_eq!(extended.peer, Some(0x613));
+        assert_eq!(extended.addressing, Some(TunnelAddressing::Extended));
+        assert_eq!(
+            (extended.address, extended.peer_address),
+            (Some(0x10), None)
+        );
+        assert_eq!(extended.functional, Some(0x7DF));
+        assert_eq!(extended.carries, Some(TunnelPayload::Uds));
+        assert_eq!(extended.node.as_deref(), Some("BMS"));
+
+        let mixed = tunnel(0x604);
+        assert_eq!(mixed.addressing, Some(TunnelAddressing::Mixed));
+        assert_eq!(
+            (mixed.address, mixed.peer_address),
+            (Some(0x33), Some(0x44))
+        );
+        assert_eq!(mixed.carries, Some(TunnelPayload::Raw));
+        assert_eq!(mixed.notes, ["Mixed"]);
+
+        let json = serde_json::to_value(&c).unwrap();
+        assert_eq!(
+            json["frames"][1]["tunnel"],
+            serde_json::json!({
+                "protocol": "iso_tp",
+                "peer": 0x613,
+                "addressing": "extended",
+                "address": 0x10,
+                "functional": 0x7DF,
+                "carries": "uds",
+                "node": "BMS",
+            })
+        );
+        assert_eq!(
+            json["frames"][2]["tunnel"]["peerAddress"],
+            serde_json::json!(0x44)
+        );
+        assert_eq!(serde_json::from_value::<Catalogue>(json).unwrap(), c);
+    }
+
+    #[test]
+    fn a_malformed_isotp_key_reads_as_absent_and_keeps_the_other_frames() {
+        let toml = r#"
+[meta]
+name = "x"
+[frame.can."0x602".tunnel]
+protocol = "iso_tp"
+peer = "seven"
+addressing = "sideways"
+address = 300
+carries = "obd"
+[frame.can."0x700"]
+length = 8
+"#;
+        let c = Catalogue::parse(toml).unwrap();
+        let t = c.frame(0x602).unwrap().tunnel.as_ref().unwrap();
+        assert_eq!(t.protocol, TunnelProtocol::IsoTp);
+        assert_eq!(
+            (t.peer, t.addressing, t.address, t.carries),
+            (None, None, None, None)
+        );
+        assert!(c.frame(0x700).is_some());
     }
 
     #[test]

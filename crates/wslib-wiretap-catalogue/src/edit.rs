@@ -23,7 +23,7 @@ use std::cmp::Ordering;
 
 use serde::Deserialize;
 use serde_json::{Map, Value as Json};
-use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use crate::DocumentError;
 use crate::model::Protocol;
@@ -653,7 +653,7 @@ fn op_rename_key(
 }
 
 /// On node rename, rewrite the references that point at it: CAN frames carry the
-/// node in `transmitter`, Modbus registers in `node`.
+/// node in `transmitter` and their ISO-TP tunnel's `node`, Modbus registers in `node`.
 fn update_transmitter_references(doc: &mut DocumentMut, old: &str, new: &str) {
     let Some(frame) = doc
         .as_table_mut()
@@ -664,6 +664,12 @@ fn update_transmitter_references(doc: &mut DocumentMut, old: &str, new: &str) {
     };
     rewrite_ref_field(frame.get_mut("can"), "transmitter", old, new);
     rewrite_ref_field(frame.get_mut("modbus"), "node", old, new);
+    let can_frames = frame.get_mut("can").and_then(Item::as_table_mut);
+    for (_k, item) in can_frames.into_iter().flat_map(|t| t.iter_mut()) {
+        if let Some(tunnel) = item.get_mut("tunnel").and_then(Item::as_table_like_mut) {
+            rewrite_ref(tunnel, "node", old, new);
+        }
+    }
 }
 
 /// Rewrite `field = "old"` → `field = "new"` across every child table of a
@@ -673,11 +679,15 @@ fn rewrite_ref_field(section: Option<&mut Item>, field: &str, old: &str, new: &s
         return;
     };
     for (_k, item) in table.iter_mut() {
-        if let Some(tbl) = item.as_table_mut()
-            && tbl.get(field).and_then(|i| i.as_str()) == Some(old)
-        {
-            tbl.insert(field, toml_edit::value(new));
+        if let Some(tbl) = item.as_table_mut() {
+            rewrite_ref(tbl, field, old, new);
         }
+    }
+}
+
+fn rewrite_ref(tbl: &mut dyn TableLike, field: &str, old: &str, new: &str) {
+    if tbl.get(field).and_then(|i| i.as_str()) == Some(old) {
+        tbl.insert(field, toml_edit::value(new));
     }
 }
 

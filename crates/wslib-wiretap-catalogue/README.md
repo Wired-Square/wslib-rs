@@ -33,6 +33,11 @@ for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
   catalogue's codes), and `RtuSettings`, what a user picks for a line, with
   `options(Some(&catalogue))` unioning it with a catalogue's codes. `rtu_rules`
   reads just the codes and the name from a catalogue's text.
+- `isotp`: a `[…tunnel]` with `protocol = "iso_tp"` pairs its frame's id, the
+  requests, with a `peer` that answers. `Catalogue::isotp_channels` resolves
+  each pair, `isotp_channels_on` finds one by any of its ids, and
+  `Catalogue::isotp_tap` builds the `wslib_isotp::IsoTpTap` that reassembles
+  both directions.
 - `rtu_decode::decode_rtu_message`: a recovered RTU message as signals, named
   `Modbus_{Request|Response}_*`; saved layouts key on those names.
 - `serial_framing::SerialFramer` cuts a serial stream into frames by SLIP, a
@@ -60,5 +65,5 @@ under the names consumers already import: `Catalogue` as `Catalog`,
 declarations.
 
 ```toml
-wslib-wiretap-catalogue = { version = "0.4", registry = "wired-square" }
+wslib-wiretap-catalogue = { version = "0.5", registry = "wired-square" }
 ```

@@ -13,6 +13,7 @@ pub mod decode;
 mod document;
 pub mod edit;
 pub mod framing_detect;
+pub mod isotp;
 pub mod layout;
 pub mod migrate;
 pub mod mirror;
@@ -28,13 +29,14 @@ pub mod validate;
 
 pub use byte_name::{byte_name, parse_byte_name};
 pub use document::DocumentError;
+pub use isotp::IsoTpChannel;
 pub use layout::{FrameLayout, LayoutRange, RangeKind, frame_layout};
 pub use mirror::{MirrorTracker, MirrorVerdict};
 pub use model::{
     CanConfig, Catalogue, Confidence, DisplayHint, EffectiveDefaults, Endianness, Frame,
     FrameTunnel, FunctionCode, HeaderField, Meta, ModbusConfig, Mux, MuxCase, NAME_KEYED_FRAME_ID,
-    Protocol, RegisterType, SerialConfig, Signal, SignalFormat, TunnelProtocol,
-    UnknownRegisterType, ValidationError, WriteBank,
+    Protocol, RegisterType, SerialConfig, Signal, SignalFormat, TunnelAddressing, TunnelPayload,
+    TunnelProtocol, UnknownRegisterType, ValidationError, WriteBank,
 };
 pub use mux_case::{CaseRange, compare_mux_case_keys, is_mux_case_key, mux_case_values};
 pub use parse::{CatalogueError, RtuRules, RtuRulesError, rtu_rules};

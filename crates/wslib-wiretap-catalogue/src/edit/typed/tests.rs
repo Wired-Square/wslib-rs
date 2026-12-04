@@ -1011,6 +1011,34 @@ fn set_frame_renames_and_keeps_its_signals() {
 }
 
 #[test]
+fn set_frame_leaves_an_isotp_tunnel_it_does_not_model_alone() {
+    let tunnel = r#"[frame.can.0x602.tunnel]
+protocol = "iso_tp"
+peer = "0x612"   # the BMS
+addressing = "extended"
+address = 0x10
+peer_address = 0xF1
+functional = "0x7DF"
+carries = "raw"
+"#;
+    let text = format!("[meta]\nname = \"d\"\n[frame.can.0x602]\nlength = 8\n{tunnel}");
+    let edited = edit(
+        &text,
+        frame(
+            Protocol::Can,
+            "0x602",
+            FrameFields {
+                length: Some(8),
+                fd: Some(true),
+                ..Default::default()
+            },
+        ),
+    );
+    assert!(edited.ends_with(tunnel), "{edited}");
+    assert!(edited.contains("fd = true"), "{edited}");
+}
+
+#[test]
 fn typed_ops_deserialise_from_ws_params() {
     let ops: Vec<EditOp> = serde_json::from_value(json!([
         { "op": "SetFrame", "protocol": "can", "key": "0x100", "frame": { "length": 8 } },

@@ -307,6 +307,36 @@ transmitter = "ecu_a"
 }
 
 #[test]
+fn node_rename_updates_an_isotp_tunnels_node() {
+    let toml = r#"[meta]
+name = "d"
+[node.BMS]
+[frame.can.0x602.tunnel]
+protocol = "iso_tp"
+peer = "0x612"
+carries = "uds"
+node = "BMS"
+[frame.can.0x603]
+tunnel = { protocol = "iso_tp", peer = "0x613", carries = "uds", node = "BMS" }
+"#;
+    let out = edit(
+        toml,
+        json!({
+            "op": "RenameKey",
+            "parent_path": ["node"],
+            "old": "BMS",
+            "new": "Pack",
+            "update_transmitter_refs": true,
+        }),
+    );
+    assert_eq!(
+        out,
+        toml.replace("[node.BMS]", "[node.Pack]")
+            .replace(r#"node = "BMS""#, r#"node = "Pack""#)
+    );
+}
+
+#[test]
 fn mux_case_collision_is_error() {
     let toml = r#"[meta]
 name = "d"

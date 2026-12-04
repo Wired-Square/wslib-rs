@@ -159,6 +159,13 @@ pub(crate) mod tests {
             device_address,
             vendor_functions: Vec::new(),
             allow_broadcast: false,
+            peer: None,
+            addressing: None,
+            address: None,
+            peer_address: None,
+            functional: None,
+            carries: None,
+            node: None,
             notes: Vec::new(),
         }
     }

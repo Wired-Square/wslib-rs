@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.5.0
+
+- `TunnelProtocol::IsoTp`, written `protocol = "iso_tp"` and served as
+  `iso_tp`, on the CAN frame of the request id. Its `[frame.can.<id>.tunnel]`
+  takes `peer` (the id that answers), `addressing` (`normal`, the default,
+  `extended` or `mixed`), `address` and `peer_address` (the request's and the
+  peer's address byte, the second defaulting to the first), `functional` (a
+  functional request id), `carries` (`raw`, the default, or `uds`) and
+  `node`. 29-bit ids and CAN FD come from the frame's `extended` and `fd`.
+  An id is a string such as `"0x7E8"` or an integer. `TunnelProtocol` has no
+  catch-all arm, so a `match` on it grows one.
+- `FrameTunnel` gains `peer`, `addressing` (`TunnelAddressing`), `address`,
+  `peerAddress`, `functional`, `carries` (`TunnelPayload`) and `node`, each
+  optional. A Modbus tunnel serialises as before. The TS `TunnelProtocol`
+  union widens, and `TunnelAddressing` and `TunnelPayload` are declared.
+- `Catalogue::isotp_channels` returns each ISO-TP tunnel that resolves, as an
+  `IsoTpChannel`: its request, peer and functional ids, 29-bit or not, the
+  tester's `wslib_isotp::Framing`, what it carries and its node.
+  `Catalogue::isotp_channels_on` finds the channels sending or answering on
+  an id, every one sharing a functional id. `IsoTpChannel::tap_config` and
+  `Catalogue::isotp_tap` give the `wslib_isotp` tap, the tester (the request
+  id) as side A and the peer as side B, reading CAN FD frames of any length
+  and messages up to 64 KiB.
+- `validate` reports, under `frame.can.<id>.tunnel`: a missing or malformed
+  `peer`; an `addressing`, `carries`, `functional`, `address` or
+  `peer_address` it cannot read; extended or mixed addressing with no
+  `address`, and an address byte with normal addressing; `carries = "uds"`
+  with no `node`, or a `node` the file does not declare; a Modbus key on an
+  ISO-TP tunnel and an ISO-TP key on a Modbus one; a peer or functional id
+  too wide for the frame's ids; a peer on the request id with the same
+  address byte; an id two tunnels claim, a functional id excepted; and a
+  `[frame.can.<peer>]` that declares signals. The parser keeps the frame and
+  reads a malformed key as absent. A tunnel resolves unless it lacks its
+  `peer`, its `address` or its `node`, or one of the last six findings holds.
+- Renaming a node rewrites an ISO-TP tunnel's `node` as it does a
+  `transmitter`.
+- Takes wslib-isotp 0.3.
+
 ## 0.4.0
 
 - On wslib-serial 0.2, whose `DelimiterOptions` it re-exports, and

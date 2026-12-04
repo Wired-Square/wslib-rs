@@ -8,7 +8,7 @@ use wslib_wiretap_catalogue::model::{
     CanConfig, Catalogue, ChecksumParameters, Confidence, DisplayHint, EffectiveDefaults, Frame,
     FrameChecksum, FrameTunnel, FunctionCode, HeaderField, HeaderFieldPosition, Meta, ModbusConfig,
     Mux, MuxCase, NodeDef, Protocol, RegisterType, SerialConfig, Signal, SignalFormat,
-    TunnelProtocol, ValidationError,
+    TunnelAddressing, TunnelPayload, TunnelProtocol, ValidationError,
 };
 use wslib_wiretap_catalogue::summary::{CaseRow, CatalogueSummary, FrameRow, MuxRow};
 use wslib_wiretap_catalogue::validate::{FrameInput, SignalInput};
@@ -161,12 +161,23 @@ fn the_resolved_model_is_served_camel_case() {
     );
     assert_eq!(
         decl::<TunnelProtocol>(),
-        "type TunnelProtocol = \"modbus_rtu\";"
+        "type TunnelProtocol = \"modbus_rtu\" | \"iso_tp\";"
+    );
+    assert_eq!(
+        decl::<TunnelAddressing>(),
+        "type TunnelAddressing = \"normal\" | \"extended\" | \"mixed\";"
+    );
+    assert_eq!(
+        decl::<TunnelPayload>(),
+        "type TunnelPayload = \"raw\" | \"uds\";"
     );
     assert_eq!(
         decl::<FrameTunnel>(),
         "type FrameTunnel = { protocol: TunnelProtocol, deviceAddress?: number | null, \
-         vendorFunctions?: Array<number>, allowBroadcast?: boolean, notes?: Array<string>, };"
+         vendorFunctions?: Array<number>, allowBroadcast?: boolean, peer?: number | null, \
+         addressing?: TunnelAddressing | null, address?: number | null, \
+         peerAddress?: number | null, functional?: number | null, \
+         carries?: TunnelPayload | null, node?: string | null, notes?: Array<string>, };"
     );
     assert_eq!(
         decl::<Frame>(),

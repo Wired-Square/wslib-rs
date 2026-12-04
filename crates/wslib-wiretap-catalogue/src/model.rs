@@ -178,15 +178,39 @@ pub enum TunnelProtocol {
     /// Modbus RTU — a byte stream chopped across consecutive frames, with
     /// message boundaries recovered from the RTU length rules and CRC.
     ModbusRtu,
+    /// ISO-TP (ISO 15765-2): requests on this frame's id, answers on its `peer`.
+    IsoTp,
+}
+
+/// How an ISO-TP tunnel's frames carry an address byte before the PCI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum TunnelAddressing {
+    Normal,
+    Extended,
+    Mixed,
+}
+
+/// What an ISO-TP tunnel's messages are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum TunnelPayload {
+    /// Messages nothing decodes.
+    Raw,
+    /// UDS, decoded by the tunnel's `node`.
+    Uds,
 }
 
 /// A frame that carries a tunnelled protocol rather than a fixed bit layout
 /// (`[frame.can.<key>.tunnel]`).
 ///
-/// The payloads of consecutive frames with this id concatenate into one byte
-/// stream — both directions land on the same id — so decoding needs state
-/// across frames, which [`crate::decode`] deliberately does not have. See
-/// [`wslib_modbus::ModbusRtuStream`] for the decoder.
+/// A Modbus RTU tunnel's payloads concatenate into one byte stream on this id,
+/// both directions together, which [`wslib_modbus::ModbusRtuStream`] frames.
+/// An ISO-TP tunnel pairs this id with its `peer`, which
+/// [`Catalogue::isotp_tap`] reassembles. Either needs state across frames,
+/// which [`crate::decode`] deliberately does not have.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -205,6 +229,27 @@ pub struct FrameTunnel {
     /// Whether this line's master broadcasts to address 0.
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_broadcast: bool,
+    /// ISO-TP: the id that answers, with responses and the flow control for requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<u32>,
+    /// ISO-TP: normal when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addressing: Option<TunnelAddressing>,
+    /// ISO-TP: the address byte the requests carry, for extended or mixed addressing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<u8>,
+    /// ISO-TP: the address byte the peer's frames carry; `address` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_address: Option<u8>,
+    /// ISO-TP: a functional request id this ECU also answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functional: Option<u32>,
+    /// ISO-TP: raw when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carries: Option<TunnelPayload>,
+    /// ISO-TP: the `[node.<name>]` whose UDS data decodes these messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
     /// Free-text notes on the tunnel declaration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,

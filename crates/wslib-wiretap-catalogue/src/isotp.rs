@@ -4,10 +4,11 @@
 use wslib_isotp::{Addressing, FdLength, FrameFormat, Framing, IsoTpTap, TapConfig};
 
 use crate::model::{Catalogue, Frame, Protocol, TunnelAddressing, TunnelPayload, TunnelProtocol};
+use crate::validate::no_such_node;
 
 /// `wslib_uds::MAX_MESSAGE_BYTES`, so a tunnel reads every message a UDS
 /// reader of the same bus reads.
-const MAX_MESSAGE: u32 = 0x1_0000;
+pub(crate) const MAX_MESSAGE: u32 = 0x1_0000;
 
 const MAX_STANDARD_ID: u32 = 0x7FF;
 const MAX_EXTENDED_ID: u32 = 0x1FFF_FFFF;
@@ -78,10 +79,6 @@ pub(crate) struct Problem {
     pub message: String,
 }
 
-fn problem(field: Option<&'static str>, message: String) -> Problem {
-    Problem { field, message }
-}
-
 /// Every ISO-TP tunnel with the keys it needs, and what stops it resolving.
 /// One missing a key is left out: [`crate::validate`] reports that from the text.
 pub(crate) fn resolve(catalogue: &Catalogue) -> Vec<(IsoTpChannel, Vec<Problem>)> {
@@ -107,6 +104,17 @@ enum Role {
     Peer,
     Functional,
     ModbusRtu,
+}
+
+impl Role {
+    /// The `tunnel` key that names the id, or none for the frame's own.
+    fn field(self) -> Option<&'static str> {
+        match self {
+            Role::Peer => Some("peer"),
+            Role::Functional => Some("functional"),
+            Role::Request | Role::ModbusRtu => None,
+        }
+    }
 }
 
 struct Claim<'a> {
@@ -180,43 +188,40 @@ fn channel(frame: &Frame) -> Option<IsoTpChannel> {
 
 fn problems(catalogue: &Catalogue, claims: &[Claim], channel: &IsoTpChannel) -> Vec<Problem> {
     let mut out = Vec::new();
+    let mut report = |field, message| out.push(Problem { field, message });
     let (max_id, width) = if channel.extended {
         (MAX_EXTENDED_ID, 29)
     } else {
         (MAX_STANDARD_ID, 11)
     };
     let ids = [
-        ("peer", Some(channel.peer_id)),
-        ("functional", channel.functional_id),
+        (Role::Request, Some(channel.request_id)),
+        (Role::Peer, Some(channel.peer_id)),
+        (Role::Functional, channel.functional_id),
     ];
-    for (field, id) in ids {
+    for (role, id) in ids {
         if let Some(id) = id.filter(|&id| id > max_id) {
-            out.push(problem(
-                Some(field),
+            report(
+                role.field(),
                 format!("{id:#X} does not fit the {width}-bit ids of the tunnel's frame"),
-            ));
+            );
         }
     }
 
     if channel.peer_id == channel.request_id
         && channel.framing.addressing.peer() == channel.framing.addressing
     {
-        out.push(problem(
+        report(
             Some("peer"),
             "The peer sends on the request id with the same address byte, so neither side can be told apart".to_string(),
-        ));
+        );
     }
 
     // Tunnels may share a functional id, but no id is both a functional id and
     // another role, nor a request or peer id of two tunnels.
-    let checks = [
-        (None, Some(channel.request_id)),
-        (Some("peer"), Some(channel.peer_id)),
-        (Some("functional"), channel.functional_id),
-    ];
-    for (field, id) in checks {
-        let rivals = |c: &&Claim| match field {
-            Some("functional") => c.role != Role::Functional,
+    for (role, id) in ids {
+        let rivals = |c: &&Claim| match role {
+            Role::Functional => c.role != Role::Functional,
             _ => c.key != channel.key,
         };
         if let Some(id) = id
@@ -225,35 +230,29 @@ fn problems(catalogue: &Catalogue, claims: &[Claim], channel: &IsoTpChannel) -> 
                 .filter(|c| c.id == id && c.extended == channel.extended)
                 .find(rivals)
         {
-            out.push(problem(
-                field,
-                format!("{id:#X} is also {}", describe(claim)),
-            ));
+            report(role.field(), format!("{id:#X} is also {}", describe(claim)));
         }
     }
 
     if let Some(peer) = catalogue.frames.iter().find(|f| {
         f.protocol == Protocol::Can
             && f.frame_id == channel.peer_id
-            && f.is_extended == Some(channel.extended)
+            && (f.is_extended == Some(true)) == channel.extended
     }) && (!peer.signals.is_empty() || peer.mux.is_some())
     {
-        out.push(problem(
+        report(
             Some("peer"),
             format!(
                 "[frame.can.{}] declares signals, but its payloads are this tunnel's",
                 peer.key
             ),
-        ));
+        );
     }
 
     if let Some(node) = &channel.node
         && !catalogue.nodes.iter().any(|n| &n.name == node)
     {
-        out.push(problem(
-            Some("node"),
-            format!("No [node.{node}] is declared"),
-        ));
+        report(Some("node"), no_such_node(node));
     }
     out
 }
@@ -365,6 +364,52 @@ protocol = "modbus_rtu"
         assert!(c.isotp_tap("0x605").is_none());
         assert!(c.isotp_tap("0x1E0").is_none());
         assert!(c.isotp_tap("0x700").is_none());
+    }
+
+    fn fields(text: &str) -> Vec<String> {
+        crate::validate::validate(text)
+            .into_iter()
+            .map(|f| f.field)
+            .collect()
+    }
+
+    #[test]
+    fn a_tunnel_that_does_not_resolve_is_reported() {
+        let head = "[meta]\nname = \"x\"\n";
+        let tunnel = "protocol = \"iso_tp\"\npeer = \"0x612\"\n";
+        let cases = [
+            format!("{head}[frame.can.zzz.tunnel]\n{tunnel}"),
+            format!(
+                "{head}[frame.can.\"0x802\"]\nextended = false\n[frame.can.\"0x802\".tunnel]\n{tunnel}"
+            ),
+        ];
+        for text in cases {
+            assert!(
+                Catalogue::parse(&text).unwrap().isotp_channels().is_empty(),
+                "{text}"
+            );
+            assert_eq!(fields(&text).len(), 1, "{text}");
+        }
+    }
+
+    /// A key of the other protocol is reported, and read as absent.
+    #[test]
+    fn a_tunnel_with_a_modbus_key_still_resolves() {
+        let text = "[meta]\nname = \"x\"\n[frame.can.\"0x602\".tunnel]\nprotocol = \"iso_tp\"\npeer = \"0x612\"\ndevice_address = 1\n";
+        assert_eq!(
+            keys(&Catalogue::parse(text).unwrap().isotp_channels()),
+            ["0x602"]
+        );
+        assert_eq!(fields(text), ["frame.can.0x602.tunnel.device_address"]);
+    }
+
+    #[test]
+    fn a_peer_frame_with_no_extended_flag_is_an_11_bit_one() {
+        let text = "[meta]\nname = \"x\"\n[frame.can.\"0x612\"]\n[[ frame.can.\"0x612\".signals ]]\nname = \"a\"\nstart_bit = 0\nbit_length = 8\n[frame.can.\"0x602\".tunnel]\nprotocol = \"iso_tp\"\npeer = \"0x612\"\n";
+        let mut c = Catalogue::parse(text).unwrap();
+        assert!(c.isotp_channels().is_empty());
+        c.frames.iter_mut().for_each(|f| f.is_extended = None);
+        assert!(c.isotp_channels().is_empty());
     }
 
     fn message(len: usize, seed: u8) -> Vec<u8> {

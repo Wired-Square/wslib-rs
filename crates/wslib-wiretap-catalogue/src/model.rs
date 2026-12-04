@@ -190,6 +190,16 @@ pub enum TunnelProtocol {
     IsoTp,
 }
 
+impl TunnelProtocol {
+    /// As a catalogue file writes it.
+    pub(crate) fn toml_name(self) -> &'static str {
+        match self {
+            TunnelProtocol::ModbusRtu => "modbus_rtu",
+            TunnelProtocol::IsoTp => "iso_tp",
+        }
+    }
+}
+
 /// How an ISO-TP tunnel's frames carry an address byte before the PCI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -198,6 +208,17 @@ pub enum TunnelAddressing {
     Normal,
     Extended,
     Mixed,
+}
+
+impl TunnelAddressing {
+    /// As a catalogue file writes it.
+    pub(crate) fn toml_name(self) -> &'static str {
+        match self {
+            TunnelAddressing::Normal => "normal",
+            TunnelAddressing::Extended => "extended",
+            TunnelAddressing::Mixed => "mixed",
+        }
+    }
 }
 
 /// What an ISO-TP tunnel's messages are.

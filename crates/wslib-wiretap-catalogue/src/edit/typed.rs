@@ -14,7 +14,7 @@ use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike,
 use wslib_bits::hex;
 
 use super::{
-    cmp_value, hex_value, int_value, json_to_value, navigate_create, navigate_existing_mut, norm,
+    cmp_value, hex_value, int_value, item_at_mut, json_to_value, navigate_create, norm,
     op_upsert_frame, sort_table_numeric, table_exists,
 };
 use crate::model::{
@@ -22,8 +22,12 @@ use crate::model::{
     RegisterType, TunnelAddressing, TunnelPayload, TunnelProtocol, header_mask,
 };
 use crate::parse::parse_id;
-use crate::uds::{DeclaredSafety, DtcFormat, TABLES, safety_tag};
-use crate::uds_frame::UdsSide;
+use crate::uds::{DeclaredSafety, DtcFormat, is_security_level, is_session, rule, safety_tag};
+use crate::uds_frame::{
+    LENGTH_RULE, SECURITY_RULE, SESSION_RULE, UdsSide, canonical_request, duplicate_of, is_length,
+    parse_side, request_problem, response_problem,
+};
+use crate::validate::no_such_node;
 
 /// One signal, for [`super::EditOp::UpsertSignal`].
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -711,9 +715,6 @@ impl FrameFields {
         key: &str,
         inherited: &Inherited,
     ) -> Result<Record, String> {
-        if protocol == Protocol::Uds {
-            return self.uds_record(key);
-        }
         if protocol == Protocol::Modbus && self.length == Some(0) {
             return Err("a Modbus frame covers at least one register".to_string());
         }
@@ -769,38 +770,86 @@ impl FrameFields {
         Ok(record)
     }
 
-    fn uds_record(&self, key: &str) -> Result<Record, String> {
-        let request = self
-            .request
-            .as_ref()
-            .map(|r| r.bytes("request"))
-            .transpose()?
-            .flatten()
+    /// Refuses what `validate` reports of these keys. A value `existing`
+    /// already holds keeps its spelling.
+    fn uds_record(&self, key: &str, existing: &dyn TableLike) -> Result<Record, String> {
+        let bytes = |field: &Option<HexBytes>, key| {
+            field
+                .as_ref()
+                .map(|b| b.bytes(key))
+                .transpose()
+                .map(Option::flatten)
+        };
+        let request = bytes(&self.request, "request")?
+            .map(|r| canonical_request(&r))
             .ok_or("A UDS frame requires request, the hex bytes that identify it")?;
-        let response = self
-            .response
-            .as_ref()
-            .map(|r| r.bytes("response"))
-            .transpose()?
-            .flatten();
+        let response = bytes(&self.response, "response")?;
+        let length = self.length.filter(|n| *n > 0);
+        let problem = request_problem(&request)
+            .or_else(|| response_problem(&request, response.as_deref()?))
+            .or_else(|| {
+                (self.session.iter())
+                    .any(|&s| !is_session(s.into()))
+                    .then(|| SESSION_RULE.into())
+            })
+            .or_else(|| {
+                (self.security)
+                    .is_some_and(|s| !is_security_level(s.into()))
+                    .then(|| SECURITY_RULE.into())
+            })
+            .or_else(|| {
+                length
+                    .is_some_and(|n| !is_length(n))
+                    .then(|| LENGTH_RULE.into())
+            });
+        if let Some(problem) = problem {
+            return Err(problem);
+        }
+
+        let side = self.side.unwrap_or(UdsSide::Response);
         let sessions: Vec<Value> = self.session.iter().map(|s| hex_byte(*s)).collect();
+        let session_of = |old: &Value| match old {
+            Value::Array(ids) => ids.iter().map(as_byte).collect(),
+            id => as_byte(id).map(|id| vec![id]),
+        };
         Ok(vec![
-            ("name", opt(own(trimmed(&self.name), Some(key)))),
+            (
+                "name",
+                kept(
+                    existing,
+                    "name",
+                    |old| old.as_str() == trimmed(&self.name),
+                    opt(own(trimmed(&self.name), Some(key))),
+                ),
+            ),
             ("node", text(&self.node)),
-            ("request", val(spaced_hex(&request))),
+            ("request", hex_field(existing, "request", &request)),
             (
                 "side",
-                opt((self.side == Some(UdsSide::Request)).then_some("request")),
+                kept(
+                    existing,
+                    "side",
+                    |old| old.as_str().and_then(parse_side) == Some(side),
+                    opt((side == UdsSide::Request).then_some("request")),
+                ),
             ),
-            ("response", opt(response.as_deref().map(spaced_hex))),
-            ("length", uint(self.length.filter(|n| *n > 0))),
+            (
+                "response",
+                response.map_or(Field::Absent, |r| hex_field(existing, "response", &r)),
+            ),
+            ("length", uint(length)),
             (
                 "session",
-                match &sessions[..] {
-                    [] => Field::Absent,
-                    [one] => val(one.clone()),
-                    _ => val(Value::Array(sessions.into_iter().collect())),
-                },
+                kept(
+                    existing,
+                    "session",
+                    |old| session_of(old).as_deref() == Some(self.session.as_slice()),
+                    match &sessions[..] {
+                        [] => Field::Absent,
+                        [one] => val(one.clone()),
+                        _ => val(Value::Array(sessions.into_iter().collect())),
+                    },
+                ),
             ),
             ("security", opt(self.security.map(hex_byte))),
             ("notes", note_list(&self.notes)),
@@ -862,29 +911,24 @@ impl MetaFields {
 }
 
 impl TunnelFields {
-    fn record(&self, existing: &Table) -> Record {
+    fn record(&self, existing: &dyn TableLike) -> Record {
         let isotp = self.protocol == TunnelProtocol::IsoTp;
         let modbus = !isotp;
         let addressing = self
             .addressing
             .filter(|a| isotp && *a != TunnelAddressing::Normal);
         let address = self.address.filter(|_| addressing.is_some());
-        let id = |key: &str, id: Option<u32>| {
-            opt(id
-                .filter(|_| isotp)
-                .map(|id| match existing.get(key).and_then(Item::as_value) {
-                    Some(old) if can_id(old) == Some(id) => old.clone(),
-                    _ => format!("0x{id:X}").into(),
-                }))
+        let id = |key, id: Option<u32>| match id.filter(|_| isotp) {
+            Some(id) => kept(
+                existing,
+                key,
+                |old| can_id(old) == Some(id),
+                val(format!("0x{id:X}")),
+            ),
+            None => Field::Absent,
         };
         vec![
-            (
-                "protocol",
-                val(match self.protocol {
-                    TunnelProtocol::ModbusRtu => "modbus_rtu",
-                    TunnelProtocol::IsoTp => "iso_tp",
-                }),
-            ),
+            ("protocol", val(self.protocol.toml_name())),
             (
                 "device_address",
                 uint(self.device_address.filter(|_| modbus)),
@@ -902,11 +946,7 @@ impl TunnelFields {
             ("peer", id("peer", self.peer)),
             (
                 "addressing",
-                opt(addressing.map(|a| match a {
-                    TunnelAddressing::Normal => "normal",
-                    TunnelAddressing::Extended => "extended",
-                    TunnelAddressing::Mixed => "mixed",
-                })),
+                opt(addressing.map(TunnelAddressing::toml_name)),
             ),
             ("address", opt(address.map(hex_byte))),
             (
@@ -931,13 +971,7 @@ impl UdsConfigFields {
     pub(super) fn record(&self) -> Record {
         vec![
             ("default_byte_order", order(self.default_byte_order)),
-            (
-                "dtc_format",
-                opt(self.dtc_format.map(|f| match f {
-                    DtcFormat::Iso14229 => "iso14229",
-                    DtcFormat::J2012 => "j2012",
-                })),
-            ),
+            ("dtc_format", opt(self.dtc_format.map(DtcFormat::toml_name))),
         ]
     }
 }
@@ -980,6 +1014,33 @@ impl UdsTableName {
 
 fn hex_byte(n: u8) -> Value {
     hex_value(n.into(), 2)
+}
+
+fn as_byte(value: &Value) -> Option<u8> {
+    value.as_integer().and_then(|i| u8::try_from(i).ok())
+}
+
+/// `new`, unless `existing` holds a value that reads as the same, which keeps
+/// its spelling.
+fn kept(
+    existing: &dyn TableLike,
+    key: &str,
+    reads_as_new: impl Fn(&Value) -> bool,
+    new: Field,
+) -> Field {
+    match existing.get(key).and_then(Item::as_value) {
+        Some(old) if reads_as_new(old) => Field::Value(old.clone()),
+        _ => new,
+    }
+}
+
+fn hex_field(existing: &dyn TableLike, key: &str, bytes: &[u8]) -> Field {
+    let reads_as = |old: &Value| {
+        old.as_str()
+            .and_then(|text| hex::parse_bytes(text).ok())
+            .is_some_and(|old| old == bytes)
+    };
+    kept(existing, key, reads_as, val(spaced_hex(bytes)))
 }
 
 fn spaced_hex(bytes: &[u8]) -> String {
@@ -1255,10 +1316,41 @@ pub(super) fn set_frame(
         &[],
     )?;
     let path = frame_path(protocol, key);
+    if protocol == Protocol::Uds {
+        return set_uds_frame(doc, key, &path, frame);
+    }
     let inherited = inherited(doc, protocol, key, frame)?;
     let record = frame.record(protocol, key, &inherited)?;
     write_record(navigate_create(doc.as_table_mut(), &path), record);
     Ok(())
+}
+
+fn set_uds_frame(
+    doc: &mut DocumentMut,
+    key: &str,
+    path: &[String],
+    frame: &FrameFields,
+) -> Result<(), String> {
+    if let Some(node) = trimmed(&frame.node).filter(|node| !is_declared(doc, node)) {
+        return Err(no_such_node(node));
+    }
+    let table = navigate_create(doc.as_table_mut(), path);
+    let record = frame.uds_record(key, table)?;
+    write_record(table, record);
+    let catalogue = Catalogue::parse(&doc.to_string()).map_err(|e| e.to_string())?;
+    let frames = || {
+        catalogue
+            .frames
+            .iter()
+            .filter(|f| f.protocol == Protocol::Uds)
+    };
+    let Some(written) = frames().find(|f| f.key == key) else {
+        return Ok(());
+    };
+    match frames().find(|f| f.key != key && f.uds_identity() == written.uds_identity()) {
+        Some(other) => Err(duplicate_of(&other.key, written)),
+        None => Ok(()),
+    }
 }
 
 /// Worked out by parsing the document with the frame's inheritable keys removed.
@@ -1384,15 +1476,50 @@ pub(super) fn set_tunnel(
     if !table_exists(doc, &frame) {
         return Err(format!("frame '{key}' does not exist"));
     }
-    let mut path = frame.to_vec();
-    path.push("tunnel".into());
-    let table = navigate_create(doc.as_table_mut(), &path);
+    let frame = navigate_create(doc.as_table_mut(), &frame);
+    let table = child_table(frame, "tunnel");
+    let keys = key_list(table);
     let record = tunnel.record(table);
     write_record(table, record);
+    if key_list(table) != keys {
+        respace(frame.get_mut("tunnel"));
+    }
     Ok(())
 }
 
-/// Another spelling of the entry's key, as `"3"` for `0x03`, is folded into the canonical one.
+fn key_list(table: &dyn TableLike) -> Vec<String> {
+    table.iter().map(|(k, _)| k.to_string()).collect()
+}
+
+/// Once an inline table's keys change, only its last value keeps the space
+/// before `}`.
+fn respace(item: Option<&mut Item>) {
+    let Some(Item::Value(Value::InlineTable(table))) = item else {
+        return;
+    };
+    let last = table.len().saturating_sub(1);
+    for (at, (_, value)) in table.iter_mut().enumerate() {
+        let decor = value.decor_mut();
+        if decor
+            .suffix()
+            .and_then(|s| s.as_str())
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            decor.set_suffix(if at == last { " " } else { "" });
+        }
+    }
+}
+
+/// The table at `path`, standard or inline, each missing one made implicit.
+fn table_like_create<'a>(doc: &'a mut DocumentMut, path: &[String]) -> &'a mut dyn TableLike {
+    path.iter()
+        .fold(doc.as_table_mut() as &mut dyn TableLike, |table, key| {
+            child_table(table, norm(key))
+        })
+}
+
+/// Another spelling of the entry's key, as `"3"` for `0x03`, is renamed to
+/// the canonical one; two spellings refuse the op.
 pub(super) fn set_uds_entry(
     doc: &mut DocumentMut,
     node: Option<&str>,
@@ -1400,61 +1527,70 @@ pub(super) fn set_uds_entry(
     key: u32,
     entry: Option<&UdsEntryFields>,
 ) -> Result<(), String> {
-    let (_, fits, rule) = TABLES
-        .into_iter()
-        .find(|(name, ..)| *name == table.as_str())
-        .expect("a rule per table");
+    let (_, fits, broken) = rule(table.as_str());
     if !fits(key) {
-        return Err(rule.to_string());
+        return Err(broken.to_string());
     }
-    let owner: Vec<String> = match node {
-        None => vec!["meta".into()],
-        Some(node) if table_exists(doc, &["node".into(), node.into()]) => {
-            vec!["node".into(), node.into()]
-        }
-        Some(node) => return Err(format!("No [node.{node}] is declared")),
+    let mut path = match node {
+        None => vec!["meta".to_string()],
+        Some(node) if is_declared(doc, node) => vec!["node".into(), node.into()],
+        Some(node) => return Err(no_such_node(node)),
     };
-    let path = [owner, vec!["uds".into(), table.as_str().into()]].concat();
+    path.extend(["uds".into(), table.as_str().into()]);
     let record = entry.map(|e| e.record(table)).transpose()?;
-    let exists = table_exists(doc, &path);
-    if record.is_none() && !exists {
-        return Ok(());
-    }
+    let entries = match record {
+        Some(_) => table_like_create(doc, &path),
+        None => match item_at_mut(doc, &path).and_then(Item::as_table_like_mut) {
+            Some(entries) => entries,
+            None => return Ok(()),
+        },
+    };
     let canonical = table.key_text(key);
-    let entries = navigate_create(doc.as_table_mut(), &path);
-    if !exists {
-        entries.set_implicit(true);
+    let keys = key_list(entries);
+    let spellings: Vec<&String> = keys.iter().filter(|k| parse_id(k) == Some(key)).collect();
+    if let [first, second, ..] = &spellings[..] {
+        return Err(format!(
+            "'{first}' and '{second}' are the same {} key; remove one first",
+            table.as_str()
+        ));
     }
-    let spellings: Vec<String> = entries
-        .iter()
-        .map(|(k, _)| k.to_string())
-        .filter(|k| *k != canonical && parse_id(k) == Some(key))
-        .collect();
-    let first = spellings
-        .iter()
-        .filter_map(|k| entries.remove(k))
-        .reduce(|first, _| first);
+    if let Some(other) = spellings.first().filter(|k| ***k != canonical)
+        && let Some(body) = entries.remove(other)
+    {
+        entries.insert(&canonical, body);
+    }
     match record {
         None => {
             entries.remove(&canonical);
         }
-        Some(record) => {
-            if !entries.contains_key(&canonical) {
-                let body = first.unwrap_or_else(|| Item::Table(Table::new()));
-                entries.insert(&canonical, body);
-            }
-            write_record(child_table(entries, &canonical), record);
-        }
+        Some(record) => write_record(child_table(entries, &canonical), record),
     }
+    let (last, parent) = path.split_last().expect("a table path");
     if entries.is_empty() {
-        let (last, parent) = path.split_last().expect("a table path");
-        if let Some(parent) = navigate_existing_mut(doc, parent) {
-            parent.remove(last);
+        let mut parent = item_at_mut(doc, parent);
+        if let Some(table) = parent.as_deref_mut().and_then(Item::as_table_like_mut) {
+            table.remove(last);
         }
-    } else {
-        sort_table_numeric(doc, &path);
+        respace(parent);
+        return Ok(());
+    }
+    sort_table_numeric(doc, &path);
+    let entries = item_at_mut(doc, &path);
+    if entries
+        .as_deref()
+        .and_then(Item::as_table_like)
+        .map(key_list)
+        != Some(keys)
+    {
+        respace(entries);
     }
     Ok(())
+}
+
+fn is_declared(doc: &DocumentMut, node: &str) -> bool {
+    doc.get("node")
+        .and_then(|nodes| nodes.get(node))
+        .is_some_and(Item::is_table_like)
 }
 
 pub(super) fn set_table<'a>(

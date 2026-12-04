@@ -247,7 +247,7 @@ fn parse_enum_map(v: Option<&Value>) -> Option<BTreeMap<i64, String>> {
     if out.is_empty() { None } else { Some(out) }
 }
 
-pub(crate) fn normalise_signals(arr: Option<&Value>, inherited: bool) -> Vec<Signal> {
+fn normalise_signals(arr: Option<&Value>, inherited: bool) -> Vec<Signal> {
     arr.and_then(Value::as_array)
         .map(|a| a.iter().map(|s| normalise_signal(s, inherited)).collect())
         .unwrap_or_default()
@@ -322,11 +322,10 @@ fn protocol_address(register_number: u32, register_type: RegisterType, base_one:
 /// here; [`crate::validate`] reports it rather than the parser failing the file.
 fn parse_tunnel(body: &Value) -> Option<FrameTunnel> {
     let t = get(body, "tunnel")?;
-    let protocol = match as_str(t, "protocol")? {
-        "modbus_rtu" => TunnelProtocol::ModbusRtu,
-        "iso_tp" => TunnelProtocol::IsoTp,
-        _ => return None,
-    };
+    let name = as_str(t, "protocol")?;
+    let protocol = [TunnelProtocol::ModbusRtu, TunnelProtocol::IsoTp]
+        .into_iter()
+        .find(|p| p.toml_name() == name)?;
     Some(FrameTunnel {
         protocol,
         device_address: as_u8(t, "device_address"),
@@ -357,12 +356,13 @@ pub(crate) fn can_id(v: &Value) -> Option<u32> {
 }
 
 pub(crate) fn parse_tunnel_addressing(s: &str) -> Option<TunnelAddressing> {
-    match s {
-        "normal" => Some(TunnelAddressing::Normal),
-        "extended" => Some(TunnelAddressing::Extended),
-        "mixed" => Some(TunnelAddressing::Mixed),
-        _ => None,
-    }
+    [
+        TunnelAddressing::Normal,
+        TunnelAddressing::Extended,
+        TunnelAddressing::Mixed,
+    ]
+    .into_iter()
+    .find(|a| a.toml_name() == s)
 }
 
 pub(crate) fn parse_tunnel_payload(s: &str) -> Option<TunnelPayload> {
@@ -529,6 +529,14 @@ fn raw_signals(body: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// A frame's own signals, under `signals` or the legacy `signal`.
+pub(crate) fn frame_signals(body: &Value) -> Vec<Signal> {
+    raw_signals(body)
+        .iter()
+        .map(|s| normalise_signal(s, false))
+        .collect()
+}
+
 /// Port of `resolveMirrorInheritance`.
 fn resolve_mirror_inheritance(body: &Value, all_frames: &Value) -> Resolution {
     let copy_from = get(body, "copy").and_then(id_ref_to_string);
@@ -586,10 +594,7 @@ fn resolve_mirror_inheritance(body: &Value, all_frames: &Value) -> Resolution {
             inherit_metadata(body, src, &mut inherited);
         }
     } else {
-        result_signals = signals_raw
-            .iter()
-            .map(|s| normalise_signal(s, false))
-            .collect();
+        result_signals = frame_signals(body);
     }
 
     Resolution {

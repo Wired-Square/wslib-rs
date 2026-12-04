@@ -24,6 +24,10 @@ pub(crate) fn err(field: impl Into<String>, message: impl Into<String>) -> Valid
     }
 }
 
+pub(crate) fn no_such_node(node: &str) -> String {
+    format!("No [node.{node}] is declared")
+}
+
 /// Validate catalogue TOML. Returns all findings (empty = valid). A TOML
 /// syntax error yields a single `toml`-field error. `[meta]` and
 /// `[frame.modbus]` are [`wslib_modbus::validate`]'s: `[meta]`'s first, the
@@ -302,21 +306,36 @@ fn validate_can_frame(frame_id: &str, frame_def: &Value, errors: &mut Vec<Valida
         ));
     }
 
-    // signals: accept both the legacy `signal` and the current `signals` key.
+    validate_layout(&prefix, frame, errors);
+
+    if let Some(tunnel) = frame.get("tunnel") {
+        validate_tunnel(&prefix, tunnel, errors);
+        if parse_id(frame_id).is_none()
+            && tunnel.get("protocol").and_then(Value::as_str) == Some("iso_tp")
+        {
+            errors.push(err(
+                format!("{prefix}.tunnel"),
+                "An ISO-TP tunnel's frame is keyed by its request id, as \"0x602\"",
+            ));
+        }
+    }
+}
+
+/// A frame's signals, under the legacy `signal` key or `signals`, and its mux.
+pub(crate) fn validate_layout(
+    prefix: &str,
+    frame: &toml::Table,
+    errors: &mut Vec<ValidationError>,
+) {
     let signals = frame.get("signal").or_else(|| frame.get("signals"));
     if let Some(arr) = signals.and_then(Value::as_array) {
         let mut names: HashMap<String, usize> = HashMap::new();
         for (idx, signal) in arr.iter().enumerate() {
-            validate_signal(&prefix, idx, signal, &mut names, errors);
+            validate_signal(prefix, idx, signal, &mut names, errors);
         }
     }
-
     if let Some(mux) = frame.get("mux") {
-        validate_mux_object(&prefix, mux, errors);
-    }
-
-    if let Some(tunnel) = frame.get("tunnel") {
-        validate_tunnel(&prefix, tunnel, errors);
+        validate_mux_object(prefix, mux, errors);
     }
 }
 
@@ -498,7 +517,7 @@ fn validate_isotp_channels(table: &toml::Table, content: &str, errors: &mut Vec<
     }
 }
 
-pub(crate) fn validate_signal(
+fn validate_signal(
     prefix: &str,
     idx: usize,
     signal: &Value,
@@ -615,7 +634,7 @@ pub(crate) fn validate_signal(
     }
 }
 
-pub(crate) fn validate_mux_object(prefix: &str, mux: &Value, errors: &mut Vec<ValidationError>) {
+fn validate_mux_object(prefix: &str, mux: &Value, errors: &mut Vec<ValidationError>) {
     let mux_prefix = format!("{prefix}.mux");
     let Some(table) = mux.as_table() else {
         errors.push(err(mux_prefix, "Mux must be a table"));

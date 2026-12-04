@@ -1279,6 +1279,28 @@ fn a_tunnel_needs_its_frame() {
     );
 }
 
+#[test]
+fn an_inline_tunnel_stays_inline_with_its_unmodelled_keys_and_spellings() {
+    let authored = format!(
+        "{ECU}tunnel = {{ protocol = \"iso_tp\", peer = 0x612, vendor_note = \"keep me\" }}\n"
+    );
+    assert_eq!(edit(&authored, tunnel(isotp())), authored);
+    let edited = edit(
+        &authored,
+        tunnel(TunnelFields {
+            functional: Some(0x7DF),
+            ..isotp()
+        }),
+    );
+    assert_eq!(
+        edited,
+        authored.replace(
+            "vendor_note = \"keep me\" }",
+            "vendor_note = \"keep me\", functional = \"0x7DF\" }"
+        )
+    );
+}
+
 fn uds_frame(key: &str, fields: FrameFields) -> EditOp {
     frame(Protocol::Uds, key, fields)
 }
@@ -1375,17 +1397,124 @@ fn a_uds_frame_update_removes_what_it_leaves_unset_and_keeps_the_rest() {
             },
         ),
     );
-    assert_eq!(
-        edited,
-        authored
-            .replace("\"22F190\"", "\"22 F1 90\"")
-            .replace("security = 0x01\n", "")
-    );
+    assert_eq!(edited, authored.replace("security = 0x01\n", ""));
     let c = assert_clean(&edited);
     assert_eq!(
         c.frame_by_key(Protocol::Uds, "vin").unwrap().signals.len(),
         1
     );
+}
+
+#[test]
+fn a_uds_frame_set_to_what_it_holds_is_left_as_written() {
+    let authored = format!(
+        "{ECU}\n[frame.uds.balance]\nname = \"balance\"\nnode = \"BMS\"\nrequest = \"31 01 0203\"\n\
+         side = \"request\"\nsession = [0x03]\nsecurity = 1\n\n[frame.uds.log]\nrequest = \"ba01\"\n\
+         side = \"response\"\nresponse = \"fb\"\n"
+    );
+    let balance = FrameFields {
+        name: Some("balance".into()),
+        node: Some("BMS".into()),
+        side: Some(UdsSide::Request),
+        session: vec![0x03],
+        security: Some(1),
+        ..request("31 81 02 03")
+    };
+    let log = FrameFields {
+        response: Some(HexBytes::Bytes(vec![0xFB])),
+        ..request("BA 01")
+    };
+    let ops = [uds_frame("balance", balance), uds_frame("log", log)];
+    assert_eq!(apply_edits(&authored, &ops).unwrap(), authored);
+}
+
+#[test]
+fn a_uds_request_is_written_with_its_suppress_bit_clear() {
+    let text = edit(
+        ECU,
+        uds_frame(
+            "start",
+            FrameFields {
+                side: Some(UdsSide::Request),
+                ..request("31 81 02 03")
+            },
+        ),
+    );
+    assert!(text.contains("request = \"31 01 02 03\""), "{text}");
+    assert_eq!(
+        said(apply_edit(
+            &text,
+            uds_frame(
+                "again",
+                FrameFields {
+                    side: Some(UdsSide::Request),
+                    ..request("31 01 02 03")
+                }
+            )
+        )),
+        Err("[frame.uds.start] has the same request bytes and side for every ECU".to_string())
+    );
+}
+
+/// Each refusal is the finding `validate` would report of the written frame.
+#[test]
+fn a_uds_frame_edit_refuses_what_validate_reports() {
+    let on = |fields| said(apply_edit(ECU, uds_frame("x", fields)));
+    let refusals = [
+        (
+            FrameFields {
+                security: Some(2),
+                ..request("27 01")
+            },
+            crate::uds_frame::SECURITY_RULE,
+        ),
+        (
+            FrameFields {
+                session: vec![0x03, 0],
+                ..request("27 01")
+            },
+            crate::uds_frame::SESSION_RULE,
+        ),
+        (
+            FrameFields {
+                length: Some(0x1_0001),
+                ..request("22 01 00")
+            },
+            crate::uds_frame::LENGTH_RULE,
+        ),
+        (
+            request("3F"),
+            "0x3F is reserved: its positive response would be 0x7F",
+        ),
+        (
+            request("62 F1 90"),
+            "0x62 is a response's service id; request starts with the request's",
+        ),
+        (
+            FrameFields {
+                response: Some(HexBytes::Text("62 F1".into())),
+                ..request("22 F1 90")
+            },
+            "The standard defines how ReadDataByIdentifier answers; response is for a vendor service",
+        ),
+        (
+            FrameFields {
+                response: Some(HexBytes::Text("7F".into())),
+                ..request("BA 01")
+            },
+            "0x7F starts a standard service's messages; response starts with a vendor byte",
+        ),
+        (
+            FrameFields {
+                node: Some("PCS".into()),
+                ..request("22 F1 90")
+            },
+            "No [node.PCS] is declared",
+        ),
+    ];
+    for (fields, refusal) in refusals {
+        assert_eq!(on(fields), Err(refusal.to_string()));
+    }
 }
 
 #[test]
@@ -1572,6 +1701,39 @@ fn a_uds_entry_folds_another_spelling_of_its_key_and_keeps_what_it_does_not_mode
 }
 
 #[test]
+fn a_uds_entry_with_two_spellings_is_refused() {
+    let authored = "[meta]\nname = \"d\"\n\n[meta.uds.session.\"3\"]\nname = \"a\"\n\n\
+                    [meta.uds.session.0x03]\nname = \"b\"\n";
+    assert_eq!(
+        said(apply_edit(
+            authored,
+            uds_entry(None, UdsTableName::Session, 3, None)
+        )),
+        Err("'3' and '0x03' are the same session key; remove one first".to_string())
+    );
+}
+
+#[test]
+fn a_uds_entry_edits_an_inline_table_in_place() {
+    let authored =
+        "[meta]\nname = \"d\"\n\n[meta.uds]\nsession = { \"0x03\" = { name = \"extended\" } }\n";
+    let added = edit(
+        authored,
+        uds_entry(None, UdsTableName::Session, 0x60, named("vendor")),
+    );
+    assert_eq!(
+        added,
+        "[meta]\nname = \"d\"\n\n[meta.uds]\nsession = { \"0x03\" = { name = \"extended\" }, 0x60 = { name = \"vendor\" } }\n"
+    );
+    let sessions = assert_clean(&added).uds.unwrap().tables.sessions;
+    assert_eq!(sessions.keys().collect::<Vec<_>>(), [&0x03, &0x60]);
+
+    let removed = edit(&added, uds_entry(None, UdsTableName::Session, 0x03, None));
+    let sessions = assert_clean(&removed).uds.unwrap().tables.sessions;
+    assert_eq!(sessions.keys().collect::<Vec<_>>(), [&0x60]);
+}
+
+#[test]
 fn a_uds_entry_the_table_cannot_hold_is_refused() {
     let on = |node, table, key, entry| said(apply_edit(ECU, uds_entry(node, table, key, entry)));
     assert_eq!(
@@ -1582,7 +1744,7 @@ fn a_uds_entry_the_table_cannot_hold_is_refused() {
     );
     assert_eq!(
         on(None, UdsTableName::Service, 0x22, named("ours")),
-        Err("only a vendor service is declared: a byte the standard does not define as a service id".to_string())
+        Err("only a vendor service is declared: a request service id that neither ISO 14229-1 nor OBD (0x00 to 0x0F) defines".to_string())
     );
     assert_eq!(
         on(Some("PCS"), UdsTableName::Session, 3, named("x")),

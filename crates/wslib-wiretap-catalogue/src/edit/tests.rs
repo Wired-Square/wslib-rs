@@ -337,6 +337,31 @@ tunnel = { protocol = "iso_tp", peer = "0x613", carries = "uds", node = "BMS" }
 }
 
 #[test]
+fn node_rename_updates_references_in_inline_frames() {
+    let toml = r#"[meta]
+name = "d"
+[node.BMS]
+[frame.can]
+0x100 = { length = 8, transmitter = "BMS" }
+[frame.modbus]
+soc = { register = 30001, node = "BMS" }
+[frame.uds]
+vin = { node = "BMS", request = "22 F1 90" }
+"#;
+    let out = edit(
+        toml,
+        json!({
+            "op": "RenameKey",
+            "parentPath": ["node"],
+            "old": "BMS",
+            "new": "Pack",
+            "updateTransmitterRefs": true,
+        }),
+    );
+    assert_eq!(out, toml.replace("BMS", "Pack"));
+}
+
+#[test]
 fn mux_case_collision_is_error() {
     let toml = r#"[meta]
 name = "d"

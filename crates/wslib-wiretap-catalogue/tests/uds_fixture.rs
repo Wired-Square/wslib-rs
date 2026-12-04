@@ -58,7 +58,7 @@ fn edits_that_change_nothing_leave_it_byte_for_byte() {
         },
         {
             "op": "SetFrame", "protocol": "uds", "key": "clear_all",
-            "frame": { "request": "14 FF FF FF", "response": "54", "side": "response" }
+            "frame": { "request": "14 FF FF FF", "side": "response" }
         },
         {
             "op": "SetUdsConfig",

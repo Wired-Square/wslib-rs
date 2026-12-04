@@ -21,26 +21,36 @@
   an id, every one sharing a functional id. `IsoTpChannel::tap_config` and
   `Catalogue::isotp_tap` give the `wslib_isotp` tap, the tester (the request
   id) as side A and the peer as side B, reading CAN FD frames of any length
-  and messages up to 64 KiB.
-- `validate` reports, under `frame.can.<id>.tunnel`: a missing or malformed
-  `peer`; an `addressing`, `carries`, `functional`, `address` or
-  `peer_address` it cannot read; extended or mixed addressing with no
-  `address`, and an address byte with normal addressing; `carries = "uds"`
-  with no `node`, or a `node` the file does not declare; a Modbus key on an
-  ISO-TP tunnel and an ISO-TP key on a Modbus one; a peer or functional id
-  too wide for the frame's ids; a peer on the request id with the same
-  address byte; an id two tunnels claim, a functional id excepted; and a
-  `[frame.can.<peer>]` that declares signals. The parser keeps the frame and
-  reads a malformed key as absent. A tunnel resolves unless it lacks its
-  `peer`, its `address` or its `node`, or one of the last six findings holds.
+  and messages up to 64 KiB. The tap reassembles the request and peer ids
+  only: wslib-isotp's `TapConfig` has no field for a functional id, so a
+  functional request is not reassembled.
+- `validate` reports, under `frame.can.<id>.tunnel`: an ISO-TP tunnel on a
+  frame whose key is not an id; a missing or malformed `peer`; an
+  `addressing`, `carries`, `functional`, `address` or `peer_address` it
+  cannot read; extended or mixed addressing with no `address`, and an address
+  byte with normal addressing; `carries = "uds"` with no `node`, or a `node`
+  the file does not declare; a Modbus key on an ISO-TP tunnel and an ISO-TP
+  key on a Modbus one; a request, peer or functional id too wide for the
+  frame's ids; a peer on the request id with the same address byte; an id
+  two tunnels claim, a functional id excepted; and a `[frame.can.<peer>]`
+  that declares signals. The parser keeps the frame and reads a malformed
+  key as absent, a key of the other protocol too. A tunnel resolves unless
+  its frame's key is not an id; it has no readable `peer`; extended or mixed
+  addressing has no `address`; `carries = "uds"` has no `node`; an id is too
+  wide; the peer is on the request id with the same address byte; another
+  tunnel claims an id; the peer's frame declares signals; or its `node` is
+  not declared.
 - Renaming a node rewrites an ISO-TP tunnel's `node` as it does a
   `transmitter`.
+- Fix: renaming a node rewrites a CAN `transmitter` and a Modbus `node` in
+  an inline frame table (`0x100 = { transmitter = "BMS" }`) too; it rewrote
+  them in standard tables only.
 - Takes wslib-isotp 0.3.
 - `[meta.uds]` names UDS data for every ECU in the file and
   `[node.<name>.uds]` for one, the node's entry winning: `session` by session
   id, `security` by its seed request's odd sub-function, `dtc` by the
   three-byte code and `nrc` by negative response code, each with `name` and
-  `notes`; and `service`, by a service id the standard does not define, with
+  `notes`; and `service`, by vendor service id, with
   `name`, `safety` (`read_only`, `state_changing` or `destructive`) and
   `notes`. `[meta.uds]` also takes `default_byte_order`, big when absent,
   and `dtc_format` (`iso14229` or `j2012`), for display. They are served as
@@ -48,6 +58,12 @@
   `EffectiveDefaults` gains `udsByteOrder`. The crate formats no DTC for
   display: wslib-uds has no formatter to call, and one here would restate the
   standards' tables.
+- A vendor service id is a request service id that no standard defines. A
+  request service id has bit 6 clear (a set bit 6 is a response's) and is
+  not 0x3F or 0xBF, whose responses would be 0x7F and 0xFF. ISO 14229-1's
+  services and OBD's, 0x00 to 0x0F, are standard. The `service` table, the
+  `uds_service` lookup, `uds_safety` and a UDS frame's `response` all use
+  this one rule.
 - `Catalogue::uds_session`, `uds_security_level` (a key request's
   sub-function names its seed request's level), `uds_dtc`, `uds_service` and
   `uds_nrc` look an entry up for a node, else in the file's tables.
@@ -57,12 +73,14 @@
   vendor service. A declaration is its own type, so it cannot be passed as a
   class, and there is none for a service the standard defines, so a
   catalogue never lowers one's class.
-- `validate` reports, under `meta.uds` and `node.<name>.uds`: a key that is
-  not a number or is outside its table's range, an even security level, a
-  `service` entry for a service the standard defines and a `safety` on one,
-  a `safety` it cannot read or outside `service`, a `name` that is not a
-  string, a `default_byte_order` or `dtc_format` it cannot read, and either
-  on a node. The parser drops such an entry and keeps its table.
+- `validate` reports, under `meta.uds` and `node.<name>.uds`: a `uds` that
+  is not a table; a key that is not a number or is outside its table's
+  range, an even security level, and two spellings of one key (`3` and
+  `"0x03"`), of which only one is read; a `service` entry for an id that is
+  no vendor service's and a `safety` on one, a `safety` it cannot read or
+  outside `service`, a `name` that is not a string, a `default_byte_order` or
+  `dtc_format` it cannot read, and either on a node. The parser drops such an
+  entry and keeps its table.
 - TS: `UdsConfig`, `UdsTables`, `UdsEntry`, `UdsService`,
   `UdsDeclaredSafety`, `UdsServiceSafety` and `UdsDtcFormat`, named apart
   from wslib-uds's own.
@@ -74,38 +92,49 @@
   it: `"22 F1 90"`, `"31 01 02 03"`, `"BA 01"`. It also takes `node` (with
   none it applies to every ECU in the file, and a frame with the same request
   bytes and a `node` wins for that ECU), `side` (`response`, the default, or
-  `request`), `length` (the bytes its layout covers, absent when not known),
-  `signals` and `mux` (bit 0 is the first byte after the identifying ones),
-  `response`, `session` and `security` (documentation), `name` and `notes`.
+  `request`), `length` (the bytes its layout covers, absent when not known,
+  at most 65536, the longest message a tap reads), `signals` (or the legacy
+  `signal`, as a CAN frame reads them) and `mux` (bit 0 is the first byte
+  after the identifying ones), `response`, `session` and `security`
+  (documentation), `name` and `notes`. A request with the
+  suppress-positive-response bit set is the same request as one with it
+  clear.
   `Frame` gains `udsRequest`, `udsSide` (`UdsSide`), `udsNode`,
   `udsResponse`, `udsSessions` and `udsSecurity`, each optional; other
   frames serialise as before. A UDS frame's `frame_id` is its identifying
   bytes packed big-endian, or `NAME_KEYED_FRAME_ID` past four, for which
   `Frame::is_keyed_by_name` is true.
-- `response` declares the prefix a positive response starts with where it is
-  not the service id plus 0x40 and the rest of the request: for a vendor
-  service, or for a standard one whose response does not echo the
-  identifying bytes (0x14, 0x34 and the like), a prefix starting with the
-  service id plus 0x40 and shorter than the request.
+- A positive response's prefix is derived: the service id plus 0x40, then
+  the rest of the request. For a service ISO 14229-1 defines, it holds only
+  as much of the rest as `wslib_uds::answers` requires the response to echo:
+  the sub-function, a DID, a routine id. For ClearDiagnosticInformation,
+  ReadMemoryByAddress, RequestDownload, RequestUpload, RequestTransferExit,
+  WriteMemoryByAddress and the other services that echo nothing, it is the
+  response id alone. `response` declares the prefix for a vendor service
+  only, and may not start with 0x7F or with a byte that starts a standard
+  service's request or response.
 - `Catalogue::uds_frame(node, message)` finds the frame whose layout
   describes a request or response and the bytes after its identifying
   prefix, for `decode::decode_frame`. The longest prefix wins, then the
-  node's own frame, then a frame declared for the message. A request matches
-  with its suppress-positive-response bit set. A DID read's frame
-  (`22 <did>`) also decodes the record in its write (`2E <did>`); nothing
-  else is shared. `Frame::uds_response_prefix` gives the derived or declared
-  prefix.
+  node's own frame, then a frame declared for the message, then the first in
+  `frames`. A request matches with its suppress-positive-response bit set. A
+  frame whose `request` `validate` reports, or an empty one, matches nothing,
+  so no frame matches a negative response; a reported or empty `response` is
+  ignored for the derived prefix. A DID read's frame (`22 <did>`) also
+  decodes the record in its write (`2E <did>`); nothing else is shared.
+  `Frame::uds_response_prefix` gives the derived or declared prefix.
 - `Catalogue::uds_did_read(node, response)` splits a positive
   ReadDataByIdentifier response by each DID's `length` into a `DidRead` of
   `DidRecord`s, each with its frame and decoded signals. From the first DID
   with no frame, no `length` or too few bytes, the rest is `opaque`.
 - `validate` reports, under `frame.uds.<key>`: a missing, unreadable or
-  empty `request`; one starting with a response's service id; a 0x22
-  request naming other than one DID; two frames with the same request bytes
-  and side for the same node, or both for every ECU; a `node` that is not
-  declared; a `side` it cannot read; a `length` under 1; a signal or selector
-  past `length`; an unreadable `response`, or one on a standard service that
-  is not a shorter prefix as above; a `session` outside 0x01 to 0x7F; and a
+  empty `request`; one starting with no request service id (a response's,
+  0x3F or 0xBF); a 0x22 request naming other than one DID; two frames with
+  the same request bytes, the suppress bit aside, and side for the same
+  node, or both for every ECU; a `node` that is not declared; a `side` it
+  cannot read; a `length` under 1 or over 65536; a signal or selector past
+  `length`; an unreadable `response`, one on any service but a vendor one,
+  or one starting as above; a `session` outside 0x01 to 0x7F; and a
   `security` that is not an odd sub-function. Its signals are checked as a
   CAN frame's are. The parser keeps the frame and reads a malformed key as
   absent.
@@ -118,22 +147,29 @@
   `security`, which other protocols ignore; a UDS frame owns those, `length`
   and `notes`, and no `transmitter` or interval. `request`, which is
   required, and `response` are `HexBytes`, bytes or hex text, and are written
-  as upper-case hex pairs separated by spaces, whatever the spelling given.
-  A `name` that is the key and a `response` side are not written.
+  as upper-case hex pairs separated by spaces, whatever the spelling given;
+  a request with its suppress-positive-response bit clear. A `name` that is
+  the key and a `response` side are not written. A value the file already
+  holds keeps its spelling: `"22f190"`, `session = [0x03]`. The op refuses
+  what `validate` would report of these keys: an undeclared `node`, a
+  `request` or `response` as above, a `session`, `security` or `length` out
+  of range, and the request bytes and side of another frame.
 - `EditOp::SetTunnel` writes a `[frame.can.<key>]`'s `tunnel` from
   `TunnelFields`, the frame existing: both protocols' keys, of which it
   writes the chosen one's and removes the other's. Normal addressing, raw
   messages, a peer address equal to the address and a false
   `allow_broadcast` are not written; an id keeps its spelling while its
-  value is unchanged, and is otherwise written as `"0x612"`.
+  value is unchanged, and is otherwise written as `"0x612"`. An inline
+  `tunnel = { … }` stays inline, with the keys it does not model.
 - `EditOp::SetUdsConfig` writes `[meta.uds]`'s `default_byte_order` and
   `dtc_format` (`UdsConfigFields`), keeping its tables. `EditOp::SetUdsEntry`
   sets an entry of a `UdsTableName` table, the file's or a declared node's,
   from `UdsEntryFields` (`name`, `notes`, and a service's `safety`), or with
-  no `entry` removes it, and its table when that empties. Its key is written
-  `0x03`, or `0x0A1F00` for a DTC, and another spelling of the same key is
-  folded into it. A key the table cannot hold, or a `safety` outside
-  `service`, refuses the op.
+  no `entry` removes it, and its table when that empties, in a standard
+  table or an inline one alike. Its key is written `0x03`, or `0x0A1F00` for
+  a DTC, and another spelling of the same key is renamed to it. A key the
+  table cannot hold, a `safety` outside `service`, or two spellings of the
+  key already in the file refuse the op.
 - `EditOp::UpsertSignal` and `SetMux`, and `edit::mux_name`, take a UDS
   frame's path. `EditOp::SetMeta` refuses `default_frame = "uds"`.
 - Breaking: `Protocol::Uds` and `TunnelProtocol::IsoTp` are new variants, and
@@ -142,7 +178,8 @@
   variants.
 - Breaking, new public fields: `Frame`'s `uds_*`, `FrameTunnel`'s ISO-TP keys,
   `NodeDef::uds`, `Catalogue::uds`, `EffectiveDefaults::uds_byte_order`,
-  `FrameRow`'s `tunnel` and `uds_*`, and `FrameFields`' UDS keys. A struct
+  `ProtocolCounts::uds`, `FrameRow`'s `tunnel` and `uds_*`, and
+  `FrameFields`' UDS keys. A struct
   literal naming every field no longer compiles.
 - Breaking: `EffectiveDefaults::of` takes a fourth argument, the `UdsConfig`.
 - Behaviour change: `validate` allows an `ascii`, `utf8` or `hex` signal up

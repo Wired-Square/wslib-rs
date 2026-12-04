@@ -82,7 +82,6 @@ bit_length = 8
 
 [frame.uds.clear_all]
 request = "14 FF FF FF"
-response = "54"
 
 [frame.uds.cell_block_7]
 node = "BMS"

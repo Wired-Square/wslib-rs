@@ -703,7 +703,11 @@ fn update_transmitter_references(doc: &mut DocumentMut, old: &str, new: &str) {
     rewrite_ref_field(frame.get_mut("uds"), "node", old, new);
     let can_frames = frame.get_mut("can").and_then(Item::as_table_mut);
     for (_k, item) in can_frames.into_iter().flat_map(|t| t.iter_mut()) {
-        if let Some(tunnel) = item.get_mut("tunnel").and_then(Item::as_table_like_mut) {
+        if let Some(tunnel) = item
+            .as_table_like_mut()
+            .and_then(|frame| frame.get_mut("tunnel"))
+            .and_then(Item::as_table_like_mut)
+        {
             rewrite_ref(tunnel, "node", old, new);
         }
     }
@@ -716,7 +720,7 @@ fn rewrite_ref_field(section: Option<&mut Item>, field: &str, old: &str, new: &s
         return;
     };
     for (_k, item) in table.iter_mut() {
-        if let Some(tbl) = item.as_table_mut() {
+        if let Some(tbl) = item.as_table_like_mut() {
             rewrite_ref(tbl, field, old, new);
         }
     }
@@ -947,9 +951,23 @@ fn get_or_create_table<'a>(parent: &'a mut Table, key: &str, implicit: bool) -> 
     parent.get_mut(key).unwrap().as_table_mut().unwrap()
 }
 
+/// The item at `path`, through standard and inline tables alike. Unlike
+/// `Item::get_mut`, which inserts what it does not find, it adds nothing.
+fn item_at_mut<'a>(doc: &'a mut DocumentMut, path: &[String]) -> Option<&'a mut Item> {
+    path.iter().try_fold(doc.as_item_mut(), |item, seg| {
+        item.as_table_like_mut()?.get_mut(norm(seg))
+    })
+}
+
 fn sort_table_numeric(doc: &mut DocumentMut, path: &[String]) {
-    if let Some(tbl) = navigate_existing_mut(doc, path) {
-        tbl.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()));
+    match item_at_mut(doc, path) {
+        Some(Item::Table(tbl)) => {
+            tbl.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()))
+        }
+        Some(Item::Value(Value::InlineTable(tbl))) => {
+            tbl.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()))
+        }
+        _ => {}
     }
 }
 

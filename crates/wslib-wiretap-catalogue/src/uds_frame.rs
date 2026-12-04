@@ -6,12 +6,16 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use toml::Value;
 use wslib_bits::hex;
-use wslib_uds::sid;
+use wslib_uds::{Answer, answers, sid};
 
 use crate::decode::{FrameDecode, decode_frame};
+use crate::isotp::MAX_MESSAGE;
 use crate::model::{Catalogue, Frame, Mux, NAME_KEYED_FRAME_ID, Protocol, ValidationError};
-use crate::parse::{as_str, as_u8, as_u32, get, normalise_signals, parse_mux, parse_notes};
-use crate::validate::{err, validate_mux_object, validate_signal};
+use crate::parse::{as_str, as_u8, as_u32, frame_signals, get, parse_mux, parse_notes};
+use crate::uds::{
+    is_request_service, is_security_level, is_session, is_standard_service, is_vendor_service,
+};
+use crate::validate::{err, no_such_node, validate_layout};
 
 /// Which message a UDS frame's layout describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -41,30 +45,34 @@ pub struct DidRecord<'a> {
 
 impl Frame {
     /// The bytes that start a positive response to this frame's request: the
-    /// service id plus 0x40 and the rest of the request, unless the frame
-    /// declares its own.
+    /// service id plus 0x40 and what the response echoes of the rest, or a
+    /// vendor service's declared `response`. `None` for a request that
+    /// identifies nothing, as `validate` reports.
     pub fn uds_response_prefix(&self) -> Option<Vec<u8>> {
-        if let Some(response) = &self.uds_response {
-            return Some(response.clone());
-        }
-        let (&service, rest) = self.uds_request.as_deref()?.split_first()?;
-        let mut prefix = vec![service.checked_add(sid::POSITIVE_OFFSET)?];
-        prefix.extend(rest);
-        if sid::has_sub_function(service)
-            && let Some(sub_function) = prefix.get_mut(1)
-        {
-            *sub_function &= 0x7F;
-        }
-        Some(prefix)
+        let request = self.uds_identifying_request()?;
+        let declared = self
+            .uds_response
+            .as_deref()
+            .filter(|response| response_problem(request, response).is_none());
+        Some(declared.map_or_else(|| derived_prefix(request), <[u8]>::to_vec))
+    }
+
+    fn uds_identifying_request(&self) -> Option<&[u8]> {
+        self.uds_request
+            .as_deref()
+            .filter(|request| request_problem(request).is_none())
     }
 
     /// How many leading bytes of `message` identify it as this frame's, when
     /// this frame's layout describes it.
     fn uds_identifies(&self, message: &[u8]) -> Option<Identified> {
-        let request = self.uds_request.as_deref().filter(|r| !r.is_empty())?;
+        let request = self.uds_identifying_request()?;
         let explicit = |len| Identified { len, shared: false };
         if self.uds_side == Some(UdsSide::Request) {
-            return is_request_for(message, request).then(|| explicit(request.len()));
+            let is_request = message
+                .get(..request.len())
+                .is_some_and(|head| canonical_request(head) == canonical_request(request));
+            return is_request.then(|| explicit(request.len()));
         }
         if let Some(prefix) = self.uds_response_prefix()
             && message.starts_with(&prefix)
@@ -73,8 +81,7 @@ impl Frame {
         }
         match request {
             [sid::READ_DATA_BY_IDENTIFIER, did @ ..]
-                if did.len() == 2
-                    && message.first() == Some(&sid::WRITE_DATA_BY_IDENTIFIER)
+                if message.first() == Some(&sid::WRITE_DATA_BY_IDENTIFIER)
                     && message.get(1..3) == Some(did) =>
             {
                 Some(Identified {
@@ -85,16 +92,93 @@ impl Frame {
             _ => None,
         }
     }
+
+    /// What two frames for the same messages share.
+    pub(crate) fn uds_identity(&self) -> Option<Identity<'_>> {
+        let request = canonical_request(self.uds_request.as_deref()?);
+        Some((request, self.uds_node.as_deref(), self.uds_side))
+    }
 }
 
-/// A request matches with its suppress-positive-response bit either way.
-fn is_request_for(message: &[u8], request: &[u8]) -> bool {
-    let sub_function = sid::has_sub_function(request[0]);
-    message.len() >= request.len()
-        && message.iter().zip(request).enumerate().all(|(i, (m, r))| {
-            let mask = if i == 1 && sub_function { 0x7F } else { 0xFF };
-            m & mask == r & mask
-        })
+type Identity<'a> = (Vec<u8>, Option<&'a str>, Option<UdsSide>);
+
+/// `request` with its suppress-positive-response bit clear: a request with
+/// the bit set is the same request.
+pub(crate) fn canonical_request(request: &[u8]) -> Vec<u8> {
+    let mut canonical = request.to_vec();
+    if let [service, sub_function, ..] = canonical.as_mut_slice()
+        && sid::has_sub_function(*service)
+    {
+        *sub_function &= 0x7F;
+    }
+    canonical
+}
+
+/// The service id plus 0x40, then all of the rest of a request to a service
+/// ISO 14229-1 does not define, or of a request to one it does, as much as
+/// [`wslib_uds::answers`] requires a positive response to echo.
+fn derived_prefix(request: &[u8]) -> Vec<u8> {
+    let mut echo = canonical_request(request);
+    echo[0] += sid::POSITIVE_OFFSET;
+    if sid::name(request[0]).is_some() {
+        let echoed = (1..echo.len())
+            .take_while(|&at| {
+                let mut other = echo.clone();
+                other[at] ^= 0xFF;
+                answers(request, &other) != Some(Answer::Positive)
+            })
+            .count();
+        echo.truncate(1 + echoed);
+    }
+    echo
+}
+
+/// Why `request` identifies no frame.
+pub(crate) fn request_problem(request: &[u8]) -> Option<String> {
+    let Some((&service, rest)) = request.split_first() else {
+        return Some("request names no bytes".into());
+    };
+    if service & 0x40 != 0 {
+        return Some(format!(
+            "0x{service:02X} is a response's service id; request starts with the request's"
+        ));
+    }
+    if !is_request_service(service) {
+        return Some(format!(
+            "0x{service:02X} is reserved: its positive response would be 0x{:02X}",
+            service + sid::POSITIVE_OFFSET
+        ));
+    }
+    (service == sid::READ_DATA_BY_IDENTIFIER && rest.len() != 2).then(|| {
+        "A ReadDataByIdentifier frame names one DID, as \"22 F1 90\"; a read of several is split by each DID's frame".into()
+    })
+}
+
+/// Why `response` cannot be declared for `request`: only a vendor service
+/// declares one, and it starts with no byte a standard service's messages do.
+pub(crate) fn response_problem(request: &[u8], response: &[u8]) -> Option<String> {
+    let &service = request.first()?;
+    if !is_vendor_service(service) {
+        return Some(match sid::name(service) {
+            Some(name) => {
+                format!("The standard defines how {name} answers; response is for a vendor service")
+            }
+            None => format!("response is for a vendor service, and 0x{service:02X} is none"),
+        });
+    }
+    let Some(&first) = response.first() else {
+        return Some("response names no bytes".into());
+    };
+    let standard = |b: u8| is_standard_service(b) || b == sid::NEGATIVE_RESPONSE;
+    (standard(first)
+        || first
+            .checked_sub(sid::POSITIVE_OFFSET)
+            .is_some_and(standard))
+    .then(|| {
+        format!(
+            "0x{first:02X} starts a standard service's messages; response starts with a vendor byte"
+        )
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -111,8 +195,8 @@ impl Catalogue {
     /// A frame without a `node` applies to every ECU, and one with no `node`
     /// given is looked for among those alone. The longest identifying prefix
     /// wins; at equal length, the node's own frame wins over a file-wide one,
-    /// and a frame declared for the message over a DID read's shared with its
-    /// write.
+    /// a frame declared for the message over a DID read's shared with its
+    /// write, and then the first in `frames`.
     pub fn uds_frame<'m>(
         &self,
         node: Option<&str>,
@@ -124,6 +208,8 @@ impl Catalogue {
                 f.protocol == Protocol::Uds && f.uds_node.as_deref().is_none_or(|n| Some(n) == node)
             })
             .filter_map(|f| Some((f, f.uds_identifies(message)?)))
+            // `max_by_key` keeps the last of equals.
+            .rev()
             .max_by_key(|(f, at)| (at.len, f.uds_node.is_some(), !at.shared))
             .map(|(f, at)| (f, &message[at.len..]))
     }
@@ -173,7 +259,7 @@ fn hex_bytes(body: &Value, key: &str) -> Option<Vec<u8>> {
         .filter(|bytes| !bytes.is_empty())
 }
 
-fn parse_side(s: &str) -> Option<UdsSide> {
+pub(crate) fn parse_side(s: &str) -> Option<UdsSide> {
     match s {
         "request" => Some(UdsSide::Request),
         "response" => Some(UdsSide::Response),
@@ -213,7 +299,7 @@ pub(crate) fn uds_frames(root: &Value) -> Vec<Frame> {
                 bus: None,
                 is_extended: None,
                 is_fd: None,
-                signals: normalise_signals(get(body, "signals"), false),
+                signals: frame_signals(body),
                 mux: parse_mux(get(body, "mux"), false),
                 tunnel: None,
                 mirror_of: None,
@@ -241,7 +327,25 @@ pub(crate) fn uds_frames(root: &Value) -> Vec<Frame> {
         .collect()
 }
 
-type Identity<'a> = (&'a [u8], Option<&'a str>, Option<UdsSide>);
+pub(crate) const SESSION_RULE: &str =
+    "session must be a session id, or a list of them, each 0x01 to 0x7F";
+pub(crate) const SECURITY_RULE: &str =
+    "security must be a level, its seed request's odd sub-function";
+pub(crate) const LENGTH_RULE: &str = "length must be a whole number of bytes, 1 to 65536, the longest message a tap reads; leave it out when not known";
+
+pub(crate) fn is_length(n: u32) -> bool {
+    (1..=MAX_MESSAGE).contains(&n)
+}
+
+/// `frame` identifies the same messages as `[frame.uds.<first>]`.
+pub(crate) fn duplicate_of(first: &str, frame: &Frame) -> String {
+    let scope = if frame.uds_node.is_some() {
+        "for the same node"
+    } else {
+        "for every ECU"
+    };
+    format!("[frame.uds.{first}] has the same request bytes and side {scope}")
+}
 
 /// What makes a `[frame.uds.<key>]` unusable, which the parser reads as absent
 /// or keeps regardless.
@@ -256,6 +360,7 @@ pub(crate) fn validate_uds_frames(root: &toml::Table, errors: &mut Vec<Validatio
     let nodes = root.get("node").and_then(Value::as_table);
     let parsed = uds_frames(&Value::Table(root.clone()));
     let mut seen: HashMap<Identity, &str> = HashMap::new();
+    let int = |v: &Value| v.as_integer().and_then(|i| u32::try_from(i).ok());
     for ((key, body), frame) in frames.iter().zip(&parsed) {
         let prefix = format!("frame.uds.{key}");
         let mut report = |field: &str, message: String| {
@@ -283,48 +388,21 @@ pub(crate) fn validate_uds_frames(root: &toml::Table, errors: &mut Vec<Validatio
                 "request must be hex bytes, as \"22 F1 90\"".into(),
             ),
             Some(Some(Err(e))) => report("request", format!("request must be hex bytes: {e}")),
-            Some(Some(Ok(bytes))) if bytes.is_empty() => {
-                report("request", "request names no bytes".into())
+            Some(Some(Ok(bytes))) => {
+                if let Some(problem) = request_problem(&bytes) {
+                    report("request", problem);
+                }
             }
-            Some(Some(Ok(_))) => {}
         }
-        if let Some(request) = &frame.uds_request {
-            let service = request[0];
-            if service & 0x40 != 0 {
-                report(
-                    "request",
-                    format!(
-                        "0x{service:02X} is a response's service id; request starts with the request's"
-                    ),
-                );
-            }
-            if service == sid::READ_DATA_BY_IDENTIFIER && request.len() != 3 {
-                report(
-                    "request",
-                    "A ReadDataByIdentifier frame names one DID, as \"22 F1 90\"; a read of several is split by each DID's frame".into(),
-                );
-            }
-            let identity = (
-                request.as_slice(),
-                frame.uds_node.as_deref(),
-                frame.uds_side,
-            );
-            if let Some(first) = seen.insert(identity, key) {
-                let scope = if frame.uds_node.is_some() {
-                    "for the same node"
-                } else {
-                    "for every ECU"
-                };
-                report(
-                    "request",
-                    format!("[frame.uds.{first}] has the same request bytes and side {scope}"),
-                );
-            }
+        if let Some(identity) = frame.uds_identity()
+            && let Some(first) = seen.insert(identity, key)
+        {
+            report("request", duplicate_of(first, frame));
         }
 
         match table.get("node") {
             Some(Value::String(node)) if !nodes.is_some_and(|n| n.contains_key(node)) => {
-                report("node", format!("No [node.{node}] is declared"))
+                report("node", no_such_node(node))
             }
             Some(Value::String(_)) | None => {}
             Some(_) => report("node", "node must be the name of a [node.<name>]".into()),
@@ -337,18 +415,14 @@ pub(crate) fn validate_uds_frames(root: &toml::Table, errors: &mut Vec<Validatio
             report("side", "side must be 'response' or 'request'".into());
         }
 
-        if table.get("length").is_some_and(|n| {
-            !n.as_integer()
-                .is_some_and(|n| n >= 1 && u32::try_from(n).is_ok())
-        }) {
-            report(
-                "length",
-                "length must be a whole number of bytes, at least 1; leave it out when not known"
-                    .into(),
-            );
+        if table
+            .get("length")
+            .is_some_and(|n| !int(n).is_some_and(is_length))
+        {
+            report("length", LENGTH_RULE.into());
         }
         if frame.length > 0 {
-            let bits = frame.length * 8;
+            let bits = u64::from(frame.length) * 8;
             for (name, end) in ranges(frame) {
                 if end > bits {
                     report(
@@ -361,18 +435,11 @@ pub(crate) fn validate_uds_frames(root: &toml::Table, errors: &mut Vec<Validatio
 
         if let Some(response) = table.get("response") {
             match response.as_str().map(hex::parse_bytes) {
-                Some(Ok(bytes)) if !bytes.is_empty() => {
+                Some(Ok(bytes)) => {
                     if let Some(request) = &frame.uds_request
-                        && let Some(name) = sid::name(request[0])
-                        && !shortens_response(request, &bytes)
+                        && let Some(problem) = response_problem(request, &bytes)
                     {
-                        report(
-                            "response",
-                            format!(
-                                "The standard defines how {name} answers; response is for a vendor service, or one shorter than the request starting 0x{:02X}",
-                                request[0].wrapping_add(sid::POSITIVE_OFFSET)
-                            ),
-                        );
+                        report("response", problem);
                     }
                 }
                 _ => report(
@@ -382,60 +449,38 @@ pub(crate) fn validate_uds_frames(root: &toml::Table, errors: &mut Vec<Validatio
             }
         }
 
-        let sub_function = |v: &Value| v.as_integer().is_some_and(|i| (1..=0x7F).contains(&i));
         let sessions_ok = match table.get("session") {
             None => true,
-            Some(Value::Array(ids)) => ids.iter().all(sub_function),
-            Some(id) => sub_function(id),
+            Some(Value::Array(ids)) => ids.iter().all(|id| int(id).is_some_and(is_session)),
+            Some(id) => int(id).is_some_and(is_session),
         };
         if !sessions_ok {
-            report(
-                "session",
-                "session must be a session id, or a list of them, each 0x01 to 0x7F".into(),
-            );
+            report("session", SESSION_RULE.into());
         }
         if table
             .get("security")
-            .is_some_and(|s| !(sub_function(s) && s.as_integer().is_some_and(|i| i % 2 == 1)))
+            .is_some_and(|s| !int(s).is_some_and(is_security_level))
         {
-            report(
-                "security",
-                "security must be a level, its seed request's odd sub-function".into(),
-            );
+            report("security", SECURITY_RULE.into());
         }
 
-        if let Some(signals) = table.get("signals").and_then(Value::as_array) {
-            let mut names = HashMap::new();
-            for (idx, signal) in signals.iter().enumerate() {
-                validate_signal(&prefix, idx, signal, &mut names, errors);
-            }
-        }
-        if let Some(mux) = table.get("mux") {
-            validate_mux_object(&prefix, mux, errors);
-        }
+        validate_layout(&prefix, table, errors);
     }
-}
-
-/// A standard service whose positive response does not echo the identifying
-/// bytes, as 0x14's, declares the shorter prefix it starts with.
-fn shortens_response(request: &[u8], response: &[u8]) -> bool {
-    response.len() < request.len()
-        && request[0].checked_add(sid::POSITIVE_OFFSET) == response.first().copied()
 }
 
 /// Each signal's and selector's name and the bit after its last.
-fn ranges(frame: &Frame) -> Vec<(String, u32)> {
-    fn end(start: Option<u32>, len: Option<u32>) -> u32 {
-        start.unwrap_or(0).saturating_add(len.unwrap_or(0))
+fn ranges(frame: &Frame) -> Vec<(String, u64)> {
+    fn end(start: Option<u32>, len: Option<u32>) -> u64 {
+        u64::from(start.unwrap_or(0)) + u64::from(len.unwrap_or(0))
     }
-    fn selectors(mux: &Mux, out: &mut Vec<(String, u32)>) {
+    fn selectors(mux: &Mux, out: &mut Vec<(String, u64)>) {
         let name = mux.name.clone().unwrap_or_else(|| "mux".into());
         out.push((name, end(Some(mux.start_bit), Some(mux.bit_length))));
         for inner in mux.cases.values().filter_map(|c| c.mux.as_deref()) {
             selectors(inner, out);
         }
     }
-    let mut out: Vec<(String, u32)> = frame
+    let mut out: Vec<(String, u64)> = frame
         .own_signals()
         .into_iter()
         .map(|s| {
@@ -825,6 +870,27 @@ response = "62 F1 94"
 [frame.uds.vendor_response]
 request = "BA 01"
 response = "zz"
+[frame.uds.vendor_as_did]
+request = "BA 02"
+response = "62 F1 90"
+[frame.uds.vendor_negative]
+request = "BA 03"
+response = "7F"
+[frame.uds.reserved]
+request = "3F"
+[frame.uds.huge]
+request = "22 01 00"
+length = 4294967295
+[[ frame.uds.huge.signals ]]
+name = "A"
+start_bit = 0
+bit_length = 8
+[frame.uds.routine]
+request = "31 01 02 03"
+side = "request"
+[frame.uds.routine_suppressed]
+request = "31 81 02 03"
+side = "request"
 "#;
         let c = Catalogue::parse(text).unwrap();
         assert_eq!(
@@ -832,7 +898,7 @@ response = "zz"
                 .iter()
                 .filter(|f| f.protocol == Protocol::Uds)
                 .count(),
-            15
+            21
         );
         assert_eq!(
             found(&c, None, &[0x62, 0xF1, 0x92, 0x01, 0x02]).unwrap().0,
@@ -842,7 +908,8 @@ response = "zz"
             findings(text),
             [
                 "frame.uds.empty.request: request names no bytes",
-                "frame.uds.longer_response.response: The standard defines how ReadDataByIdentifier answers; response is for a vendor service, or one shorter than the request starting 0x62",
+                "frame.uds.huge.length: length must be a whole number of bytes, 1 to 65536, the longest message a tap reads; leave it out when not known",
+                "frame.uds.longer_response.response: The standard defines how ReadDataByIdentifier answers; response is for a vendor service",
                 "frame.uds.missing.request: A UDS frame requires request, the hex bytes that identify it",
                 "frame.uds.node_same.request: [frame.uds.node_again] has the same request bytes and side for the same node",
                 "frame.uds.not_hex.request: request must be hex bytes: `G1` is not hex bytes",
@@ -850,29 +917,56 @@ response = "zz"
                 "frame.uds.overrun: 'Wide' runs past the frame's 2 bytes",
                 "frame.uds.overrun.session: session must be a session id, or a list of them, each 0x01 to 0x7F",
                 "frame.uds.overrun.security: security must be a level, its seed request's odd sub-function",
+                "frame.uds.reserved.request: 0x3F is reserved: its positive response would be 0x7F",
                 "frame.uds.response_id.request: 0x62 is a response's service id; request starts with the request's",
+                "frame.uds.routine_suppressed.request: [frame.uds.routine] has the same request bytes and side for every ECU",
                 "frame.uds.same.request: [frame.uds.good] has the same request bytes and side for every ECU",
-                "frame.uds.standard_response.response: The standard defines how ReadDataByIdentifier answers; response is for a vendor service, or one shorter than the request starting 0x62",
+                "frame.uds.standard_response.response: The standard defines how ReadDataByIdentifier answers; response is for a vendor service",
                 "frame.uds.stranger.node: No [node.PCS] is declared",
                 "frame.uds.stranger.side: side must be 'response' or 'request'",
-                "frame.uds.stranger.length: length must be a whole number of bytes, at least 1; leave it out when not known",
+                "frame.uds.stranger.length: length must be a whole number of bytes, 1 to 65536, the longest message a tap reads; leave it out when not known",
                 "frame.uds.two_dids.request: A ReadDataByIdentifier frame names one DID, as \"22 F1 90\"; a read of several is split by each DID's frame",
+                "frame.uds.vendor_as_did.response: 0x62 starts a standard service's messages; response starts with a vendor byte",
+                "frame.uds.vendor_negative.response: 0x7F starts a standard service's messages; response starts with a vendor byte",
                 "frame.uds.vendor_response.response: response must be hex bytes, as \"FA 01\"",
             ]
         );
     }
 
+    /// What a standard service's positive response echoes is what
+    /// `wslib_uds::answers` checks.
     #[test]
-    fn a_standard_service_that_does_not_echo_its_request_declares_its_shorter_response() {
+    fn a_standard_services_response_prefix_is_what_its_answer_echoes() {
+        let prefix = |request: &[u8]| derived_prefix(request);
+        assert_eq!(prefix(&[0x22, 0xF1, 0x90]), [0x62, 0xF1, 0x90]);
+        assert_eq!(
+            prefix(&[0x31, 0x81, 0x02, 0x03, 0x05]),
+            [0x71, 0x01, 0x02, 0x03]
+        );
+        assert_eq!(prefix(&[0x19, 0x02, 0xFF]), [0x59, 0x02]);
+        assert_eq!(prefix(&[0x27, 0x02, 0xAA, 0xBB]), [0x67, 0x02]);
+        assert_eq!(prefix(&[0x2E, 0xF1, 0x90, 0x01]), [0x6E, 0xF1, 0x90]);
+        assert_eq!(prefix(&[0xBA, 0x01, 0x02]), [0xFA, 0x01, 0x02]);
+        assert_eq!(prefix(&[0x01, 0x0C]), [0x41, 0x0C]);
+
+        let response_id_alone: Vec<u8> = sid::iso()
+            .filter(|&s| !sid::has_sub_function(s) && prefix(&[s, 0x01, 0x02, 0x03]).len() == 1)
+            .collect();
+        assert_eq!(
+            response_id_alone,
+            [0x14, 0x23, 0x24, 0x2A, 0x34, 0x35, 0x37, 0x38, 0x3D, 0x84]
+        );
+    }
+
+    #[test]
+    fn a_standard_service_that_does_not_echo_its_request_matches_on_its_response_id() {
         let text = r#"
 [meta]
 name = "x"
 [frame.uds.clear_all]
 request = "14 FF FF FF"
-response = "54"
 [frame.uds.download]
 request = "34 00 44"
-response = "74"
 [[ frame.uds.download.signals ]]
 name = "LengthFormat"
 start_bit = 0
@@ -886,6 +980,104 @@ bit_length = 8
             Some(("download", vec![0x20, 0x0F, 0xFF]))
         );
         assert_eq!(found(&c, None, &[0x14, 0xFF, 0xFF, 0xFF]), None);
+    }
+
+    const VIN_FRAME: &str = r#"
+[meta]
+name = "x"
+[frame.uds.vin]
+request = "22 F1 90"
+length = 4
+[[ frame.uds.vin.signals ]]
+name = "Vin"
+start_bit = 0
+bit_length = 32
+"#;
+
+    #[test]
+    fn a_response_on_a_standard_service_is_reported_and_ignored() {
+        let text = VIN_FRAME.replace("length = 4\n", "length = 4\nresponse = \"62 F1\"\n");
+        assert_eq!(
+            findings(&text),
+            [
+                "frame.uds.vin.response: The standard defines how ReadDataByIdentifier answers; response is for a vendor service"
+            ]
+        );
+        let c = Catalogue::parse(&text).unwrap();
+        let other_did = [0x62, 0xF1, 0x87, 1, 2, 3, 4];
+        assert_eq!(found(&c, None, &other_did), None);
+        assert!(c.uds_did_read(None, &other_did).unwrap().records.is_empty());
+        assert_eq!(
+            found(&c, None, &[0x62, 0xF1, 0x90, 1, 2, 3, 4]).unwrap().0,
+            "vin"
+        );
+    }
+
+    #[test]
+    fn a_vendor_response_on_a_standard_services_bytes_is_ignored() {
+        let text = format!(
+            "{VIN_FRAME}[frame.uds.zz_vendor]\nrequest = \"BA 01\"\nresponse = \"62 F1 90\"\n"
+        );
+        assert_eq!(findings(&text).len(), 1);
+        let c = Catalogue::parse(&text).unwrap();
+        assert_eq!(
+            found(&c, None, &[0x62, 0xF1, 0x90, 1, 2, 3, 4]).unwrap().0,
+            "vin"
+        );
+        assert_eq!(found(&c, None, &[0xFA, 0x01]).unwrap().0, "zz_vendor");
+    }
+
+    #[test]
+    fn a_request_that_is_no_request_service_matches_nothing() {
+        let text = "[meta]\nname = \"x\"\n[frame.uds.reserved]\nrequest = \"3F\"\n[frame.uds.answer]\nrequest = \"62 F1 90\"\n";
+        let c = Catalogue::parse(text).unwrap();
+        for message in [
+            &[0x7F, 0x22, 0x31][..],
+            &[0x3F],
+            &[0x62, 0xF1, 0x90],
+            &[0xA2, 0xF1, 0x90],
+        ] {
+            assert_eq!(found(&c, None, message), None, "{message:02X?}");
+        }
+        assert_eq!(findings(text).len(), 2);
+    }
+
+    #[test]
+    fn an_empty_request_or_response_in_a_served_model_claims_nothing() {
+        let mut c = Catalogue::parse(VIN_FRAME).unwrap();
+        c.frames[0].uds_response = Some(Vec::new());
+        assert_eq!(found(&c, None, &[0x10, 0x03]), None);
+        assert_eq!(
+            c.frames[0].uds_response_prefix(),
+            Some(vec![0x62, 0xF1, 0x90])
+        );
+        c.frames[0].uds_request = Some(Vec::new());
+        assert_eq!(found(&c, None, &[0x10, 0x03]), None);
+        assert_eq!(c.frames[0].uds_response_prefix(), None);
+    }
+
+    #[test]
+    fn equal_matches_go_to_the_first_frame() {
+        let text = "[meta]\nname = \"x\"\n[frame.uds.a_log]\nrequest = \"BA 01\"\nresponse = \"FB\"\n[frame.uds.b_log]\nrequest = \"BB 01\"\nresponse = \"FB\"\n";
+        let mut c = Catalogue::parse(text).unwrap();
+        assert_eq!(found(&c, None, &[0xFB, 0x00]).unwrap().0, "a_log");
+        c.frames.reverse();
+        assert_eq!(found(&c, None, &[0xFB, 0x00]).unwrap().0, "b_log");
+    }
+
+    #[test]
+    fn a_uds_frame_reads_its_signals_under_the_legacy_key() {
+        let text = VIN_FRAME.replace("frame.uds.vin.signals", "frame.uds.vin.signal");
+        let c = Catalogue::parse(&text).unwrap();
+        assert_eq!(c.frames[0].signals.len(), 1);
+        let bad = text.replace("bit_length = 32", "bit_length = 99");
+        assert_eq!(
+            findings(&bad),
+            [
+                "frame.uds.vin: 'Vin' runs past the frame's 4 bytes",
+                "frame.uds.vin.signal[0].bit_length: bit_length 99 must be between 1 and 64"
+            ]
+        );
     }
 
     #[test]

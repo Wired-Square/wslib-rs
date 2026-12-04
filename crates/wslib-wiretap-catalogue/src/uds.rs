@@ -1,7 +1,7 @@
 //! A catalogue's UDS tables: `[meta.uds]` for every ECU in the file and
 //! `[node.<name>.uds]` for one, the node's entry winning.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use toml::Value;
@@ -139,9 +139,9 @@ impl Catalogue {
         self.uds_lookup(node, |t| t.dtcs.get(&dtc.value()))
     }
 
-    /// `None` for every service the standard defines.
+    /// `None` for every id that is not a vendor service's.
     pub fn uds_service(&self, node: Option<&str>, service: u8) -> Option<&UdsService> {
-        if sid::name(service).is_some() {
+        if !is_vendor_service(service) {
             return None;
         }
         self.uds_lookup(node, |t| t.services.get(&service))
@@ -188,31 +188,35 @@ pub(crate) fn parse_uds_config(root: &Value) -> Option<UdsConfig> {
 /// An entry under a key a table cannot hold is dropped, for [`validate_uds`] to report.
 pub(crate) fn parse_uds_tables(uds: &Value) -> Option<UdsTables> {
     let tables = UdsTables {
-        sessions: entries(uds, "session", sub_function, entry),
-        security_levels: entries(uds, "security", seed_sub_function, entry),
-        dtcs: entries(uds, "dtc", dtc, entry),
-        services: entries(uds, "service", vendor_service, |body| UdsService {
+        sessions: entries(uds, "session", entry),
+        security_levels: entries(uds, "security", entry),
+        dtcs: entries(uds, "dtc", entry),
+        services: entries(uds, "service", |body| UdsService {
             name: name(body),
             safety: as_str(body, "safety").and_then(parse_safety),
             notes: parse_notes(body),
         }),
-        nrcs: entries(uds, "nrc", byte, entry),
+        nrcs: entries(uds, "nrc", entry),
     };
     (!tables.is_empty()).then_some(tables)
 }
 
-fn entries<K: Ord, T>(
+/// The entries whose key fits `table`'s rule in [`TABLES`].
+fn entries<K: TryFrom<u32> + Ord, T>(
     uds: &Value,
     table: &str,
-    key: fn(u32) -> Option<K>,
     value: impl Fn(&Value) -> T,
 ) -> BTreeMap<K, T> {
+    let fits = rule(table).1;
     let Some(table) = get(uds, table).and_then(Value::as_table) else {
         return BTreeMap::new();
     };
     table
         .iter()
-        .filter_map(|(k, body)| Some((parse_id(k).and_then(key)?, value(body))))
+        .filter_map(|(k, body)| {
+            let key = parse_id(k).filter(|&k| fits(k))?;
+            Some((K::try_from(key).ok()?, value(body)))
+        })
         .collect()
 }
 
@@ -227,24 +231,36 @@ fn entry(body: &Value) -> UdsEntry {
     }
 }
 
+/// A byte that can start a request: not a response's id (bit 6 set), and not
+/// 0x3F or 0xBF, whose positive responses would be 0x7F and 0xFF.
+pub(crate) fn is_request_service(id: u8) -> bool {
+    id & 0x40 == 0 && id & 0x3F != 0x3F
+}
+
+/// ISO 14229-1's services, and OBD's legislated ones, 0x00 to 0x0F.
+pub(crate) fn is_standard_service(id: u8) -> bool {
+    id <= 0x0F || sid::name(id).is_some()
+}
+
+pub(crate) fn is_vendor_service(id: u8) -> bool {
+    is_request_service(id) && !is_standard_service(id)
+}
+
+pub(crate) fn is_session(id: u32) -> bool {
+    (1..=0x7F).contains(&id)
+}
+
+/// A seed request's sub-function, which names a security level.
+pub(crate) fn is_security_level(id: u32) -> bool {
+    is_session(id) && id % 2 == 1
+}
+
 fn byte(key: u32) -> Option<u8> {
     u8::try_from(key).ok()
 }
 
-fn sub_function(key: u32) -> Option<u8> {
-    byte(key).filter(|k| (1..=0x7F).contains(k))
-}
-
-fn seed_sub_function(key: u32) -> Option<u8> {
-    sub_function(key).filter(|k| k % 2 == 1)
-}
-
 fn dtc(key: u32) -> Option<u32> {
     Dtc::new(key).ok().map(Dtc::value)
-}
-
-fn vendor_service(key: u32) -> Option<u8> {
-    byte(key).filter(|&s| sid::name(s).is_none())
 }
 
 fn parse_safety(s: &str) -> Option<DeclaredSafety> {
@@ -263,26 +279,30 @@ pub(crate) fn safety_tag(class: Safety) -> &'static str {
     }
 }
 
-fn parse_dtc_format(s: &str) -> Option<DtcFormat> {
-    match s {
-        "iso14229" => Some(DtcFormat::Iso14229),
-        "j2012" => Some(DtcFormat::J2012),
-        _ => None,
+impl DtcFormat {
+    /// As a catalogue file writes it.
+    pub(crate) fn toml_name(self) -> &'static str {
+        match self {
+            DtcFormat::Iso14229 => "iso14229",
+            DtcFormat::J2012 => "j2012",
+        }
     }
+}
+
+fn parse_dtc_format(s: &str) -> Option<DtcFormat> {
+    [DtcFormat::Iso14229, DtcFormat::J2012]
+        .into_iter()
+        .find(|f| f.toml_name() == s)
 }
 
 /// A table, whether a key fits it, and the rule a key that does not breaks.
 type KeyRule = (&'static str, fn(u32) -> bool, &'static str);
 
-pub(crate) const TABLES: [KeyRule; 5] = [
-    (
-        "session",
-        |k| sub_function(k).is_some(),
-        "a session id is 0x01 to 0x7F",
-    ),
+const TABLES: [KeyRule; 5] = [
+    ("session", is_session, "a session id is 0x01 to 0x7F"),
     (
         "security",
-        |k| seed_sub_function(k).is_some(),
+        is_security_level,
         "a security level is its seed request's sub-function, odd and 0x01 to 0x7F",
     ),
     (
@@ -292,8 +312,8 @@ pub(crate) const TABLES: [KeyRule; 5] = [
     ),
     (
         "service",
-        |k| vendor_service(k).is_some(),
-        "only a vendor service is declared: a byte the standard does not define as a service id",
+        |k| byte(k).is_some_and(is_vendor_service),
+        "only a vendor service is declared: a request service id that neither ISO 14229-1 nor OBD (0x00 to 0x0F) defines",
     ),
     (
         "nrc",
@@ -302,10 +322,18 @@ pub(crate) const TABLES: [KeyRule; 5] = [
     ),
 ];
 
+pub(crate) fn rule(table: &str) -> KeyRule {
+    TABLES
+        .into_iter()
+        .find(|(name, ..)| *name == table)
+        .expect("a rule per table")
+}
+
 /// `[meta.uds]` and each `[node.<name>.uds]`: what the parser drops or reads as absent.
 pub(crate) fn validate_uds(root: &toml::Table, errors: &mut Vec<ValidationError>) {
-    if let Some(meta) = root.get("meta").and_then(|m| m.get("uds")) {
-        validate_tables("meta.uds", meta, errors);
+    if let Some(meta) = root.get("meta").and_then(|m| m.get("uds"))
+        && validate_tables("meta.uds", meta, errors)
+    {
         if meta.get("default_byte_order").is_some()
             && endianness_at(meta, "default_byte_order").is_none()
         {
@@ -328,7 +356,9 @@ pub(crate) fn validate_uds(root: &toml::Table, errors: &mut Vec<ValidationError>
     for (name, node) in nodes.into_iter().flatten() {
         let Some(uds) = node.get("uds") else { continue };
         let prefix = format!("node.{name}.uds");
-        validate_tables(&prefix, uds, errors);
+        if !validate_tables(&prefix, uds, errors) {
+            continue;
+        }
         for key in ["default_byte_order", "dtc_format"] {
             if uds.get(key).is_some() {
                 errors.push(err(
@@ -340,7 +370,12 @@ pub(crate) fn validate_uds(root: &toml::Table, errors: &mut Vec<ValidationError>
     }
 }
 
-fn validate_tables(prefix: &str, uds: &Value, errors: &mut Vec<ValidationError>) {
+/// False when `uds` is not a table, which is reported.
+fn validate_tables(prefix: &str, uds: &Value, errors: &mut Vec<ValidationError>) -> bool {
+    if !uds.is_table() {
+        errors.push(err(prefix, "uds must be a table"));
+        return false;
+    }
     for (table, fits, rule) in TABLES {
         let Some(entries) = uds.get(table) else {
             continue;
@@ -352,6 +387,7 @@ fn validate_tables(prefix: &str, uds: &Value, errors: &mut Vec<ValidationError>)
             ));
             continue;
         };
+        let mut spelt = HashMap::new();
         for (key, body) in entries {
             let field = format!("{prefix}.{table}.{key}");
             match parse_id(key) {
@@ -360,7 +396,14 @@ fn validate_tables(prefix: &str, uds: &Value, errors: &mut Vec<ValidationError>)
                     format!("'{key}' must be a number, as \"0x10\" or \"16\""),
                 )),
                 Some(k) if !fits(k) => errors.push(err(&field, rule)),
-                Some(_) => {}
+                Some(k) => {
+                    if let Some(first) = spelt.insert(k, key) {
+                        errors.push(err(
+                            &field,
+                            format!("'{first}' is the same key; only one is read"),
+                        ));
+                    }
+                }
             }
             if !body.is_table() {
                 errors.push(err(field, "An entry must be a table"));
@@ -373,24 +416,23 @@ fn validate_tables(prefix: &str, uds: &Value, errors: &mut Vec<ValidationError>)
                 continue;
             };
             let field = format!("{field}.safety");
-            if table != "service" {
-                errors.push(err(field, "safety is declared only for a vendor service"));
-            } else if parse_id(key)
-                .and_then(byte)
-                .is_some_and(|s| sid::name(s).is_some())
-            {
-                errors.push(err(
-                    field,
-                    "The standard classes this service; a catalogue cannot",
-                ));
-            } else if safety.as_str().and_then(parse_safety).is_none() {
-                errors.push(err(
-                    field,
-                    "safety must be 'read_only', 'state_changing' or 'destructive'",
-                ));
-            }
+            let service = parse_id(key).and_then(byte).filter(|_| table == "service");
+            let message = match service {
+                Some(s) if is_standard_service(s) => {
+                    "The standard classes this service; a catalogue cannot"
+                }
+                Some(s) if is_vendor_service(s) => {
+                    if safety.as_str().and_then(parse_safety).is_some() {
+                        continue;
+                    }
+                    "safety must be 'read_only', 'state_changing' or 'destructive'"
+                }
+                _ => "safety is declared only for a vendor service",
+            };
+            errors.push(err(field, message));
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -499,6 +541,70 @@ name = "Vendor erase"
     }
 
     #[test]
+    fn a_vendor_service_is_a_request_service_id_no_standard_defines() {
+        let vendor: Vec<u8> = (0..=0xFF).filter(|&id| is_vendor_service(id)).collect();
+        assert!([0x3B, 0xBA, 0xBE].iter().all(|id| vendor.contains(id)));
+        for id in [
+            0x00, 0x01, 0x0F, 0x22, 0x3F, 0x62, 0x7F, 0x85, 0xBF, 0xC5, 0xFF,
+        ] {
+            assert!(!vendor.contains(&id), "{id:#04X}");
+        }
+        assert!(
+            vendor
+                .iter()
+                .all(|id| id & 0x40 == 0 && sid::name(*id).is_none())
+        );
+    }
+
+    #[test]
+    fn a_service_entry_on_an_id_that_is_no_vendor_service_is_reported_and_never_served() {
+        for id in [0x01, 0x3F, 0x62, 0x7F, 0xC5] {
+            let text = format!(
+                "[meta]\nname = \"x\"\n[meta.uds.service.\"0x{id:02X}\"]\nname = \"ours\"\nsafety = \"read_only\"\n"
+            );
+            let c = Catalogue::parse(&text).unwrap();
+            assert_eq!(c.uds_safety(None, &[id]).declared, None, "{id:#04X}");
+            assert!(c.uds_service(None, id).is_none(), "{id:#04X}");
+            assert_eq!(validate(&text).len(), 2, "{id:#04X}");
+        }
+        let mut c = catalogue();
+        let tables = &mut c.uds.as_mut().unwrap().tables;
+        tables.services.insert(0x62, UdsService::default());
+        assert!(c.uds_service(None, 0x62).is_none());
+    }
+
+    #[test]
+    fn a_uds_key_that_is_not_a_table_is_reported() {
+        let findings = |text: &str| -> Vec<String> {
+            validate(text)
+                .into_iter()
+                .map(|f| format!("{}: {}", f.field, f.message))
+                .collect()
+        };
+        assert_eq!(
+            findings("[meta]\nname = \"x\"\nuds = 5\n"),
+            ["meta.uds: uds must be a table"]
+        );
+        assert_eq!(
+            findings("[meta]\nname = \"x\"\n[node.BMS]\nuds = \"tables\"\n"),
+            ["node.BMS.uds: uds must be a table"]
+        );
+    }
+
+    #[test]
+    fn two_spellings_of_one_key_are_reported() {
+        let text = "[meta]\nname = \"x\"\n[meta.uds.session.\"3\"]\nname = \"a\"\n[meta.uds.session.\"0x03\"]\nname = \"b\"\n";
+        let findings: Vec<String> = validate(text)
+            .into_iter()
+            .map(|f| format!("{}: {}", f.field, f.message))
+            .collect();
+        assert_eq!(
+            findings,
+            ["meta.uds.session.3: '0x03' is the same key; only one is read"]
+        );
+    }
+
+    #[test]
     fn a_standard_service_is_never_declared_even_in_a_served_model() {
         let mut c = catalogue();
         let config = c.uds.as_mut().unwrap();
@@ -563,14 +669,14 @@ name = "ours too"
                 "meta.uds.session.extended: 'extended' must be a number, as \"0x10\" or \"16\"",
                 "meta.uds.security.0x02: a security level is its seed request's sub-function, odd and 0x01 to 0x7F",
                 "meta.uds.dtc.0x1000000: a DTC is three bytes, at most 0xFFFFFF",
-                "meta.uds.service.0x22: only a vendor service is declared: a byte the standard does not define as a service id",
+                "meta.uds.service.0x22: only a vendor service is declared: a request service id that neither ISO 14229-1 nor OBD (0x00 to 0x0F) defines",
                 "meta.uds.service.0x22.safety: The standard classes this service; a catalogue cannot",
                 "meta.uds.service.0xBA.safety: safety must be 'read_only', 'state_changing' or 'destructive'",
                 "meta.uds.nrc.0x31.name: name must be a string",
                 "meta.uds.nrc.0x31.safety: safety is declared only for a vendor service",
                 "meta.uds.default_byte_order: default_byte_order must be 'big' or 'little'",
                 "meta.uds.dtc_format: dtc_format must be 'iso14229' or 'j2012'",
-                "node.BMS.uds.service.0x2E: only a vendor service is declared: a byte the standard does not define as a service id",
+                "node.BMS.uds.service.0x2E: only a vendor service is declared: a request service id that neither ISO 14229-1 nor OBD (0x00 to 0x0F) defines",
                 "node.BMS.uds.dtc_format: dtc_format is set for the whole file, in [meta.uds]",
             ]
         );

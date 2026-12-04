@@ -11,26 +11,37 @@ use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer, Error as _};
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
+use wslib_bits::hex;
+
 use super::{
-    cmp_value, int_value, json_to_value, navigate_create, norm, op_upsert_frame, table_exists,
+    cmp_value, hex_value, int_value, item_at_mut, json_to_value, navigate_create, norm,
+    numeric_key_compare, op_upsert_frame, table_exists,
 };
 use crate::model::{
-    Catalogue, Confidence, DisplayHint, EffectiveDefaults, Endianness, Frame, Protocol,
-    RegisterType, header_mask,
+    Catalogue, Confidence, DisplayHint, EffectiveDefaults, Endianness, Frame,
+    IsoTpTunnelAddressing, IsoTpTunnelPayload, Protocol, RegisterType, TunnelProtocol, header_mask,
 };
-use crate::parse::parse_id;
+use crate::parse::{declares_node, parse_id, parse_tunnel_addressing, parse_tunnel_payload};
+use crate::uds::{DeclaredSafety, DtcFormat, is_security_level, is_session, rule, safety_tag};
+use crate::uds_frame::{
+    LENGTH_RULE, SECURITY_RULE, SESSION_RULE, UdsSide, canonical_request, clash, is_length,
+    parse_side, request_problem, response_problem,
+};
+use crate::validate::no_such_node;
 
 /// One signal, for [`super::EditOp::UpsertSignal`].
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct SignalFields {
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub name: String,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    #[serde(alias = "start_bit")]
     pub start_bit: u32,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    #[serde(alias = "bit_length")]
     pub bit_length: u32,
     /// Not written when 1.
     pub factor: Option<f64>,
@@ -43,7 +54,11 @@ pub struct SignalFields {
         feature = "ts",
         ts(optional = nullable, as = "Option<OrBlank<Endianness>>")
     )]
-    #[serde(alias = "endianness", deserialize_with = "blank_is_none")]
+    #[serde(
+        alias = "byte_order",
+        alias = "endianness",
+        deserialize_with = "blank_is_none"
+    )]
     pub byte_order: Option<Endianness>,
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -73,12 +88,12 @@ pub struct SignalFields {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct FrameFields {
     /// Bytes, but registers (or coils) for Modbus, which must cover at least one.
     pub length: Option<u32>,
     pub transmitter: Option<String>,
-    #[serde(alias = "interval")]
+    #[serde(alias = "interval_ms", alias = "interval")]
     pub interval_ms: Option<u64>,
     #[cfg_attr(
         feature = "ts",
@@ -90,28 +105,149 @@ pub struct FrameFields {
     pub fd: Option<bool>,
     pub bus: Option<u32>,
     pub copy: Option<String>,
+    #[serde(alias = "mirror_of")]
     pub mirror_of: Option<String>,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub delimiter: Vec<u8>,
     /// Not written when the key already names the register.
+    #[serde(alias = "register_number")]
     pub register_number: Option<u16>,
+    #[serde(alias = "node_address")]
     pub node_address: Option<u8>,
     /// Not written when `holding`.
+    #[serde(alias = "register_type")]
     pub register_type: Option<RegisterType>,
+    /// UDS, as are the six below. Not written when it is the key.
+    pub name: Option<String>,
+    pub node: Option<String>,
+    /// Required: the bytes the answer echoes. Written as upper-case hex pairs
+    /// separated by spaces, as is `response`.
+    pub request: Option<UdsHexBytes>,
+    /// Not written when `response`.
+    pub side: Option<UdsSide>,
+    pub response: Option<UdsHexBytes>,
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub session: Vec<u8>,
+    pub security: Option<u8>,
+}
+
+/// Bytes, or hex text as `"22 F1 90"` or `"22f190"`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(untagged)]
+pub enum UdsHexBytes {
+    Bytes(Vec<u8>),
+    Text(String),
+}
+
+impl UdsHexBytes {
+    /// `None` when there are none.
+    fn bytes(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
+        let bytes = match self {
+            UdsHexBytes::Bytes(bytes) => bytes.clone(),
+            UdsHexBytes::Text(text) => {
+                hex::parse_bytes(text).map_err(|e| format!("{key} must be hex bytes: {e}"))?
+            }
+        };
+        Ok((!bytes.is_empty()).then_some(bytes))
+    }
+}
+
+/// A CAN frame's `tunnel`, for [`super::EditOp::SetTunnel`]. Keys of the other
+/// protocol are ignored, and removed from the file.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelFields {
+    pub protocol: TunnelProtocol,
+    #[serde(default)]
+    pub device_address: Option<u8>,
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    #[serde(default)]
+    pub vendor_functions: Vec<u8>,
+    /// Not written when false.
+    #[serde(default)]
+    pub allow_broadcast: Option<bool>,
+    #[serde(default)]
+    pub peer: Option<u32>,
+    /// Not written when normal.
+    #[serde(default)]
+    pub addressing: Option<IsoTpTunnelAddressing>,
+    /// Not written with normal addressing.
+    #[serde(default)]
+    pub address: Option<u8>,
+    /// Not written with normal addressing, or when it is `address`.
+    #[serde(default)]
+    pub peer_address: Option<u8>,
+    #[serde(default)]
+    pub functional: Option<u32>,
+    /// Not written when raw.
+    #[serde(default)]
+    pub carries: Option<IsoTpTunnelPayload>,
+    #[serde(default)]
+    pub node: Option<String>,
+    #[cfg_attr(
+        feature = "ts",
+        ts(optional = nullable, type = "string | Array<string> | null")
+    )]
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub notes: Vec<String>,
+}
+
+/// `[meta.uds]`'s own keys, for [`super::EditOp::SetUdsConfig`].
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
+#[serde(default, rename_all = "camelCase")]
+pub struct UdsConfigFields {
+    pub default_byte_order: Option<Endianness>,
+    pub dtc_format: Option<DtcFormat>,
+}
+
+/// A `uds` table, as its TOML key names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum UdsTableName {
+    Session,
+    Security,
+    Dtc,
+    Service,
+    Nrc,
+}
+
+/// One entry of a `uds` table, for [`super::EditOp::SetUdsEntry`].
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
+#[serde(default)]
+pub struct UdsEntryFields {
+    pub name: Option<String>,
+    /// A `service` entry's alone.
+    pub safety: Option<DeclaredSafety>,
+    #[cfg_attr(
+        feature = "ts",
+        ts(optional = nullable, type = "string | Array<string> | null")
+    )]
+    #[serde(deserialize_with = "one_or_many")]
+    pub notes: Vec<String>,
 }
 
 /// A mux selector, for [`super::EditOp::SetMux`]. Its cases are kept.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct MuxFields {
     /// Blank is named by [`mux_name`].
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub name: String,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    #[serde(alias = "start_bit")]
     pub start_bit: u32,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    #[serde(alias = "bit_length")]
     pub bit_length: u32,
     #[cfg_attr(
         feature = "ts",
@@ -124,11 +260,12 @@ pub struct MuxFields {
 /// `[meta]`, for [`super::EditOp::SetMeta`].
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct MetaFields {
     pub name: String,
     pub version: u32,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    #[serde(default)]
+    #[serde(default, alias = "default_frame")]
     pub default_frame: Option<Protocol>,
 }
 
@@ -136,13 +273,18 @@ pub struct MetaFields {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct CanConfigFields {
     /// Not written when it is decode's default and the file states none.
+    #[serde(alias = "default_byte_order")]
     pub default_byte_order: Option<Endianness>,
+    #[serde(alias = "default_interval")]
     pub default_interval: Option<u64>,
+    #[serde(alias = "default_extended")]
     pub default_extended: Option<bool>,
+    #[serde(alias = "default_fd")]
     pub default_fd: Option<bool>,
+    #[serde(alias = "frame_id_mask")]
     pub frame_id_mask: Option<Mask>,
     /// A blank name, or a field with no mask or position, drops the field.
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
@@ -153,14 +295,19 @@ pub struct CanConfigFields {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct SerialConfigFields {
+    /// A [`crate::FramingMode`] in either spelling is written as `Display` spells it.
     pub encoding: Option<String>,
+    #[serde(alias = "byte_order")]
     pub byte_order: Option<Endianness>,
+    #[serde(alias = "frame_id_mask")]
     pub frame_id_mask: Option<Mask>,
     /// Not written when 0.
+    #[serde(alias = "header_length")]
     pub header_length: Option<u32>,
     /// Not written when 0.
+    #[serde(alias = "min_frame_length")]
     pub min_frame_length: Option<u32>,
     pub checksum: Option<SerialChecksumFields>,
     /// A blank name, or a field with no mask or position, drops the field.
@@ -174,11 +321,11 @@ pub struct SerialConfigFields {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct HeaderFieldFields {
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub mask: Mask,
-    #[serde(alias = "startByte")]
+    #[serde(alias = "start_byte")]
     pub start_byte: Option<i32>,
     pub bytes: Option<u32>,
     /// Not written when 0.
@@ -186,7 +333,7 @@ pub struct HeaderFieldFields {
     /// Not written when `hex`.
     pub format: Option<String>,
     /// Not written when big.
-    #[serde(alias = "endianness")]
+    #[serde(alias = "byte_order", alias = "endianness")]
     pub byte_order: Option<Endianness>,
 }
 
@@ -225,34 +372,34 @@ impl Mask {
     }
 }
 
-/// `[meta.serial.checksum]`, with a frame checksum's keys. The camelCase names,
-/// a served [`crate::model::FrameChecksum`]'s, are accepted as aliases.
+/// `[meta.serial.checksum]`, with a served [`crate::model::FrameChecksum`]'s keys.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
+#[serde(rename_all = "camelCase")]
 pub struct SerialChecksumFields {
     pub name: Option<String>,
     pub algorithm: String,
-    #[serde(alias = "startByte")]
+    #[serde(alias = "start_byte")]
     pub start_byte: i32,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    #[serde(alias = "byteLength", default = "one")]
+    #[serde(alias = "byte_length", default = "one")]
     pub byte_length: u32,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    #[serde(alias = "calcStartByte", default)]
+    #[serde(alias = "calc_start_byte", default)]
     pub calc_start_byte: i32,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    #[serde(alias = "calcEndByte", default)]
+    #[serde(alias = "calc_end_byte", default)]
     pub calc_end_byte: Option<i32>,
     #[serde(alias = "byte_order")]
     pub endianness: Option<Endianness>,
     pub polynomial: Option<u16>,
     pub init: Option<u16>,
-    #[serde(alias = "xorOut")]
+    #[serde(alias = "xor_out")]
     pub xor_out: Option<u16>,
-    #[serde(alias = "reflectIn")]
+    #[serde(alias = "reflect_in")]
     pub reflect_in: Option<bool>,
-    #[serde(alias = "reflectOut")]
+    #[serde(alias = "reflect_out")]
     pub reflect_out: Option<bool>,
     pub offset: Option<u8>,
     #[cfg_attr(
@@ -330,12 +477,17 @@ impl<T: ts_rs::TS> ts_rs::TS for OrBlank<T> {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ModbusConfigFields {
+    #[serde(alias = "device_address")]
     pub device_address: Option<u8>,
+    #[serde(alias = "register_base")]
     pub register_base: Option<u8>,
+    #[serde(alias = "default_interval")]
     pub default_interval: Option<u64>,
+    #[serde(alias = "default_byte_order")]
     pub default_byte_order: Option<Endianness>,
+    #[serde(alias = "default_word_order")]
     pub default_word_order: Option<Endianness>,
 }
 
@@ -547,6 +699,7 @@ impl Inherited {
                     .then_some(frame.length),
                 Protocol::Modbus => frame.modbus_register_count.map(u32::from),
                 Protocol::Serial => Some(frame.length),
+                Protocol::Uds => None,
             },
             transmitter: frame.transmitter.clone(),
             interval: frame.interval,
@@ -568,7 +721,7 @@ impl FrameFields {
         }
         let length = self.length.filter(|n| match protocol {
             Protocol::Can => true,
-            Protocol::Serial => *n > 0,
+            Protocol::Serial | Protocol::Uds => *n > 0,
             Protocol::Modbus => *n != 1,
         });
         let transmitter = own(trimmed(&self.transmitter), inherited.transmitter.as_deref());
@@ -613,8 +766,100 @@ impl FrameFields {
                         .map(RegisterType::as_str)),
                 ),
             ]),
+            Protocol::Uds => {}
         }
         Ok(record)
+    }
+
+    /// Refuses what `validate` reports of these keys. A value `existing`
+    /// already holds keeps its spelling.
+    fn uds_record(&self, key: &str, existing: &dyn TableLike) -> Result<Record, String> {
+        let bytes = |field: &Option<UdsHexBytes>, key| {
+            field
+                .as_ref()
+                .map(|b| b.bytes(key))
+                .transpose()
+                .map(Option::flatten)
+        };
+        let request = bytes(&self.request, "request")?
+            .map(|r| canonical_request(&r))
+            .ok_or("A UDS frame requires request, the hex bytes that identify it")?;
+        let response = bytes(&self.response, "response")?;
+        let length = self.length.filter(|n| *n > 0);
+        let problem = request_problem(&request)
+            .or_else(|| response_problem(&request, response.as_deref()?))
+            .or_else(|| {
+                (self.session.iter())
+                    .any(|&s| !is_session(s.into()))
+                    .then(|| SESSION_RULE.into())
+            })
+            .or_else(|| {
+                (self.security)
+                    .is_some_and(|s| !is_security_level(s.into()))
+                    .then(|| SECURITY_RULE.into())
+            })
+            .or_else(|| {
+                length
+                    .is_some_and(|n| !is_length(n))
+                    .then(|| LENGTH_RULE.into())
+            });
+        if let Some(problem) = problem {
+            return Err(problem);
+        }
+
+        let side = self.side.unwrap_or(UdsSide::Response);
+        let sessions: Vec<Value> = self.session.iter().map(|s| hex_byte(*s)).collect();
+        let session_of = |old: &Value| match old {
+            Value::Array(ids) => ids.iter().map(as_byte).collect(),
+            id => as_byte(id).map(|id| vec![id]),
+        };
+        Ok(vec![
+            (
+                "name",
+                kept(
+                    existing,
+                    "name",
+                    |old| old.as_str() == trimmed(&self.name),
+                    opt(own(trimmed(&self.name), Some(key))),
+                ),
+            ),
+            ("node", text(&self.node)),
+            (
+                "request",
+                hex_field(existing, "request", &request, canonical_request),
+            ),
+            (
+                "side",
+                kept(
+                    existing,
+                    "side",
+                    |old| old.as_str().and_then(parse_side) == Some(side),
+                    opt((side == UdsSide::Request).then_some("request")),
+                ),
+            ),
+            (
+                "response",
+                response.map_or(Field::Absent, |r| {
+                    hex_field(existing, "response", &r, <[u8]>::to_vec)
+                }),
+            ),
+            ("length", uint(length)),
+            (
+                "session",
+                kept(
+                    existing,
+                    "session",
+                    |old| session_of(old).as_deref() == Some(self.session.as_slice()),
+                    match &sessions[..] {
+                        [] => Field::Absent,
+                        [one] => val(one.clone()),
+                        _ => val(Value::Array(sessions.into_iter().collect())),
+                    },
+                ),
+            ),
+            ("security", opt(self.security.map(hex_byte))),
+            ("notes", notes_field(existing, &self.notes)),
+        ])
     }
 
     fn without_inheritable(&self) -> Self {
@@ -656,15 +901,216 @@ impl MuxFields {
 }
 
 impl MetaFields {
-    pub(super) fn record(&self) -> Record {
-        vec![
+    pub(super) fn record(&self) -> Result<Record, String> {
+        if self.default_frame == Some(Protocol::Uds) {
+            return Err("A UDS frame is never a catalogue's own protocol".to_string());
+        }
+        Ok(vec![
             ("name", val(self.name.as_str())),
             ("version", val(i64::from(self.version))),
             (
                 "default_frame",
                 opt(self.default_frame.map(Protocol::as_str)),
             ),
+        ])
+    }
+}
+
+impl TunnelFields {
+    fn record(&self, existing: &dyn TableLike) -> Record {
+        let isotp = self.protocol == TunnelProtocol::IsoTp;
+        let modbus = !isotp;
+        let addressing = self
+            .addressing
+            .filter(|a| isotp && *a != IsoTpTunnelAddressing::Normal);
+        let address = self.address.filter(|_| addressing.is_some());
+        let id = |key, id: Option<u32>| match id.filter(|_| isotp) {
+            Some(id) => kept(
+                existing,
+                key,
+                |old| can_id(old) == Some(id),
+                val(format!("0x{id:X}")),
+            ),
+            None => Field::Absent,
+        };
+        vec![
+            ("protocol", val(self.protocol.toml_name())),
+            (
+                "device_address",
+                uint(self.device_address.filter(|_| modbus)),
+            ),
+            (
+                "vendor_functions",
+                opt((modbus && !self.vendor_functions.is_empty()).then(|| {
+                    Value::Array(self.vendor_functions.iter().map(|f| hex_byte(*f)).collect())
+                })),
+            ),
+            (
+                "allow_broadcast",
+                kept(
+                    existing,
+                    "allow_broadcast",
+                    |old| modbus && old.as_bool() == Some(self.allow_broadcast.unwrap_or(false)),
+                    opt(self.allow_broadcast.filter(|b| *b && modbus)),
+                ),
+            ),
+            ("peer", id("peer", self.peer)),
+            (
+                "addressing",
+                kept(
+                    existing,
+                    "addressing",
+                    |old| {
+                        isotp
+                            && old.as_str().and_then(parse_tunnel_addressing)
+                                == Some(self.addressing.unwrap_or(IsoTpTunnelAddressing::Normal))
+                    },
+                    opt(addressing.map(IsoTpTunnelAddressing::toml_name)),
+                ),
+            ),
+            ("address", opt(address.map(hex_byte))),
+            (
+                "peer_address",
+                kept(
+                    existing,
+                    "peer_address",
+                    |old| address.is_some() && as_byte(old) == self.peer_address.or(address),
+                    opt(self
+                        .peer_address
+                        .filter(|p| address.is_some() && Some(*p) != address)
+                        .map(hex_byte)),
+                ),
+            ),
+            ("functional", id("functional", self.functional)),
+            (
+                "carries",
+                kept(
+                    existing,
+                    "carries",
+                    |old| {
+                        isotp
+                            && old.as_str().and_then(parse_tunnel_payload)
+                                == Some(self.carries.unwrap_or(IsoTpTunnelPayload::Raw))
+                    },
+                    opt((isotp && self.carries == Some(IsoTpTunnelPayload::Uds)).then_some("uds")),
+                ),
+            ),
+            ("node", opt(trimmed(&self.node).filter(|_| isotp))),
+            ("notes", notes_field(existing, &self.notes)),
         ]
+    }
+}
+
+impl UdsConfigFields {
+    pub(super) fn record(&self) -> Record {
+        vec![
+            ("default_byte_order", order(self.default_byte_order)),
+            ("dtc_format", opt(self.dtc_format.map(DtcFormat::toml_name))),
+        ]
+    }
+}
+
+impl UdsEntryFields {
+    fn record(&self, table: UdsTableName, existing: &dyn TableLike) -> Record {
+        let mut record = vec![("name", text(&self.name))];
+        if table == UdsTableName::Service {
+            let safety = self.safety.map(|s| safety_tag(s.class()));
+            record.push(("safety", opt(safety)));
+        }
+        record.push(("notes", notes_field(existing, &self.notes)));
+        record
+    }
+}
+
+impl UdsTableName {
+    fn as_str(self) -> &'static str {
+        match self {
+            UdsTableName::Session => "session",
+            UdsTableName::Security => "security",
+            UdsTableName::Dtc => "dtc",
+            UdsTableName::Service => "service",
+            UdsTableName::Nrc => "nrc",
+        }
+    }
+
+    /// `0x` and the key's bytes in upper-case hex: three for a DTC, else one.
+    fn key_text(self, key: u32) -> String {
+        match self {
+            UdsTableName::Dtc => format!("0x{key:06X}"),
+            _ => format!("0x{key:02X}"),
+        }
+    }
+}
+
+fn hex_byte(n: u8) -> Value {
+    hex_value(n.into(), 2)
+}
+
+fn as_byte(value: &Value) -> Option<u8> {
+    value.as_integer().and_then(|i| u8::try_from(i).ok())
+}
+
+/// `new`, unless `existing` holds a value that reads as the same, which keeps
+/// its spelling.
+fn kept(
+    existing: &dyn TableLike,
+    key: &str,
+    reads_as_new: impl Fn(&Value) -> bool,
+    new: Field,
+) -> Field {
+    match existing.get(key).and_then(Item::as_value) {
+        Some(old) if reads_as_new(old) => Field::Value(old.clone()),
+        _ => new,
+    }
+}
+
+/// `bytes` as hex, unless the value written reads as the same bytes once
+/// `same` has made both comparable.
+fn hex_field(
+    existing: &dyn TableLike,
+    key: &str,
+    bytes: &[u8],
+    same: fn(&[u8]) -> Vec<u8>,
+) -> Field {
+    let reads_as = |old: &Value| {
+        old.as_str()
+            .and_then(|text| hex::parse_bytes(text).ok())
+            .is_some_and(|old| same(&old) == same(bytes))
+    };
+    kept(existing, key, reads_as, val(spaced_hex(bytes)))
+}
+
+/// A one-note list keeps its spelling while its notes are unchanged.
+fn notes_field(existing: &dyn TableLike, list: &[String]) -> Field {
+    let new: Vec<&str> = list
+        .iter()
+        .map(|n| n.trim())
+        .filter(|n| !n.is_empty())
+        .collect();
+    let reads_as = |old: &Value| match old {
+        Value::String(note) => new == [note.value().as_str()],
+        Value::Array(notes) => notes
+            .iter()
+            .map(Value::as_str)
+            .eq(new.iter().map(|n| Some(*n))),
+        _ => false,
+    };
+    kept(existing, "notes", reads_as, note_list(list))
+}
+
+fn spaced_hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn can_id(value: &Value) -> Option<u32> {
+    match value {
+        Value::String(s) => parse_id(s.value()),
+        Value::Integer(i) => u32::try_from(*i.value()).ok(),
+        _ => None,
     }
 }
 
@@ -709,7 +1155,13 @@ impl SerialConfigFields {
             ])
         });
         Ok(vec![
-            ("encoding", text(&self.encoding)),
+            (
+                "encoding",
+                opt(trimmed(&self.encoding).map(|e| {
+                    e.parse::<crate::FramingMode>()
+                        .map_or_else(|_| e.to_string(), |mode| mode.to_string())
+                })),
+            ),
             ("byte_order", order(self.byte_order)),
             ("frame_id_mask", mask(&self.frame_id_mask)?),
             ("header_length", uint(self.header_length.filter(|n| *n > 0))),
@@ -737,9 +1189,14 @@ impl ModbusConfigFields {
 }
 
 fn protocol_of(key: &str) -> Option<Protocol> {
-    [Protocol::Can, Protocol::Serial, Protocol::Modbus]
-        .into_iter()
-        .find(|p| p.as_str() == key)
+    [
+        Protocol::Can,
+        Protocol::Serial,
+        Protocol::Modbus,
+        Protocol::Uds,
+    ]
+    .into_iter()
+    .find(|p| p.as_str() == key)
 }
 
 fn write_record(tbl: &mut dyn TableLike, record: Record) {
@@ -904,6 +1361,10 @@ pub(super) fn set_frame(
     frame: &FrameFields,
 ) -> Result<(), String> {
     let key = frame_key(key)?;
+    let clashed = match protocol {
+        Protocol::Uds => clashes(&parsed(doc)?.1, rename_from.map_or(key, norm)),
+        _ => Vec::new(),
+    };
     op_upsert_frame(
         doc,
         protocol.as_str(),
@@ -914,10 +1375,58 @@ pub(super) fn set_frame(
         &[],
     )?;
     let path = frame_path(protocol, key);
+    if protocol == Protocol::Uds {
+        return set_uds_frame(doc, key, &path, frame, &clashed);
+    }
     let inherited = inherited(doc, protocol, key, frame)?;
     let record = frame.record(protocol, key, &inherited)?;
     write_record(navigate_create(doc.as_table_mut(), &path), record);
     Ok(())
+}
+
+/// The document as TOML and as a catalogue.
+fn parsed(doc: &DocumentMut) -> Result<(toml::Value, Catalogue), String> {
+    let text = doc.to_string();
+    let root: toml::Value = toml::from_str(&text).map_err(|e| e.to_string())?;
+    let catalogue = Catalogue::parse_root(&root, &text);
+    Ok((root, catalogue))
+}
+
+/// The frames UDS frame `key` clashes with, by key, and why.
+fn clashes(catalogue: &Catalogue, key: &str) -> Vec<(String, String)> {
+    let Some(frame) = catalogue.uds_frames().find(|f| f.key == key) else {
+        return Vec::new();
+    };
+    catalogue
+        .uds_frames()
+        .filter(|f| f.key != key)
+        .filter_map(|other| Some((other.key.clone(), clash(other, frame)?)))
+        .collect()
+}
+
+/// Refuses what `validate` would report of the frame, a clash it already had
+/// excepted.
+fn set_uds_frame(
+    doc: &mut DocumentMut,
+    key: &str,
+    path: &[String],
+    frame: &FrameFields,
+    clashed: &[(String, String)],
+) -> Result<(), String> {
+    let table = navigate_create(doc.as_table_mut(), path);
+    let record = frame.uds_record(key, table)?;
+    write_record(table, record);
+    let (root, catalogue) = parsed(doc)?;
+    if let Some(node) = trimmed(&frame.node).filter(|node| !declares_node(&root, node)) {
+        return Err(no_such_node(node));
+    }
+    match clashes(&catalogue, key)
+        .into_iter()
+        .find(|(other, _)| !clashed.iter().any(|(before, _)| before == other))
+    {
+        Some((_, why)) => Err(why),
+        None => Ok(()),
+    }
 }
 
 /// Worked out by parsing the document with the frame's inheritable keys removed.
@@ -1030,6 +1539,164 @@ pub(super) fn set_can_config(
             .is_some()
     });
     set_table(doc, ["meta", "can"], config.record(stated)?);
+    Ok(())
+}
+
+pub(super) fn set_tunnel(
+    doc: &mut DocumentMut,
+    key: &str,
+    tunnel: &TunnelFields,
+) -> Result<(), String> {
+    let key = frame_key(key)?;
+    let frame = frame_path(Protocol::Can, key);
+    if !table_exists(doc, &frame) {
+        return Err(format!("frame '{key}' does not exist"));
+    }
+    let frame = navigate_create(doc.as_table_mut(), &frame);
+    let table = child_table(frame, "tunnel");
+    let keys = key_list(table);
+    let record = tunnel.record(table);
+    write_record(table, record);
+    if key_list(table) != keys {
+        respace(frame.get_mut("tunnel"));
+    }
+    Ok(())
+}
+
+fn key_list(table: &dyn TableLike) -> Vec<String> {
+    table.iter().map(|(k, _)| k.to_string()).collect()
+}
+
+/// Once an inline table's keys change, only its last value keeps the space
+/// before `}`.
+fn respace(item: Option<&mut Item>) {
+    let Some(Item::Value(Value::InlineTable(table))) = item else {
+        return;
+    };
+    let last = table.len().saturating_sub(1);
+    for (at, (_, value)) in table.iter_mut().enumerate() {
+        let decor = value.decor_mut();
+        if decor
+            .suffix()
+            .and_then(|s| s.as_str())
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            decor.set_suffix(if at == last { " " } else { "" });
+        }
+    }
+}
+
+/// The table at `path`, standard or inline, each missing one made implicit.
+fn table_like_create<'a>(doc: &'a mut DocumentMut, path: &[String]) -> &'a mut dyn TableLike {
+    let mut item = doc.as_item_mut();
+    for key in path {
+        let key = norm(key);
+        let table = item.as_table_like_mut().expect("a table on the path");
+        if !table.get(key).is_some_and(Item::is_table_like) {
+            child_table(table, key);
+            respace(Some(&mut *item));
+        }
+        item = item
+            .as_table_like_mut()
+            .and_then(|table| table.get_mut(key))
+            .expect("a table on the path");
+    }
+    item.as_table_like_mut().expect("a table on the path")
+}
+
+fn sort_numeric(item: Option<&mut Item>) {
+    match item {
+        Some(Item::Table(table)) => {
+            table.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()))
+        }
+        Some(Item::Value(Value::InlineTable(table))) => {
+            table.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()))
+        }
+        _ => {}
+    }
+}
+
+/// Another spelling of the entry's key, as `"3"` for `0x03`, is renamed to
+/// the canonical one; two spellings refuse the op. A table is sorted only
+/// when its keys change.
+pub(super) fn set_uds_entry(
+    doc: &mut DocumentMut,
+    node: Option<&str>,
+    table: UdsTableName,
+    key: u32,
+    entry: Option<&UdsEntryFields>,
+) -> Result<(), String> {
+    let (_, fits, broken) = rule(table.as_str());
+    if !fits(key) {
+        return Err(broken.to_string());
+    }
+    if entry.is_some_and(|e| e.safety.is_some()) && table != UdsTableName::Service {
+        return Err("safety is declared only for a vendor service".to_string());
+    }
+    let mut path = match node {
+        None => vec!["meta".to_string()],
+        Some(node) if !declares_node(&parsed(doc)?.0, node) => return Err(no_such_node(node)),
+        Some(node)
+            if !(doc.get("node").and_then(|nodes| nodes.get(node)))
+                .is_some_and(Item::is_table_like) =>
+        {
+            return Err(format!(
+                "[node.{node}] is not a table, so holds no uds tables"
+            ));
+        }
+        Some(node) => vec!["node".into(), node.into()],
+    };
+    path.extend(["uds".into(), table.as_str().into()]);
+    let entries = match entry {
+        Some(_) => table_like_create(doc, &path),
+        None => match item_at_mut(doc, &path).and_then(Item::as_table_like_mut) {
+            Some(entries) => entries,
+            None => return Ok(()),
+        },
+    };
+    let canonical = table.key_text(key);
+    let keys = key_list(entries);
+    let spellings: Vec<&String> = keys.iter().filter(|k| parse_id(k) == Some(key)).collect();
+    if let [first, second, ..] = &spellings[..] {
+        return Err(format!(
+            "'{first}' and '{second}' are the same {} key; remove one first",
+            table.as_str()
+        ));
+    }
+    if let Some(other) = spellings.first().filter(|k| ***k != canonical)
+        && let Some(body) = entries.remove(other)
+    {
+        entries.insert(&canonical, body);
+    }
+    match entry {
+        None => {
+            entries.remove(&canonical);
+        }
+        Some(entry) => {
+            let body = child_table(entries, &canonical);
+            let body_keys = key_list(body);
+            let record = entry.record(table, body);
+            write_record(body, record);
+            if key_list(body) != body_keys {
+                respace(entries.get_mut(&canonical));
+            }
+        }
+    }
+    if key_list(entries) == keys {
+        return Ok(());
+    }
+    let (last, parent) = path.split_last().expect("a table path");
+    if entries.is_empty() {
+        let mut parent = item_at_mut(doc, parent);
+        if let Some(table) = parent.as_deref_mut().and_then(Item::as_table_like_mut) {
+            table.remove(last);
+        }
+        respace(parent);
+        return Ok(());
+    }
+    let mut entries = item_at_mut(doc, &path);
+    sort_numeric(entries.as_deref_mut());
+    respace(entries);
     Ok(())
 }
 

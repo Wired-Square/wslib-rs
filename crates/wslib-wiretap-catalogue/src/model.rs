@@ -14,6 +14,8 @@ use wslib_modbus::LengthRule;
 pub use wslib_modbus::{Finding as ValidationError, RegisterType, UnknownRegisterType, WriteBank};
 
 use crate::serial_framing::FramingMode;
+use crate::uds::{UdsConfig, UdsTables};
+use crate::uds_frame::UdsSide;
 
 /// Which wire protocol a frame/catalogue uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -23,6 +25,8 @@ pub enum Protocol {
     Can,
     Serial,
     Modbus,
+    /// Messages an ISO-TP tunnel carries; never a catalogue's own protocol.
+    Uds,
 }
 
 impl Protocol {
@@ -32,6 +36,7 @@ impl Protocol {
             Protocol::Can => "can",
             Protocol::Serial => "serial",
             Protocol::Modbus => "modbus",
+            Protocol::Uds => "uds",
         }
     }
 }
@@ -170,23 +175,71 @@ pub struct Mux {
     pub case_order: Vec<String>,
 }
 
-/// The protocol carried inside a tunnel frame's payload.
+/// The protocol carried inside a tunnel frame's payload. Served camelCase, and
+/// read in the snake_case a catalogue file writes too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub enum TunnelProtocol {
     /// Modbus RTU — a byte stream chopped across consecutive frames, with
     /// message boundaries recovered from the RTU length rules and CRC.
+    #[serde(alias = "modbus_rtu")]
     ModbusRtu,
+    /// ISO-TP (ISO 15765-2): requests on this frame's id, answers on its `peer`.
+    #[serde(alias = "iso_tp")]
+    IsoTp,
+}
+
+impl TunnelProtocol {
+    /// As a catalogue file writes it.
+    pub(crate) fn toml_name(self) -> &'static str {
+        match self {
+            TunnelProtocol::ModbusRtu => "modbus_rtu",
+            TunnelProtocol::IsoTp => "iso_tp",
+        }
+    }
+}
+
+/// How an ISO-TP tunnel's frames carry an address byte before the PCI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum IsoTpTunnelAddressing {
+    Normal,
+    Extended,
+    Mixed,
+}
+
+impl IsoTpTunnelAddressing {
+    /// As a catalogue file writes it.
+    pub(crate) fn toml_name(self) -> &'static str {
+        match self {
+            IsoTpTunnelAddressing::Normal => "normal",
+            IsoTpTunnelAddressing::Extended => "extended",
+            IsoTpTunnelAddressing::Mixed => "mixed",
+        }
+    }
+}
+
+/// What an ISO-TP tunnel's messages are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum IsoTpTunnelPayload {
+    /// Messages nothing decodes.
+    Raw,
+    /// UDS, decoded by the tunnel's `node`.
+    Uds,
 }
 
 /// A frame that carries a tunnelled protocol rather than a fixed bit layout
 /// (`[frame.can.<key>.tunnel]`).
 ///
-/// The payloads of consecutive frames with this id concatenate into one byte
-/// stream — both directions land on the same id — so decoding needs state
-/// across frames, which [`crate::decode`] deliberately does not have. See
-/// [`wslib_modbus::ModbusRtuStream`] for the decoder.
+/// A Modbus RTU tunnel's payloads concatenate into one byte stream on this id,
+/// both directions together, which [`wslib_modbus::ModbusRtuStream`] frames.
+/// An ISO-TP tunnel pairs this id with its `peer`, which
+/// [`Catalogue::isotp_tap`] reassembles. Either needs state across frames,
+/// which [`crate::decode`] deliberately does not have.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -205,6 +258,27 @@ pub struct FrameTunnel {
     /// Whether this line's master broadcasts to address 0.
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_broadcast: bool,
+    /// ISO-TP: the id that answers, with responses and the flow control for requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<u32>,
+    /// ISO-TP: normal when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addressing: Option<IsoTpTunnelAddressing>,
+    /// ISO-TP: the address byte the requests carry, for extended or mixed addressing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<u8>,
+    /// ISO-TP: the address byte the peer's frames carry; `address` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_address: Option<u8>,
+    /// ISO-TP: a functional request id this ECU also answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functional: Option<u32>,
+    /// ISO-TP: raw when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carries: Option<IsoTpTunnelPayload>,
+    /// ISO-TP: the `[node.<name>]` whose UDS data decodes these messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
     /// Free-text notes on the tunnel declaration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
@@ -391,6 +465,8 @@ pub struct Frame {
     pub key: String,
     /// Numeric identifier: CAN arbitration ID, serial frame id, or Modbus
     /// register number. [`NAME_KEYED_FRAME_ID`] for a serial frame keyed by a name.
+    /// A UDS frame's identifying bytes packed big-endian, which orders a list
+    /// but is no identity; [`NAME_KEYED_FRAME_ID`] past four bytes.
     pub frame_id: u32,
     pub protocol: Protocol,
     /// A CAN frame's `name`, or the catalogue table key when it carries meaning
@@ -434,6 +510,26 @@ pub struct Frame {
     /// node, the legacy `[meta.modbus].device_address`, else `1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modbus_device_address: Option<u8>,
+    /// UDS-specific: the request bytes that identify the frame, those its
+    /// answer echoes; a parameter after them leaves it matching no response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_request: Option<Vec<u8>>,
+    /// UDS-specific: which message the layout describes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_side: Option<UdsSide>,
+    /// UDS-specific: the ECU it belongs to; every ECU in the file when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_node: Option<String>,
+    /// UDS-specific: a vendor service's response prefix, where it is not the
+    /// one [`Frame::uds_response_prefix`] derives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_response: Option<Vec<u8>>,
+    /// UDS-specific: the sessions it needs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uds_sessions: Vec<u8>,
+    /// UDS-specific: the security level it needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_security: Option<u8>,
     /// Serial-specific: explicit frame delimiter bytes (raw encoding).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delimiter: Option<Vec<u8>>,
@@ -459,9 +555,14 @@ pub struct Frame {
 pub const NAME_KEYED_FRAME_ID: u32 = u32::MAX;
 
 impl Frame {
-    /// Whether this is a serial frame keyed by a name rather than an id.
+    /// Whether `frame_id` is [`NAME_KEYED_FRAME_ID`] for want of an id: a serial
+    /// frame keyed by a name, or a UDS frame identified by more than four bytes.
     pub fn is_keyed_by_name(&self) -> bool {
-        self.protocol == Protocol::Serial && crate::parse::parse_id(&self.key).is_none()
+        match self.protocol {
+            Protocol::Serial => crate::parse::parse_id(&self.key).is_none(),
+            Protocol::Uds => self.frame_id == NAME_KEYED_FRAME_ID,
+            Protocol::Can | Protocol::Modbus => false,
+        }
     }
 
     /// Every directly defined signal: the frame's own, then each mux case's depth first.
@@ -673,6 +774,9 @@ pub struct NodeDef {
     pub device_address: Option<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// `[node.<name>.uds]`: this ECU's own entries, which win over `[meta.uds]`'s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds: Option<UdsTables>,
 }
 
 /// The defaults decode applies where the catalogue sets none.
@@ -686,6 +790,12 @@ pub struct EffectiveDefaults {
     pub modbus_word_order: Endianness,
     /// 0 unless `[meta.modbus] register_base = 1`.
     pub modbus_register_base: u8,
+    #[serde(default = "big")]
+    pub uds_byte_order: Endianness,
+}
+
+fn big() -> Endianness {
+    Endianness::Big
 }
 
 impl EffectiveDefaults {
@@ -693,6 +803,7 @@ impl EffectiveDefaults {
         can: Option<&CanConfig>,
         serial: Option<&SerialConfig>,
         modbus: Option<&ModbusConfig>,
+        uds: Option<&UdsConfig>,
     ) -> Self {
         Self {
             can_byte_order: can
@@ -708,6 +819,7 @@ impl EffectiveDefaults {
                 .and_then(|c| c.default_word_order)
                 .unwrap_or(Endianness::Big),
             modbus_register_base: modbus.and_then(|c| c.register_base).unwrap_or(0),
+            uds_byte_order: uds.and_then(|c| c.default_byte_order).unwrap_or_else(big),
         }
     }
 }
@@ -720,13 +832,14 @@ impl Catalogue {
             self.can.as_ref(),
             self.serial.as_ref(),
             self.modbus.as_ref(),
+            self.uds.as_ref(),
         )
     }
 }
 
 impl Default for EffectiveDefaults {
     fn default() -> Self {
-        Self::of(None, None, None)
+        Self::of(None, None, None, None)
     }
 }
 
@@ -745,6 +858,10 @@ pub struct Catalogue {
     pub serial: Option<SerialConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modbus: Option<ModbusConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds: Option<UdsConfig>,
+    /// Every frame, UDS ones too, whose `frame_id` is no bus id: see
+    /// [`Catalogue::bus_frames`].
     #[serde(default)]
     pub frames: Vec<Frame>,
     /// Network nodes/peers from the `[node]` table, in key order.

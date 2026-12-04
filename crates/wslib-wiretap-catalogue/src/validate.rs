@@ -5,15 +5,28 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use toml::Value;
 
-use crate::model::{Endianness, FrameChecksum, ValidationError};
-use crate::parse::{MAX_PRECISION, header_position, parse_checksum, parse_id};
+use crate::isotp::resolve;
+use crate::model::{
+    Catalogue, Endianness, FrameChecksum, IsoTpTunnelAddressing, IsoTpTunnelPayload,
+    ValidationError,
+};
+use crate::parse::{
+    MAX_PRECISION, can_id, header_position, parse_checksum, parse_id, parse_tunnel_addressing,
+    parse_tunnel_payload,
+};
 use crate::serial_framing::FramingMode;
+use crate::uds::validate_uds;
+use crate::uds_frame::validate_uds_frames;
 
-fn err(field: impl Into<String>, message: impl Into<String>) -> ValidationError {
+pub(crate) fn err(field: impl Into<String>, message: impl Into<String>) -> ValidationError {
     ValidationError {
         field: field.into(),
         message: message.into(),
     }
+}
+
+pub(crate) fn no_such_node(node: &str) -> String {
+    format!("No [node.{node}] is declared")
 }
 
 /// Validate catalogue TOML. Returns all findings (empty = valid). A TOML
@@ -39,10 +52,20 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
                 validate_can_frame(frame_id, frame_def, &mut errors);
             }
         }
+        let iso_tp = |frame: &Value| {
+            frame
+                .get("tunnel")
+                .and_then(|t| t.get("protocol"))
+                .and_then(Value::as_str)
+                == Some("iso_tp")
+        };
+        if can.values().any(iso_tp) {
+            validate_isotp_channels(&table, content, &mut errors);
+        }
     }
     validate_serial_encoding(&table, &mut errors);
     validate_serial_header_fields(&table, &mut errors);
-    for protocol in ["can", "serial"] {
+    for protocol in ["can", "serial", "uds"] {
         let frames = table
             .get("frame")
             .and_then(|f| f.get(protocol))
@@ -88,6 +111,8 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
             ));
         }
     }
+    validate_uds(&table, &mut errors);
+    validate_uds_frames(&table, &mut errors);
     errors
 }
 
@@ -228,7 +253,7 @@ fn validate_serial_encoding(
             continue;
         };
         declared = true;
-        if let Err(e) = encoding.as_str().unwrap_or_default().parse::<FramingMode>() {
+        if let Err(e) = FramingMode::from_toml(encoding.as_str().unwrap_or_default()) {
             errors.push(err(format!("{prefix}.encoding"), e.to_string()));
         }
     }
@@ -282,21 +307,36 @@ fn validate_can_frame(frame_id: &str, frame_def: &Value, errors: &mut Vec<Valida
         ));
     }
 
-    // signals: accept both the legacy `signal` and the current `signals` key.
+    validate_layout(&prefix, frame, errors);
+
+    if let Some(tunnel) = frame.get("tunnel") {
+        validate_tunnel(&prefix, tunnel, errors);
+        if parse_id(frame_id).is_none()
+            && tunnel.get("protocol").and_then(Value::as_str) == Some("iso_tp")
+        {
+            errors.push(err(
+                format!("{prefix}.tunnel"),
+                "An ISO-TP tunnel's frame is keyed by its request id, as \"0x602\"",
+            ));
+        }
+    }
+}
+
+/// A frame's signals, under the legacy `signal` key or `signals`, and its mux.
+pub(crate) fn validate_layout(
+    prefix: &str,
+    frame: &toml::Table,
+    errors: &mut Vec<ValidationError>,
+) {
     let signals = frame.get("signal").or_else(|| frame.get("signals"));
     if let Some(arr) = signals.and_then(Value::as_array) {
         let mut names: HashMap<String, usize> = HashMap::new();
         for (idx, signal) in arr.iter().enumerate() {
-            validate_signal(&prefix, idx, signal, &mut names, errors);
+            validate_signal(prefix, idx, signal, &mut names, errors);
         }
     }
-
     if let Some(mux) = frame.get("mux") {
-        validate_mux_object(&prefix, mux, errors);
-    }
-
-    if let Some(tunnel) = frame.get("tunnel") {
-        validate_tunnel(&prefix, tunnel, errors);
+        validate_mux_object(prefix, mux, errors);
     }
 }
 
@@ -310,15 +350,27 @@ fn validate_tunnel(prefix: &str, tunnel: &Value, errors: &mut Vec<ValidationErro
         return;
     };
 
+    let foreign = |keys: &[&str], errors: &mut Vec<ValidationError>, protocol: &str| {
+        for key in keys.iter().filter(|k| table.contains_key(**k)) {
+            errors.push(err(
+                format!("{prefix}.{key}"),
+                format!("{key} is not a key of a {protocol} tunnel"),
+            ));
+        }
+    };
     match table.get("protocol").and_then(Value::as_str) {
-        Some("modbus_rtu") => {}
+        Some("modbus_rtu") => foreign(&ISOTP_KEYS, errors, "modbus_rtu"),
+        Some("iso_tp") => {
+            foreign(&MODBUS_KEYS, errors, "iso_tp");
+            return validate_isotp_tunnel(&prefix, table, errors);
+        }
         Some(other) => errors.push(err(
             format!("{prefix}.protocol"),
-            format!("Unknown tunnel protocol '{other}' (expected 'modbus_rtu')"),
+            format!("Unknown tunnel protocol '{other}' (expected 'modbus_rtu' or 'iso_tp')"),
         )),
         None => errors.push(err(
             format!("{prefix}.protocol"),
-            "Tunnel requires a protocol (expected 'modbus_rtu')",
+            "Tunnel requires a protocol (expected 'modbus_rtu' or 'iso_tp')",
         )),
     }
 
@@ -366,6 +418,103 @@ fn validate_tunnel(prefix: &str, tunnel: &Value, errors: &mut Vec<ValidationErro
             format!("{prefix}.allow_broadcast"),
             "allow_broadcast must be true or false",
         ));
+    }
+}
+
+const MODBUS_KEYS: [&str; 3] = ["device_address", "vendor_functions", "allow_broadcast"];
+const ISOTP_KEYS: [&str; 7] = [
+    "peer",
+    "addressing",
+    "address",
+    "peer_address",
+    "functional",
+    "carries",
+    "node",
+];
+
+fn validate_isotp_tunnel(prefix: &str, table: &toml::Table, errors: &mut Vec<ValidationError>) {
+    let mut report =
+        |key: &str, message: &str| errors.push(err(format!("{prefix}.{key}"), message));
+    if !table.contains_key("peer") {
+        report(
+            "peer",
+            "An ISO-TP tunnel requires a peer, the id that answers",
+        );
+    }
+    for key in ["peer", "functional"] {
+        if table.get(key).is_some_and(|v| can_id(v).is_none()) {
+            report(
+                key,
+                &format!("{key} must be a CAN id, as \"0x7E8\" or an integer"),
+            );
+        }
+    }
+    for key in ["address", "peer_address"] {
+        if table
+            .get(key)
+            .is_some_and(|v| !v.as_integer().is_some_and(|b| u8::try_from(b).is_ok()))
+        {
+            report(key, &format!("{key} must be a byte, 0 to 255"));
+        }
+    }
+
+    let addressing = table
+        .get("addressing")
+        .map(|v| v.as_str().and_then(parse_tunnel_addressing));
+    match addressing {
+        Some(None) => report(
+            "addressing",
+            "addressing must be 'normal', 'extended' or 'mixed'",
+        ),
+        Some(Some(IsoTpTunnelAddressing::Extended | IsoTpTunnelAddressing::Mixed)) => {
+            if !table.contains_key("address") {
+                report(
+                    "address",
+                    "Extended and mixed addressing require an address byte",
+                );
+            }
+        }
+        None | Some(Some(IsoTpTunnelAddressing::Normal)) => {
+            for key in ["address", "peer_address"]
+                .into_iter()
+                .filter(|k| table.contains_key(*k))
+            {
+                report(
+                    key,
+                    &format!("{key} is used only with extended or mixed addressing"),
+                );
+            }
+        }
+    }
+
+    match table
+        .get("carries")
+        .map(|v| v.as_str().and_then(parse_tunnel_payload))
+    {
+        Some(None) => report("carries", "carries must be 'raw' or 'uds'"),
+        Some(Some(IsoTpTunnelPayload::Uds)) if !table.contains_key("node") => {
+            report("node", "A tunnel that carries UDS requires a node")
+        }
+        _ => {}
+    }
+    if table.get("node").is_some_and(|v| v.as_str().is_none()) {
+        report("node", "node must be the name of a [node.<name>]");
+    }
+}
+
+/// What stops an ISO-TP tunnel with every key it needs from resolving, which
+/// takes the other frames and the nodes.
+fn validate_isotp_channels(table: &toml::Table, content: &str, errors: &mut Vec<ValidationError>) {
+    let catalogue = Catalogue::parse_root(&Value::Table(table.clone()), content);
+    for (channel, problems) in resolve(&catalogue) {
+        let prefix = format!("frame.can.{}.tunnel", channel.key);
+        errors.extend(problems.into_iter().map(|p| {
+            let field = match p.field {
+                Some(field) => format!("{prefix}.{field}"),
+                None => prefix.clone(),
+            };
+            err(field, p.message)
+        }));
     }
 }
 
@@ -447,12 +596,13 @@ fn validate_signal(
 
     match table.get("bit_length") {
         Some(bl) => {
+            let max = max_bit_length(table.get("format").and_then(Value::as_str));
             if let Some(len) = bl.as_integer()
-                && !(1..=64).contains(&len)
+                && !(1..=max).contains(&len)
             {
                 errors.push(err(
                     format!("{prefix}.signal[{idx}].bit_length"),
-                    format!("bit_length {len} must be between 1 and 64"),
+                    format!("bit_length {len} must be between 1 and {max}"),
                 ));
             }
         }
@@ -637,13 +787,12 @@ pub fn validate_signal_fields(s: &SignalInput) -> Vec<ValidationError> {
             "Start bit must be a non-negative integer",
         )),
     }
-    let is_string_format = matches!(s.format.as_deref(), Some("utf8" | "ascii" | "hex"));
-    let max_bits = if is_string_format { 2048 } else { 64 };
+    let max_bits = max_bit_length(s.format.as_deref());
     match s.bit_length {
         Some(b) if b >= 1 && b <= max_bits => {}
         _ => e.push(err(
             "signal.bit_length",
-            if is_string_format {
+            if max_bits > 64 {
                 "Bit length must be an integer between 1 and 2048 for string formats".to_string()
             } else {
                 "Bit length must be an integer between 1 and 64".to_string()
@@ -673,6 +822,13 @@ pub fn validate_signal_fields(s: &SignalInput) -> Vec<ValidationError> {
         ));
     }
     e
+}
+
+fn max_bit_length(format: Option<&str>) -> i64 {
+    match format {
+        Some("utf8" | "ascii" | "hex") => 2048,
+        _ => 64,
+    }
 }
 
 fn default_frame_length() -> i64 {
@@ -1302,6 +1458,142 @@ bit_length = 16
         );
     }
 
+    fn fields_of(toml: &str) -> Vec<String> {
+        validate(toml).into_iter().map(|e| e.field).collect()
+    }
+
+    #[test]
+    fn isotp_tunnel_rules() {
+        let case = |body: &str| {
+            fields_of(&format!(
+                "[meta]\nname = \"x\"\n[node.BMS]\n[frame.can.\"0x602\".tunnel]\nprotocol = \"iso_tp\"\n{body}"
+            ))
+        };
+        let at = |key: &str| vec![format!("frame.can.0x602.tunnel.{key}")];
+
+        assert!(case("peer = \"0x612\"\n").is_empty());
+        assert!(case("peer = 0x612\naddressing = \"normal\"\ncarries = \"raw\"\n").is_empty());
+        assert!(case("peer = \"0x612\"\naddressing = \"extended\"\naddress = 0x10\n").is_empty());
+        assert!(
+            case("peer = \"0x612\"\naddressing = \"mixed\"\naddress = 1\npeer_address = 2\n")
+                .is_empty()
+        );
+        assert!(
+            case("peer = \"0x612\"\nfunctional = \"0x7DF\"\ncarries = \"uds\"\nnode = \"BMS\"\n")
+                .is_empty()
+        );
+
+        assert_eq!(case(""), at("peer"));
+        assert_eq!(case("peer = \"seven\"\n"), at("peer"));
+        assert_eq!(case("peer = true\n"), at("peer"));
+        assert_eq!(
+            case("peer = \"0x612\"\nfunctional = -1\n"),
+            at("functional")
+        );
+        assert_eq!(
+            case("peer = \"0x612\"\naddressing = \"sideways\"\n"),
+            at("addressing")
+        );
+        assert_eq!(
+            case("peer = \"0x612\"\naddressing = \"extended\"\n"),
+            at("address")
+        );
+        assert_eq!(
+            case("peer = \"0x612\"\naddressing = \"mixed\"\npeer_address = 1\n"),
+            at("address")
+        );
+        assert_eq!(
+            case("peer = \"0x612\"\naddressing = \"extended\"\naddress = 256\n"),
+            at("address")
+        );
+        assert_eq!(case("peer = \"0x612\"\naddress = 1\n"), at("address"));
+        assert_eq!(
+            case("peer = \"0x612\"\npeer_address = 1\n"),
+            at("peer_address")
+        );
+        assert_eq!(case("peer = \"0x612\"\ncarries = \"obd\"\n"), at("carries"));
+        assert_eq!(case("peer = \"0x612\"\ncarries = \"uds\"\n"), at("node"));
+        assert_eq!(
+            case("peer = \"0x612\"\ncarries = \"uds\"\nnode = 3\n"),
+            at("node")
+        );
+        assert_eq!(
+            case("peer = \"0x612\"\ncarries = \"uds\"\nnode = \"ECU\"\n"),
+            at("node")
+        );
+        assert_eq!(
+            case("peer = \"0x612\"\ndevice_address = 1\n"),
+            at("device_address")
+        );
+        assert_eq!(
+            case("peer = \"0x612\"\nvendor_functions = [0]\nallow_broadcast = true\n"),
+            [at("vendor_functions"), at("allow_broadcast")].concat()
+        );
+
+        assert_eq!(case("peer = \"0x800\"\n"), at("peer"));
+        assert_eq!(
+            case("peer = \"0x612\"\nfunctional = 0x800\n"),
+            at("functional")
+        );
+        assert_eq!(case("peer = \"0x602\"\n"), at("peer"));
+        assert!(
+            case("peer = \"0x602\"\naddressing = \"extended\"\naddress = 1\npeer_address = 2\n")
+                .is_empty()
+        );
+        assert_eq!(
+            case("peer = \"0x612\"\nfunctional = \"0x602\"\n"),
+            at("functional")
+        );
+    }
+
+    #[test]
+    fn a_modbus_tunnel_reports_an_isotp_key() {
+        let toml = "[meta]\nname = \"x\"\n[frame.can.\"0x1E0\".tunnel]\nprotocol = \"modbus_rtu\"\npeer = \"0x1E1\"\nnode = \"BMS\"\n";
+        assert_eq!(
+            fields_of(toml),
+            ["frame.can.0x1E0.tunnel.peer", "frame.can.0x1E0.tunnel.node"]
+        );
+    }
+
+    #[test]
+    fn an_isotp_tunnel_takes_its_ids_and_its_peer_frame_alone() {
+        let with = |rest: &str| {
+            fields_of(&format!(
+                "[meta]\nname = \"x\"\n[frame.can.\"0x602\".tunnel]\nprotocol = \"iso_tp\"\npeer = \"0x612\"\nfunctional = \"0x7DF\"\n{rest}"
+            ))
+        };
+        let shared_functional = "[frame.can.\"0x603\".tunnel]\nprotocol = \"iso_tp\"\npeer = \"0x613\"\nfunctional = \"0x7DF\"\n";
+        assert!(with(shared_functional).is_empty());
+
+        let both_ends = "[frame.can.\"0x612\".tunnel]\nprotocol = \"iso_tp\"\npeer = \"0x602\"\n";
+        assert_eq!(
+            with(both_ends),
+            [
+                "frame.can.0x602.tunnel",
+                "frame.can.0x602.tunnel.peer",
+                "frame.can.0x612.tunnel",
+                "frame.can.0x612.tunnel.peer",
+            ]
+        );
+
+        let modbus_on_the_peer = "[frame.can.\"0x612\".tunnel]\nprotocol = \"modbus_rtu\"\n";
+        assert_eq!(with(modbus_on_the_peer), ["frame.can.0x602.tunnel.peer"]);
+
+        let functional_as_request =
+            "[frame.can.\"0x7DF\".tunnel]\nprotocol = \"iso_tp\"\npeer = \"0x7E8\"\n";
+        assert_eq!(
+            with(functional_as_request),
+            [
+                "frame.can.0x602.tunnel.functional",
+                "frame.can.0x7DF.tunnel"
+            ]
+        );
+
+        let peer_with_signals = "[frame.can.\"0x612\"]\nlength = 8\n[[ frame.can.\"0x612\".signals ]]\nname = \"a\"\nstart_bit = 0\nbit_length = 8\n";
+        assert_eq!(with(peer_with_signals), ["frame.can.0x602.tunnel.peer"]);
+        assert!(with("[frame.can.\"0x612\"]\nlength = 8\n").is_empty());
+    }
+
     #[test]
     fn toml_syntax_error_is_single_finding() {
         let errs = validate("not = valid = toml =");
@@ -1348,6 +1640,7 @@ length = 4
             ("cobs", true),
             ("length_prefixed", true),
             ("Slip", true),
+            ("modbusRtu", true),
         ] {
             let toml = format!(
                 "[meta]\nname = \"x\"\n[meta.serial]\nencoding = \"{encoding}\"\nbyte_order = \"big\"\n"

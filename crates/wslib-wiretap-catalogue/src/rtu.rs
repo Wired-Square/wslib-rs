@@ -106,17 +106,20 @@ pub(crate) fn rtu_options_for(codes: &BTreeMap<u8, FunctionCode>) -> ModbusRtuOp
 }
 
 impl FrameTunnel {
-    /// A stream for this tunnel, with everything its table declares.
+    /// A stream for this tunnel, with everything its table declares; `None`
+    /// unless it carries Modbus RTU.
     /// [`Catalogue::tunnel_stream`] adds the catalogue's function codes as well.
-    pub fn stream(&self) -> ModbusRtuStream {
-        debug_assert!(matches!(self.protocol, TunnelProtocol::ModbusRtu));
+    pub fn stream(&self) -> Option<ModbusRtuStream> {
+        if self.protocol != TunnelProtocol::ModbusRtu {
+            return None;
+        }
         let stream = ModbusRtuStream::for_address(self.device_address)
             .with_vendor_functions(&self.vendor_functions);
-        if self.allow_broadcast {
+        Some(if self.allow_broadcast {
             stream.allow_broadcast()
         } else {
             stream
-        }
+        })
     }
 }
 
@@ -132,13 +135,14 @@ impl Catalogue {
     }
 
     /// The stream for one of this catalogue's tunnels: what its table declares,
-    /// plus the catalogue's function codes.
-    pub fn tunnel_stream(&self, tunnel: &FrameTunnel) -> ModbusRtuStream {
+    /// plus the catalogue's function codes; `None` unless it carries Modbus RTU.
+    pub fn tunnel_stream(&self, tunnel: &FrameTunnel) -> Option<ModbusRtuStream> {
         let codes = self.rtu_options();
-        tunnel
-            .stream()
-            .with_vendor_functions(&codes.vendor_functions)
-            .with_vendor_lengths(&codes.vendor_lengths)
+        tunnel.stream().map(|stream| {
+            stream
+                .with_vendor_functions(&codes.vendor_functions)
+                .with_vendor_lengths(&codes.vendor_lengths)
+        })
     }
 }
 
@@ -159,6 +163,13 @@ pub(crate) mod tests {
             device_address,
             vendor_functions: Vec::new(),
             allow_broadcast: false,
+            peer: None,
+            addressing: None,
+            address: None,
+            peer_address: None,
+            functional: None,
+            carries: None,
+            node: None,
             notes: Vec::new(),
         }
     }
@@ -247,7 +258,7 @@ allow_broadcast = true
     #[test]
     fn for_address_matches_the_catalogue_constructor() {
         let stream = with_crc("01044DE20002");
-        let declared = tunnel(Some(1)).stream().push_bytes(&stream);
+        let declared = tunnel(Some(1)).stream().unwrap().push_bytes(&stream);
         let bare = ModbusRtuStream::for_address(Some(1)).push_bytes(&stream);
         assert_eq!(declared, bare);
         assert_eq!(declared.len(), 1);
@@ -262,6 +273,7 @@ allow_broadcast = true
         };
         let msgs = declared
             .stream()
+            .unwrap()
             .push_bytes(&with_crc("012001C803111A0002"));
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].function, 0x20);
@@ -273,7 +285,7 @@ allow_broadcast = true
             vendor_functions: vec![0x20],
             ..tunnel(None)
         };
-        let mut t = declared.stream().with_vendor_functions(&[0x65]);
+        let mut t = declared.stream().unwrap().with_vendor_functions(&[0x65]);
 
         // The catalogue's code survives the builder call...
         let msgs = t.push_bytes(&with_crc("012001C803111A0002"));
@@ -294,7 +306,7 @@ allow_broadcast = true
             allow_broadcast: true,
             ..tunnel(Some(1))
         };
-        let msgs = declared.stream().push_bytes(&dispatch);
+        let msgs = declared.stream().unwrap().push_bytes(&dispatch);
         assert_eq!(msgs.len(), 1, "a broadcast reaches address 1 as well");
         assert_eq!(msgs[0].device_address, 0);
 
@@ -303,7 +315,7 @@ allow_broadcast = true
             vendor_functions: vec![0x60],
             ..tunnel(Some(1))
         };
-        assert!(quiet.stream().push_bytes(&dispatch).is_empty());
+        assert!(quiet.stream().unwrap().push_bytes(&dispatch).is_empty());
     }
 
     #[test]
@@ -314,13 +326,13 @@ allow_broadcast = true
         let bare = with_crc("0165000200");
         let line = [&dispatch[..], &bare[..]].concat();
         for chunks in every_chunking(&line) {
-            let mut t = catalogue.tunnel_stream(tunnel);
+            let mut t = catalogue.tunnel_stream(tunnel).unwrap();
             let mut got: Vec<_> = chunks.iter().flat_map(|c| t.push_bytes(c)).collect();
             got.extend(t.finish().0);
             assert_eq!(raws(&got), [&dispatch[..], &bare[..]]);
         }
 
-        let mut t = tunnel.stream();
+        let mut t = tunnel.stream().unwrap();
         assert!(t.push_bytes(&dispatch).is_empty(), "no catalogue, no codes");
     }
 
@@ -330,11 +342,23 @@ allow_broadcast = true
         let tunnel = catalogue.frame(0x1E0).unwrap().tunnel.as_ref().unwrap();
         let mut t = catalogue
             .tunnel_stream(tunnel)
+            .unwrap()
             .with_vendor_lengths(&[BATTERY_REQUEST]);
         let request = with_crc("0120ABCD0311223344");
         let dispatch = dispatch_short_by_one();
         let line = [&request[..], &dispatch[..]].concat();
         assert_eq!(raws(&t.push_bytes(&line)), [&request[..], &dispatch[..]]);
+    }
+
+    #[test]
+    fn an_isotp_tunnel_has_no_rtu_stream() {
+        let isotp = FrameTunnel {
+            protocol: TunnelProtocol::IsoTp,
+            peer: Some(0x612),
+            ..tunnel(None)
+        };
+        assert!(isotp.stream().is_none());
+        assert!(dispatch_catalogue().tunnel_stream(&isotp).is_none());
     }
 
     #[test]

@@ -16,6 +16,9 @@ use wslib_modbus::{ManifestError, ModbusManifest};
 use crate::model::*;
 use crate::mux_case::{compare_mux_case_keys, is_mux_case_key};
 use crate::rtu::rtu_options_for;
+use crate::serial_framing::FramingMode;
+use crate::uds::{parse_uds_config, parse_uds_tables};
+use crate::uds_frame::uds_frames;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogueError {
@@ -72,11 +75,11 @@ fn meta_name(root: &Value) -> String {
         .to_string()
 }
 
-fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     v.as_table().and_then(|t| t.get(key))
 }
 
-fn as_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn as_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     get(v, key).and_then(Value::as_str)
 }
 
@@ -93,11 +96,11 @@ fn as_bool(v: &Value, key: &str) -> Option<bool> {
     get(v, key).and_then(Value::as_bool)
 }
 
-fn as_u32(v: &Value, key: &str) -> Option<u32> {
+pub(crate) fn as_u32(v: &Value, key: &str) -> Option<u32> {
     as_i64(v, key).and_then(|i| u32::try_from(i).ok())
 }
 
-fn as_u8(v: &Value, key: &str) -> Option<u8> {
+pub(crate) fn as_u8(v: &Value, key: &str) -> Option<u8> {
     as_i64(v, key).and_then(|i| u8::try_from(i).ok())
 }
 
@@ -149,7 +152,7 @@ fn parse_endianness(s: &str) -> Option<Endianness> {
     }
 }
 
-fn endianness_at(v: &Value, key: &str) -> Option<Endianness> {
+pub(crate) fn endianness_at(v: &Value, key: &str) -> Option<Endianness> {
     as_str(v, key).and_then(parse_endianness)
 }
 
@@ -251,7 +254,7 @@ fn normalise_signals(arr: Option<&Value>, inherited: bool) -> Vec<Signal> {
 }
 
 /// Port of `parseMux`.
-fn parse_mux(mux: Option<&Value>, inherited: bool) -> Option<Mux> {
+pub(crate) fn parse_mux(mux: Option<&Value>, inherited: bool) -> Option<Mux> {
     let mux = mux?;
     let table = mux.as_table()?;
     let mut cases = BTreeMap::new();
@@ -284,7 +287,7 @@ fn parse_mux(mux: Option<&Value>, inherited: bool) -> Option<Mux> {
 }
 
 /// Normalise the `notes` key (a string or an array of strings) to a list.
-fn parse_notes(body: &Value) -> Vec<String> {
+pub(crate) fn parse_notes(body: &Value) -> Vec<String> {
     match get(body, "notes") {
         Some(Value::String(s)) => vec![s.clone()],
         Some(Value::Array(a)) => a
@@ -319,17 +322,55 @@ fn protocol_address(register_number: u32, register_type: RegisterType, base_one:
 /// here; [`crate::validate`] reports it rather than the parser failing the file.
 fn parse_tunnel(body: &Value) -> Option<FrameTunnel> {
     let t = get(body, "tunnel")?;
-    let protocol = match as_str(t, "protocol")? {
-        "modbus_rtu" => TunnelProtocol::ModbusRtu,
-        _ => return None,
-    };
+    let name = as_str(t, "protocol")?;
+    let protocol = [TunnelProtocol::ModbusRtu, TunnelProtocol::IsoTp]
+        .into_iter()
+        .find(|p| p.toml_name() == name)?;
     Some(FrameTunnel {
         protocol,
         device_address: as_u8(t, "device_address"),
         vendor_functions: as_u8_array(t, "vendor_functions"),
         allow_broadcast: as_bool(t, "allow_broadcast").unwrap_or(false),
+        peer: as_can_id(t, "peer"),
+        addressing: as_str(t, "addressing").and_then(parse_tunnel_addressing),
+        address: as_u8(t, "address"),
+        peer_address: as_u8(t, "peer_address"),
+        functional: as_can_id(t, "functional"),
+        carries: as_str(t, "carries").and_then(parse_tunnel_payload),
+        node: as_str(t, "node").map(str::to_string),
         notes: parse_notes(t),
     })
+}
+
+fn as_can_id(v: &Value, key: &str) -> Option<u32> {
+    get(v, key).and_then(can_id)
+}
+
+/// A CAN id written as an integer or as a string `parse_id` reads.
+pub(crate) fn can_id(v: &Value) -> Option<u32> {
+    match v {
+        Value::String(s) => parse_id(s),
+        Value::Integer(i) => u32::try_from(*i).ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_tunnel_addressing(s: &str) -> Option<IsoTpTunnelAddressing> {
+    [
+        IsoTpTunnelAddressing::Normal,
+        IsoTpTunnelAddressing::Extended,
+        IsoTpTunnelAddressing::Mixed,
+    ]
+    .into_iter()
+    .find(|a| a.toml_name() == s)
+}
+
+pub(crate) fn parse_tunnel_payload(s: &str) -> Option<IsoTpTunnelPayload> {
+    match s {
+        "raw" => Some(IsoTpTunnelPayload::Raw),
+        "uds" => Some(IsoTpTunnelPayload::Uds),
+        _ => None,
+    }
 }
 
 /// A TOML array of bytes, empty when the key is absent or holds anything else.
@@ -427,6 +468,13 @@ fn parse_serial_checksum(section: &Value) -> Option<FrameChecksum> {
     Some(checksum)
 }
 
+/// Whether `[node]` declares `node`: every key of it is a node.
+pub(crate) fn declares_node(root: &Value, node: &str) -> bool {
+    get(root, "node")
+        .and_then(|nodes| get(nodes, node))
+        .is_some()
+}
+
 /// Parse the `[node]` table into ordered peer definitions.
 fn parse_nodes(root: &Value) -> Vec<NodeDef> {
     let Some(table) = get(root, "node").and_then(Value::as_table) else {
@@ -438,6 +486,7 @@ fn parse_nodes(root: &Value) -> Vec<NodeDef> {
             name: name.clone(),
             device_address: as_u8(body, "device_address"),
             notes: parse_notes(body),
+            uds: get(body, "uds").and_then(parse_uds_tables),
         })
         .collect()
 }
@@ -485,6 +534,14 @@ fn raw_signals(body: &Value) -> Vec<Value> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
+}
+
+/// A frame's own signals, under `signals` or the legacy `signal`.
+pub(crate) fn frame_signals(body: &Value) -> Vec<Signal> {
+    raw_signals(body)
+        .iter()
+        .map(|s| normalise_signal(s, false))
+        .collect()
 }
 
 /// Port of `resolveMirrorInheritance`.
@@ -544,10 +601,7 @@ fn resolve_mirror_inheritance(body: &Value, all_frames: &Value) -> Resolution {
             inherit_metadata(body, src, &mut inherited);
         }
     } else {
-        result_signals = signals_raw
-            .iter()
-            .map(|s| normalise_signal(s, false))
-            .collect();
+        result_signals = frame_signals(body);
     }
 
     Resolution {
@@ -643,7 +697,7 @@ fn parse_can_config(root: &Value) -> Option<CanConfig> {
 fn parse_serial_config(root: &Value) -> Option<SerialConfig> {
     let section = get(root, "meta").and_then(|m| get(m, "serial"))?;
 
-    let encoding = as_str(section, "encoding").and_then(|e| e.parse().ok());
+    let encoding = as_str(section, "encoding").and_then(|e| FramingMode::from_toml(e).ok());
 
     let checksum = get(section, "checksum").and_then(parse_serial_checksum);
     let fields = parse_header_fields(get(section, "fields"), true);
@@ -787,6 +841,12 @@ fn modbus_frames(text: &str) -> Vec<Frame> {
                 modbus_register_count: Some(f.length),
                 modbus_node: f.node.clone(),
                 modbus_device_address: Some(f.device_address),
+                uds_request: None,
+                uds_side: None,
+                uds_node: None,
+                uds_response: None,
+                uds_sessions: Vec::new(),
+                uds_security: None,
                 delimiter: None,
                 // notes + inherited_fields are filled by a post-pass in
                 // `parse()` (the manifest doesn't carry the raw frame body).
@@ -917,6 +977,12 @@ impl Catalogue {
                     modbus_register_count: None,
                     modbus_node: None,
                     modbus_device_address: None,
+                    uds_request: None,
+                    uds_side: None,
+                    uds_node: None,
+                    uds_response: None,
+                    uds_sessions: Vec::new(),
+                    uds_security: None,
                     delimiter: None,
                     notes: parse_notes(body),
                     checksums: parse_frame_checksums(body),
@@ -954,6 +1020,12 @@ impl Catalogue {
                     modbus_register_count: None,
                     modbus_node: None,
                     modbus_device_address: None,
+                    uds_request: None,
+                    uds_side: None,
+                    uds_node: None,
+                    uds_response: None,
+                    uds_sessions: Vec::new(),
+                    uds_security: None,
                     delimiter: parse_delimiter(body),
                     notes: parse_notes(body),
                     checksums: parse_frame_checksums(body),
@@ -1039,17 +1111,21 @@ impl Catalogue {
                 name,
                 device_address: Some(addr),
                 notes: Vec::new(),
+                uds: None,
             });
         }
+        frames.extend(uds_frames(root));
 
+        let uds = parse_uds_config(root);
         let effective_defaults =
-            EffectiveDefaults::of(can.as_ref(), serial.as_ref(), modbus.as_ref());
+            EffectiveDefaults::of(can.as_ref(), serial.as_ref(), modbus.as_ref(), uds.as_ref());
         Catalogue {
             meta,
             protocol,
             can,
             serial,
             modbus,
+            uds,
             frames,
             nodes,
             effective_defaults,
@@ -1062,11 +1138,21 @@ impl Catalogue {
     }
 
     /// Find a parsed frame of `protocol` by its numeric id. A serial frame
-    /// keyed by a name has none, so is never found here.
+    /// keyed by a name has none, and a UDS frame's is its packed request
+    /// bytes, so neither is ever found here.
     pub fn protocol_frame(&self, protocol: Protocol, id: u32) -> Option<&Frame> {
-        self.frames
-            .iter()
+        self.bus_frames()
             .find(|f| f.protocol == protocol && f.frame_id == id && !f.is_keyed_by_name())
+    }
+
+    /// The CAN, serial and Modbus frames: every frame but a UDS one.
+    pub fn bus_frames(&self) -> impl DoubleEndedIterator<Item = &Frame> {
+        self.frames.iter().filter(|f| f.protocol != Protocol::Uds)
+    }
+
+    /// The UDS frames, whose `frame_id` is packed request bytes and no bus id.
+    pub fn uds_frames(&self) -> impl DoubleEndedIterator<Item = &Frame> {
+        self.frames.iter().filter(|f| f.protocol == Protocol::Uds)
     }
 
     /// Find a frame by its identity: its protocol and authored table key.
@@ -1137,9 +1223,8 @@ impl Catalogue {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::FramingMode;
 
     fn sig<'a>(f: &'a Frame, name: &str) -> &'a Signal {
         f.signals
@@ -1344,6 +1429,107 @@ protocol = "carrier_pigeon"
     }
 
     #[test]
+    fn parses_an_isotp_tunnel_in_each_addressing_form() {
+        let toml = r#"
+[meta]
+name = "x"
+[node.BMS]
+[frame.can."0x602".tunnel]
+protocol = "iso_tp"
+peer = "0x612"
+[frame.can."0x603".tunnel]
+protocol = "iso_tp"
+peer = 0x613
+addressing = "extended"
+address = 0x10
+functional = "0x7DF"
+carries = "uds"
+node = "BMS"
+[frame.can."0x604".tunnel]
+protocol = "iso_tp"
+peer = "0x614"
+addressing = "mixed"
+address = 0x33
+peer_address = 0x44
+carries = "raw"
+notes = "Mixed"
+"#;
+        let c = Catalogue::parse(toml).unwrap();
+        let tunnel = |id| c.frame(id).unwrap().tunnel.clone().unwrap();
+
+        let normal = tunnel(0x602);
+        assert_eq!(normal.protocol, TunnelProtocol::IsoTp);
+        assert_eq!(normal.peer, Some(0x612));
+        assert_eq!(
+            (normal.addressing, normal.address, normal.carries),
+            (None, None, None)
+        );
+
+        let extended = tunnel(0x603);
+        assert_eq!(extended.peer, Some(0x613));
+        assert_eq!(extended.addressing, Some(IsoTpTunnelAddressing::Extended));
+        assert_eq!(
+            (extended.address, extended.peer_address),
+            (Some(0x10), None)
+        );
+        assert_eq!(extended.functional, Some(0x7DF));
+        assert_eq!(extended.carries, Some(IsoTpTunnelPayload::Uds));
+        assert_eq!(extended.node.as_deref(), Some("BMS"));
+
+        let mixed = tunnel(0x604);
+        assert_eq!(mixed.addressing, Some(IsoTpTunnelAddressing::Mixed));
+        assert_eq!(
+            (mixed.address, mixed.peer_address),
+            (Some(0x33), Some(0x44))
+        );
+        assert_eq!(mixed.carries, Some(IsoTpTunnelPayload::Raw));
+        assert_eq!(mixed.notes, ["Mixed"]);
+
+        let json = serde_json::to_value(&c).unwrap();
+        assert_eq!(
+            json["frames"][1]["tunnel"],
+            serde_json::json!({
+                "protocol": "isoTp",
+                "peer": 0x613,
+                "addressing": "extended",
+                "address": 0x10,
+                "functional": 0x7DF,
+                "carries": "uds",
+                "node": "BMS",
+            })
+        );
+        assert_eq!(
+            json["frames"][2]["tunnel"]["peerAddress"],
+            serde_json::json!(0x44)
+        );
+        assert_eq!(serde_json::from_value::<Catalogue>(json).unwrap(), c);
+    }
+
+    #[test]
+    fn a_malformed_isotp_key_reads_as_absent_and_keeps_the_other_frames() {
+        let toml = r#"
+[meta]
+name = "x"
+[frame.can."0x602".tunnel]
+protocol = "iso_tp"
+peer = "seven"
+addressing = "sideways"
+address = 300
+carries = "obd"
+[frame.can."0x700"]
+length = 8
+"#;
+        let c = Catalogue::parse(toml).unwrap();
+        let t = c.frame(0x602).unwrap().tunnel.as_ref().unwrap();
+        assert_eq!(t.protocol, TunnelProtocol::IsoTp);
+        assert_eq!(
+            (t.peer, t.addressing, t.address, t.carries),
+            (None, None, None, None)
+        );
+        assert!(c.frame(0x700).is_some());
+    }
+
+    #[test]
     fn frame_lookup_keeps_to_the_catalogue_protocol() {
         let toml = r#"
 [meta]
@@ -1363,6 +1549,48 @@ length = 1
             Protocol::Can
         );
         assert!(c.protocol_frame(Protocol::Serial, 480).is_none());
+    }
+
+    /// CAN id 0x22F190 and the UDS frame whose request packs to the same id.
+    pub(crate) const BUS_ID_AND_UDS_REQUEST: &str = r#"
+[meta]
+name = "x"
+[frame.uds.vin]
+request = "22 F1 90"
+length = 1
+[[ frame.uds.vin.signals ]]
+name = "Vin"
+start_bit = 0
+bit_length = 8
+[frame.can."0x22F190"]
+extended = true
+length = 1
+[[ frame.can."0x22F190".signals ]]
+name = "Bus"
+start_bit = 0
+bit_length = 8
+"#;
+
+    #[test]
+    fn a_uds_frame_is_never_found_by_an_id() {
+        let mut c = Catalogue::parse(BUS_ID_AND_UDS_REQUEST).unwrap();
+        let protocol = |f: Option<&Frame>| f.map(|f| f.protocol);
+        assert_eq!(protocol(c.frame(0x22F190)), Some(Protocol::Can));
+        assert_eq!(protocol(c.protocol_frame(Protocol::Uds, 0x22F190)), None);
+        c.protocol = Protocol::Uds;
+        assert_eq!(
+            protocol(c.frame(0x22F190)),
+            None,
+            "a catalogue served as UDS"
+        );
+    }
+
+    #[test]
+    fn bus_frames_and_uds_frames_split_the_frames() {
+        let c = Catalogue::parse(BUS_ID_AND_UDS_REQUEST).unwrap();
+        let bus: Vec<_> = c.bus_frames().map(|f| f.key.as_str()).collect();
+        let uds: Vec<_> = c.uds_frames().map(|f| f.key.as_str()).collect();
+        assert_eq!((bus, uds), (vec!["0x22F190"], vec!["vin"]));
     }
 
     #[test]

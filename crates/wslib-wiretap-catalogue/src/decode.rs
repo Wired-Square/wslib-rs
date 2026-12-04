@@ -275,7 +275,7 @@ pub fn frame_id_mask(catalogue: &Catalogue) -> Option<u32> {
     match catalogue.protocol {
         Protocol::Can => catalogue.can.as_ref().and_then(|c| c.frame_id_mask),
         Protocol::Serial => catalogue.serial.as_ref().and_then(|c| c.frame_id_mask),
-        Protocol::Modbus => None,
+        Protocol::Modbus | Protocol::Uds => None,
     }
 }
 
@@ -346,7 +346,7 @@ fn extract_header_fields(catalogue: &Catalogue, raw_id: u32, bytes: &[u8], out: 
                 });
             }
         }
-        Protocol::Modbus => {}
+        Protocol::Modbus | Protocol::Uds => {}
     }
 }
 
@@ -387,6 +387,7 @@ fn frame_bit_order(catalogue: &Catalogue, frame: &Frame) -> BitOrder {
         Protocol::Modbus => (defaults.modbus_byte_order, Some(defaults.modbus_word_order)),
         Protocol::Can => (defaults.can_byte_order, None),
         Protocol::Serial => (defaults.serial_byte_order, None),
+        Protocol::Uds => (defaults.uds_byte_order, None),
     };
     BitOrder::Registers {
         endianness,
@@ -800,6 +801,15 @@ bit_length = 8
         assert_eq!(decoded(&d, "A").value, 5.0);
         // Unmasked lookup would miss; decode_by_id applies the mask.
         assert!(c.frame(0x18EF0042).is_none());
+    }
+
+    #[test]
+    fn a_bus_id_never_decodes_as_a_uds_frame() {
+        let mut c = parse(crate::parse::tests::BUS_ID_AND_UDS_REQUEST);
+        let d = decode_by_id(&c, 0x22F190, &[5]).expect("decodes");
+        assert_eq!(decoded(&d, "Bus").value, 5.0);
+        c.protocol = Protocol::Uds;
+        assert!(decode_by_id(&c, 0x22F190, &[5]).is_none());
     }
 
     #[test]

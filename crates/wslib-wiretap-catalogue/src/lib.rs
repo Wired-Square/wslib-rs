@@ -1,4 +1,4 @@
-//! WireTAP-format device catalogues (TOML) across CAN, Serial and Modbus: the
+//! WireTAP-format device catalogues (TOML) across CAN, Serial, Modbus and UDS: the
 //! parser, validator, decoder and editor, and the DBC bridge.
 //!
 //! It takes bytes and returns values: no I/O, no transport, no polling loop. A
@@ -13,6 +13,7 @@ pub mod decode;
 mod document;
 pub mod edit;
 pub mod framing_detect;
+pub mod isotp;
 pub mod layout;
 pub mod migrate;
 pub mod mirror;
@@ -24,17 +25,20 @@ pub mod rtu_decode;
 pub mod serial_framing;
 pub mod summary;
 pub mod text;
+pub mod uds;
+pub mod uds_frame;
 pub mod validate;
 
 pub use byte_name::{byte_name, parse_byte_name};
 pub use document::DocumentError;
+pub use isotp::IsoTpChannel;
 pub use layout::{FrameLayout, LayoutRange, RangeKind, frame_layout};
 pub use mirror::{MirrorTracker, MirrorVerdict};
 pub use model::{
     CanConfig, Catalogue, Confidence, DisplayHint, EffectiveDefaults, Endianness, Frame,
-    FrameTunnel, FunctionCode, HeaderField, Meta, ModbusConfig, Mux, MuxCase, NAME_KEYED_FRAME_ID,
-    Protocol, RegisterType, SerialConfig, Signal, SignalFormat, TunnelProtocol,
-    UnknownRegisterType, ValidationError, WriteBank,
+    FrameTunnel, FunctionCode, HeaderField, IsoTpTunnelAddressing, IsoTpTunnelPayload, Meta,
+    ModbusConfig, Mux, MuxCase, NAME_KEYED_FRAME_ID, Protocol, RegisterType, SerialConfig, Signal,
+    SignalFormat, TunnelProtocol, UnknownRegisterType, ValidationError, WriteBank,
 };
 pub use mux_case::{CaseRange, compare_mux_case_keys, is_mux_case_key, mux_case_values};
 pub use parse::{CatalogueError, RtuRules, RtuRulesError, rtu_rules};
@@ -46,3 +50,7 @@ pub use serial_framing::{
 };
 pub use summary::CatalogueSummary;
 pub use text::{DiffKind, DiffRow, UnsafeFilename};
+pub use uds::{
+    DeclaredSafety, DtcFormat, ServiceSafety, UdsConfig, UdsEntry, UdsService, UdsTables,
+};
+pub use uds_frame::{DidRead, DidRecord, UdsSide};

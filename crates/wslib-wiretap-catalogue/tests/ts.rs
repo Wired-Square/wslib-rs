@@ -6,14 +6,15 @@ use ts_rs::{Config, TS};
 use wslib_modbus::{LengthRule, ModbusSignal, ModbusWrite, Selector, VendorLen};
 use wslib_wiretap_catalogue::model::{
     CanConfig, Catalogue, ChecksumParameters, Confidence, DisplayHint, EffectiveDefaults, Frame,
-    FrameChecksum, FrameTunnel, FunctionCode, HeaderField, HeaderFieldPosition, Meta, ModbusConfig,
-    Mux, MuxCase, NodeDef, Protocol, RegisterType, SerialConfig, Signal, SignalFormat,
-    TunnelProtocol, ValidationError,
+    FrameChecksum, FrameTunnel, FunctionCode, HeaderField, HeaderFieldPosition,
+    IsoTpTunnelAddressing, IsoTpTunnelPayload, Meta, ModbusConfig, Mux, MuxCase, NodeDef, Protocol,
+    RegisterType, SerialConfig, Signal, SignalFormat, TunnelProtocol, ValidationError,
 };
 use wslib_wiretap_catalogue::summary::{CaseRow, CatalogueSummary, FrameRow, MuxRow};
 use wslib_wiretap_catalogue::validate::{FrameInput, SignalInput};
 use wslib_wiretap_catalogue::{
-    DiffKind, DiffRow, FrameLayout, LayoutRange, MirrorVerdict, RangeKind, RtuSettings,
+    DeclaredSafety, DiffKind, DiffRow, DtcFormat, FrameLayout, LayoutRange, MirrorVerdict,
+    RangeKind, RtuSettings, ServiceSafety, UdsConfig, UdsEntry, UdsService, UdsSide, UdsTables,
 };
 
 fn decl<T: TS>() -> String {
@@ -110,7 +111,11 @@ fn a_serial_config_keeps_its_served_camel_case_shape() {
 fn the_resolved_model_is_served_camel_case() {
     assert_eq!(
         decl::<Protocol>(),
-        "type Protocol = \"can\" | \"serial\" | \"modbus\";"
+        "type Protocol = \"can\" | \"serial\" | \"modbus\" | \"uds\";"
+    );
+    assert_eq!(
+        decl::<UdsSide>(),
+        "type UdsSide = \"request\" | \"response\";"
     );
     assert_eq!(
         decl::<SignalFormat>(),
@@ -161,12 +166,23 @@ fn the_resolved_model_is_served_camel_case() {
     );
     assert_eq!(
         decl::<TunnelProtocol>(),
-        "type TunnelProtocol = \"modbus_rtu\";"
+        "type TunnelProtocol = \"modbusRtu\" | \"isoTp\";"
+    );
+    assert_eq!(
+        decl::<IsoTpTunnelAddressing>(),
+        "type IsoTpTunnelAddressing = \"normal\" | \"extended\" | \"mixed\";"
+    );
+    assert_eq!(
+        decl::<IsoTpTunnelPayload>(),
+        "type IsoTpTunnelPayload = \"raw\" | \"uds\";"
     );
     assert_eq!(
         decl::<FrameTunnel>(),
         "type FrameTunnel = { protocol: TunnelProtocol, deviceAddress?: number | null, \
-         vendorFunctions?: Array<number>, allowBroadcast?: boolean, notes?: Array<string>, };"
+         vendorFunctions?: Array<number>, allowBroadcast?: boolean, peer?: number | null, \
+         addressing?: IsoTpTunnelAddressing | null, address?: number | null, \
+         peerAddress?: number | null, functional?: number | null, \
+         carries?: IsoTpTunnelPayload | null, node?: string | null, notes?: Array<string>, };"
     );
     assert_eq!(
         decl::<Frame>(),
@@ -177,6 +193,9 @@ fn the_resolved_model_is_served_camel_case() {
          tunnel?: FrameTunnel | null, mirrorOf?: string | null, copyFrom?: string | null, \
          modbusRegisterType?: RegisterType | null, modbusRegisterCount?: number | null, \
          modbusNode?: string | null, modbusDeviceAddress?: number | null, \
+         udsRequest?: Array<number> | null, udsSide?: UdsSide | null, \
+         udsNode?: string | null, udsResponse?: Array<number> | null, \
+         udsSessions?: Array<number>, udsSecurity?: number | null, \
          delimiter?: Array<number> | null, notes?: Array<string>, \
          checksums?: Array<FrameChecksum>, inheritedFields?: Array<string>, };"
     );
@@ -206,23 +225,62 @@ fn the_resolved_model_is_served_camel_case() {
     assert_eq!(
         decl::<NodeDef>(),
         "type NodeDef = { name: string, deviceAddress?: number | null, \
-         notes?: Array<string>, };"
+         notes?: Array<string>, uds?: UdsTables | null, };"
     );
     assert_eq!(
         decl::<EffectiveDefaults>(),
         "type EffectiveDefaults = { canByteOrder: Endianness, serialByteOrder: Endianness, \
          modbusByteOrder: Endianness, modbusWordOrder: Endianness, \
-         modbusRegisterBase: number, };"
+         modbusRegisterBase: number, udsByteOrder: Endianness, };"
     );
     assert_eq!(
         decl::<Catalogue>(),
         "type Catalog = { meta: Meta, protocol: Protocol, can?: CanConfig | null, \
-         serial?: SerialConfig | null, modbus?: ModbusConfig | null, frames: Array<Frame>, \
-         nodes?: Array<NodeDef>, effectiveDefaults: EffectiveDefaults, };"
+         serial?: SerialConfig | null, modbus?: ModbusConfig | null, uds?: UdsConfig | null, \
+         frames: Array<Frame>, nodes?: Array<NodeDef>, effectiveDefaults: EffectiveDefaults, };"
     );
     assert_eq!(
         decl::<ValidationError>(),
         "type ValidationError = { field: string, message: string, };"
+    );
+}
+
+/// The UDS tables, named apart from wslib-uds's own `Uds…` declarations.
+#[test]
+fn the_uds_tables_are_served_camel_case() {
+    assert_eq!(
+        decl::<UdsConfig>(),
+        "type UdsConfig = { tables?: UdsTables, defaultByteOrder?: Endianness | null, \
+         dtcFormat?: UdsDtcFormat | null, };"
+    );
+    assert_eq!(
+        decl::<UdsTables>(),
+        "type UdsTables = { sessions?: { [key in string]: UdsEntry }, \
+         securityLevels?: { [key in string]: UdsEntry }, \
+         dtcs?: { [key in string]: UdsEntry }, \
+         services?: { [key in string]: UdsService }, \
+         nrcs?: { [key in string]: UdsEntry }, };"
+    );
+    assert_eq!(
+        decl::<UdsEntry>(),
+        "type UdsEntry = { name?: string | null, notes?: Array<string>, };"
+    );
+    assert_eq!(
+        decl::<UdsService>(),
+        "type UdsService = { name?: string | null, safety?: UdsDeclaredSafety | null, \
+         notes?: Array<string>, };"
+    );
+    assert_eq!(
+        decl::<DeclaredSafety>(),
+        "type UdsDeclaredSafety = UdsSafety;"
+    );
+    assert_eq!(
+        decl::<ServiceSafety>(),
+        "type UdsServiceSafety = { class: UdsSafety, declared?: UdsDeclaredSafety | null, };"
+    );
+    assert_eq!(
+        decl::<DtcFormat>(),
+        "type UdsDtcFormat = \"iso14229\" | \"j2012\";"
     );
 }
 
@@ -292,7 +350,9 @@ fn a_summary_nests_mux_rows_through_their_cases() {
         "type FrameRow = { protocol: Protocol, key: string, frameId?: number | null, \
          name?: string | null, length: number, transmitter?: string | null, \
          bus?: number | null, interval?: Interval | null, notes?: Array<string>, \
-         inheritedFields?: Array<string>, signals: Array<SignalRow>, mux?: MuxRow | null, };"
+         inheritedFields?: Array<string>, signals: Array<SignalRow>, mux?: MuxRow | null, \
+         tunnel?: FrameTunnel | null, udsRequest?: Array<number> | null, \
+         udsSide?: UdsSide | null, udsNode?: string | null, };"
     );
     assert_eq!(
         decl::<MuxRow>(),

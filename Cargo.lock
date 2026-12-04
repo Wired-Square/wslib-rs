@@ -9237,7 +9237,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-wiretap-catalogue"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "can-dbc",
  "rust_decimal",
@@ -9250,9 +9250,11 @@ dependencies = [
  "ts-rs 12.0.1",
  "wslib-bits",
  "wslib-checksum",
+ "wslib-isotp",
  "wslib-modbus",
  "wslib-quantity",
  "wslib-serial",
+ "wslib-uds",
  "wslib-wiretap-gateway",
  "wslib-wiretap-protocol",
 ]

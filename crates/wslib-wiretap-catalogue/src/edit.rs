@@ -23,7 +23,7 @@ use std::cmp::Ordering;
 
 use serde::Deserialize;
 use serde_json::{Map, Value as Json};
-use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use crate::DocumentError;
 use crate::model::Protocol;
@@ -31,16 +31,18 @@ use crate::model::Protocol;
 mod typed;
 pub use typed::{
     CanConfigFields, FrameFields, HeaderFieldFields, Mask, MetaFields, ModbusConfigFields,
-    MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields, mux_name,
+    MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields, TunnelFields,
+    UdsConfigFields, UdsEntryFields, UdsHexBytes, UdsTableName, mux_name,
 };
 
 type JsonMap = Map<String, Json>;
 
 /// One comment-preserving edit, as an edit request's params carry it
-/// (internally tagged on `op`); an extra `content` param is ignored.
+/// (internally tagged on `op`); an extra `content` param is ignored. Its fields,
+/// and its field sets', are camelCase, and their snake_case names are read too.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[serde(tag = "op")]
+#[serde(tag = "op", rename_all_fields = "camelCase")]
 pub enum EditOp {
     /// Create-or-update the table at `path`, setting every key in `value`.
     /// `managed_keys` present in the table but absent from `value` are removed
@@ -53,19 +55,19 @@ pub enum EditOp {
         #[cfg_attr(feature = "ts", ts(type = "{ [key in string]: unknown }"))]
         value: JsonMap,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "managed_keys")]
         managed_keys: Vec<String>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "replace_contents")]
         replace_contents: bool,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "sort_parent_numeric")]
         sort_parent_numeric: bool,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "skip_if_exists")]
         skip_if_exists: bool,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "error_if_exists")]
         error_if_exists: bool,
     },
     /// Upsert a `[frame.<protocol>.<key>]` table, preserving its existing
@@ -79,16 +81,16 @@ pub enum EditOp {
         #[cfg_attr(feature = "ts", ts(type = "{ [key in string]: unknown }"))]
         value: JsonMap,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "managed_keys")]
         managed_keys: Vec<String>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "rename_from")]
         rename_from: Option<String>,
         #[cfg_attr(
             feature = "ts",
             ts(optional = nullable, type = "Array<{ [key in string]: unknown }>")
         )]
-        #[serde(default)]
+        #[serde(default, alias = "initial_signals")]
         initial_signals: Vec<JsonMap>,
     },
     /// Insert (or replace at `index`) a table in the array-of-tables at
@@ -96,6 +98,7 @@ pub enum EditOp {
     /// entry in sorted position so existing entries — and their comments — do
     /// not move. Works on inline `signals = [{…}]` arrays too.
     UpsertArrayItem {
+        #[serde(alias = "array_path")]
         array_path: Vec<String>,
         #[cfg_attr(feature = "ts", ts(type = "{ [key in string]: unknown }"))]
         value: JsonMap,
@@ -103,16 +106,17 @@ pub enum EditOp {
         #[serde(default)]
         index: Option<usize>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "sort_keys")]
         sort_keys: Vec<String>,
     },
     /// Remove the array entry at `index`; optionally drop the whole array when
     /// it becomes empty.
     RemoveArrayItem {
+        #[serde(alias = "array_path")]
         array_path: Vec<String>,
         index: usize,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "remove_if_empty")]
         remove_if_empty: bool,
     },
     /// Rename `old`→`new` within the table at `parent_path` (carrying the child's
@@ -120,6 +124,7 @@ pub enum EditOp {
     /// re-sorting the parent numerically, and rewriting CAN `transmitter`
     /// references. `error_if_exists` rejects a collision with an existing `new`.
     RenameKey {
+        #[serde(alias = "parent_path")]
         parent_path: Vec<String>,
         old: String,
         new: String,
@@ -127,31 +132,32 @@ pub enum EditOp {
             feature = "ts",
             ts(optional = nullable, type = "{ [key in string]: unknown } | null")
         )]
-        #[serde(default)]
+        #[serde(default, alias = "set_value")]
         set_value: Option<JsonMap>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "managed_keys")]
         managed_keys: Vec<String>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "sort_numeric")]
         sort_numeric: bool,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "update_transmitter_refs")]
         update_transmitter_refs: bool,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "error_if_exists")]
         error_if_exists: bool,
     },
     /// Remove the key at `path` (no-op if absent).
     DeleteAtPath {
         path: Vec<String>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "sort_parent_numeric")]
         sort_parent_numeric: bool,
     },
     /// Insert (or update at `index`) a signal in the `signals` of the frame or
     /// mux case at `owner_path`, in `start_bit` order.
     UpsertSignal {
+        #[serde(alias = "owner_path")]
         owner_path: Vec<String>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
@@ -163,7 +169,7 @@ pub enum EditOp {
         protocol: Protocol,
         key: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
+        #[serde(default, alias = "rename_from")]
         rename_from: Option<String>,
         frame: FrameFields,
     },
@@ -176,6 +182,7 @@ pub enum EditOp {
     },
     /// Create or update the `mux` of the frame or mux case at `owner_path`.
     SetMux {
+        #[serde(alias = "owner_path")]
         owner_path: Vec<String>,
         mux: MuxFields,
     },
@@ -190,6 +197,27 @@ pub enum EditOp {
     },
     SetModbusConfig {
         config: ModbusConfigFields,
+    },
+    /// Create or update the `tunnel` of an existing `[frame.can.<key>]`.
+    SetTunnel {
+        key: String,
+        tunnel: TunnelFields,
+    },
+    /// `[meta.uds]`'s own keys; its tables are kept.
+    SetUdsConfig {
+        config: UdsConfigFields,
+    },
+    /// Set one entry of a `uds` table, the file's or a declared `node`'s, or
+    /// remove it when `entry` is absent.
+    SetUdsEntry {
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        node: Option<String>,
+        table: UdsTableName,
+        key: u32,
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        entry: Option<UdsEntryFields>,
     },
 }
 
@@ -440,7 +468,7 @@ fn apply_op(doc: &mut DocumentMut, op: &EditOp) -> Result<(), String> {
             frame,
         } => typed::add_frame(doc, *protocol, key, frame)?,
         EditOp::SetMux { owner_path, mux } => typed::set_mux(doc, owner_path, mux)?,
-        EditOp::SetMeta { meta } => typed::set_table(doc, ["meta"], meta.record()),
+        EditOp::SetMeta { meta } => typed::set_table(doc, ["meta"], meta.record()?),
         EditOp::SetCanConfig { config } => typed::set_can_config(doc, config)?,
         EditOp::SetSerialConfig { config } => {
             typed::set_table(doc, ["meta", "serial"], config.record()?)
@@ -448,6 +476,14 @@ fn apply_op(doc: &mut DocumentMut, op: &EditOp) -> Result<(), String> {
         EditOp::SetModbusConfig { config } => {
             typed::set_table(doc, ["meta", "modbus"], config.record())
         }
+        EditOp::SetTunnel { key, tunnel } => typed::set_tunnel(doc, key, tunnel)?,
+        EditOp::SetUdsConfig { config } => typed::set_table(doc, ["meta", "uds"], config.record()),
+        EditOp::SetUdsEntry {
+            node,
+            table,
+            key,
+            entry,
+        } => typed::set_uds_entry(doc, node.as_deref(), *table, *key, entry.as_ref())?,
     }
     Ok(())
 }
@@ -653,7 +689,7 @@ fn op_rename_key(
 }
 
 /// On node rename, rewrite the references that point at it: CAN frames carry the
-/// node in `transmitter`, Modbus registers in `node`.
+/// node in `transmitter` and their ISO-TP tunnel's `node`, Modbus registers in `node`.
 fn update_transmitter_references(doc: &mut DocumentMut, old: &str, new: &str) {
     let Some(frame) = doc
         .as_table_mut()
@@ -664,6 +700,17 @@ fn update_transmitter_references(doc: &mut DocumentMut, old: &str, new: &str) {
     };
     rewrite_ref_field(frame.get_mut("can"), "transmitter", old, new);
     rewrite_ref_field(frame.get_mut("modbus"), "node", old, new);
+    rewrite_ref_field(frame.get_mut("uds"), "node", old, new);
+    let can_frames = frame.get_mut("can").and_then(Item::as_table_mut);
+    for (_k, item) in can_frames.into_iter().flat_map(|t| t.iter_mut()) {
+        if let Some(tunnel) = item
+            .as_table_like_mut()
+            .and_then(|frame| frame.get_mut("tunnel"))
+            .and_then(Item::as_table_like_mut)
+        {
+            rewrite_ref(tunnel, "node", old, new);
+        }
+    }
 }
 
 /// Rewrite `field = "old"` → `field = "new"` across every child table of a
@@ -673,11 +720,15 @@ fn rewrite_ref_field(section: Option<&mut Item>, field: &str, old: &str, new: &s
         return;
     };
     for (_k, item) in table.iter_mut() {
-        if let Some(tbl) = item.as_table_mut()
-            && tbl.get(field).and_then(|i| i.as_str()) == Some(old)
-        {
-            tbl.insert(field, toml_edit::value(new));
+        if let Some(tbl) = item.as_table_like_mut() {
+            rewrite_ref(tbl, field, old, new);
         }
+    }
+}
+
+fn rewrite_ref(tbl: &mut dyn TableLike, field: &str, old: &str, new: &str) {
+    if tbl.get(field).and_then(|i| i.as_str()) == Some(old) {
+        tbl.insert(field, toml_edit::value(new));
     }
 }
 
@@ -818,18 +869,30 @@ fn build_inline_table(obj: &JsonMap) -> InlineTable {
     it
 }
 
-/// Masks are conventionally written as hex. `Repr::new_unchecked` is crate-private
-/// in toml_edit, so mint the hex-formatted integer by parsing it back out of a
-/// throwaway document — the parsed value keeps its `0x…` representation.
+/// Masks are conventionally written as hex.
 fn int_value(key: &str, n: i64) -> Value {
-    if (key == "mask" || key == "frame_id_mask")
-        && n >= 0
-        && let Ok(doc) = format!("v = 0x{n:X}").parse::<DocumentMut>()
-        && let Some(v) = doc.as_table().get("v").and_then(Item::as_value)
-    {
-        return v.clone();
+    if (key == "mask" || key == "frame_id_mask") && n >= 0 {
+        return hex_value(n, 0);
     }
     Value::from(n)
+}
+
+/// `n` as a `0x…` literal of at least `digits` upper-case digits.
+/// `Repr::new_unchecked` is crate-private in toml_edit, so mint the
+/// hex-formatted integer by parsing it back out of a throwaway document — the
+/// parsed value keeps its `0x…` representation.
+fn hex_value(n: i64, digits: usize) -> Value {
+    format!("v = 0x{n:0digits$X}")
+        .parse::<DocumentMut>()
+        .ok()
+        .and_then(|doc| doc.as_table().get("v").and_then(Item::as_value).cloned())
+        .map_or_else(
+            || Value::from(n),
+            |mut v| {
+                v.decor_mut().clear();
+                v
+            },
+        )
 }
 
 /// Strip the surrounding quotes a tree path may carry on a key (e.g. `"0x700"`).
@@ -886,6 +949,14 @@ fn get_or_create_table<'a>(parent: &'a mut Table, key: &str, implicit: bool) -> 
         parent.insert(key, Item::Table(t));
     }
     parent.get_mut(key).unwrap().as_table_mut().unwrap()
+}
+
+/// The item at `path`, through standard and inline tables alike. Unlike
+/// `Item::get_mut`, which inserts what it does not find, it adds nothing.
+fn item_at_mut<'a>(doc: &'a mut DocumentMut, path: &[String]) -> Option<&'a mut Item> {
+    path.iter().try_fold(doc.as_item_mut(), |item, seg| {
+        item.as_table_like_mut()?.get_mut(norm(seg))
+    })
 }
 
 fn sort_table_numeric(doc: &mut DocumentMut, path: &[String]) {

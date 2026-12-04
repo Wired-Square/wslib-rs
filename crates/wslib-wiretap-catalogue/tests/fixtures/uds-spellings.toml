@@ -1,0 +1,40 @@
+# Spellings an edit that changes nothing must leave as they are.
+[meta]
+name = "spellings"
+
+[meta.uds]
+session = { 0x03 = { name = "extended" }, 0x02 = { name = "programming", notes = ["Erases the application"] } }
+
+[meta.uds.nrc]
+0xF3 = { name = "Pack too hot" }
+0x80 = { name = "Busy" }
+
+[node]
+BMS = { device_address = 1 }
+PCS = "power conversion"
+
+[frame.can."0x602"]
+length = 8
+tunnel = { protocol = "iso_tp", peer = 0x612, addressing = "normal", carries = "raw", vendor_note = "kept" }
+
+[frame.can.0x1E0.tunnel]
+protocol = "modbus_rtu"
+device_address = 1
+allow_broadcast = false
+
+[frame.uds.routine]
+request = "31 81 02 03"
+side = "request"
+session = [0x03]
+security = 1
+notes = ["Starts balancing"]
+
+[frame.uds.vin]
+node = "PCS"
+name = "vin"
+request = "22f190"
+side = "response"
+
+[frame.uds.log]
+request = "ba01"
+response = "fb 01"

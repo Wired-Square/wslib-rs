@@ -362,11 +362,15 @@ pub(crate) fn validate_uds_frames(root: &toml::Table, errors: &mut Vec<Validatio
         if let Some(response) = table.get("response") {
             match response.as_str().map(hex::parse_bytes) {
                 Some(Ok(bytes)) if !bytes.is_empty() => {
-                    if let Some(name) = frame.uds_request.as_ref().and_then(|r| sid::name(r[0])) {
+                    if let Some(request) = &frame.uds_request
+                        && let Some(name) = sid::name(request[0])
+                        && !shortens_response(request, &bytes)
+                    {
                         report(
                             "response",
                             format!(
-                                "The standard defines how {name} answers; response is for a vendor service"
+                                "The standard defines how {name} answers; response is for a vendor service, or one shorter than the request starting 0x{:02X}",
+                                request[0].wrapping_add(sid::POSITIVE_OFFSET)
                             ),
                         );
                     }
@@ -410,6 +414,13 @@ pub(crate) fn validate_uds_frames(root: &toml::Table, errors: &mut Vec<Validatio
             validate_mux_object(&prefix, mux, errors);
         }
     }
+}
+
+/// A standard service whose positive response does not echo the identifying
+/// bytes, as 0x14's, declares the shorter prefix it starts with.
+fn shortens_response(request: &[u8], response: &[u8]) -> bool {
+    response.len() < request.len()
+        && request[0].checked_add(sid::POSITIVE_OFFSET) == response.first().copied()
 }
 
 /// Each signal's and selector's name and the bit after its last.
@@ -807,7 +818,10 @@ start_bit = 8
 bit_length = 16
 [frame.uds.standard_response]
 request = "22 F1 93"
-response = "62 F1"
+response = "63"
+[frame.uds.longer_response]
+request = "22 F1 94"
+response = "62 F1 94"
 [frame.uds.vendor_response]
 request = "BA 01"
 response = "zz"
@@ -818,7 +832,7 @@ response = "zz"
                 .iter()
                 .filter(|f| f.protocol == Protocol::Uds)
                 .count(),
-            14
+            15
         );
         assert_eq!(
             found(&c, None, &[0x62, 0xF1, 0x92, 0x01, 0x02]).unwrap().0,
@@ -828,6 +842,7 @@ response = "zz"
             findings(text),
             [
                 "frame.uds.empty.request: request names no bytes",
+                "frame.uds.longer_response.response: The standard defines how ReadDataByIdentifier answers; response is for a vendor service, or one shorter than the request starting 0x62",
                 "frame.uds.missing.request: A UDS frame requires request, the hex bytes that identify it",
                 "frame.uds.node_same.request: [frame.uds.node_again] has the same request bytes and side for the same node",
                 "frame.uds.not_hex.request: request must be hex bytes: `G1` is not hex bytes",
@@ -837,7 +852,7 @@ response = "zz"
                 "frame.uds.overrun.security: security must be a level, its seed request's odd sub-function",
                 "frame.uds.response_id.request: 0x62 is a response's service id; request starts with the request's",
                 "frame.uds.same.request: [frame.uds.good] has the same request bytes and side for every ECU",
-                "frame.uds.standard_response.response: The standard defines how ReadDataByIdentifier answers; response is for a vendor service",
+                "frame.uds.standard_response.response: The standard defines how ReadDataByIdentifier answers; response is for a vendor service, or one shorter than the request starting 0x62",
                 "frame.uds.stranger.node: No [node.PCS] is declared",
                 "frame.uds.stranger.side: side must be 'response' or 'request'",
                 "frame.uds.stranger.length: length must be a whole number of bytes, at least 1; leave it out when not known",
@@ -845,6 +860,32 @@ response = "zz"
                 "frame.uds.vendor_response.response: response must be hex bytes, as \"FA 01\"",
             ]
         );
+    }
+
+    #[test]
+    fn a_standard_service_that_does_not_echo_its_request_declares_its_shorter_response() {
+        let text = r#"
+[meta]
+name = "x"
+[frame.uds.clear_all]
+request = "14 FF FF FF"
+response = "54"
+[frame.uds.download]
+request = "34 00 44"
+response = "74"
+[[ frame.uds.download.signals ]]
+name = "LengthFormat"
+start_bit = 0
+bit_length = 8
+"#;
+        assert_eq!(findings(text), Vec::<String>::new());
+        let c = Catalogue::parse(text).unwrap();
+        assert_eq!(found(&c, None, &[0x54]), Some(("clear_all", vec![])));
+        assert_eq!(
+            found(&c, None, &[0x74, 0x20, 0x0F, 0xFF]),
+            Some(("download", vec![0x20, 0x0F, 0xFF]))
+        );
+        assert_eq!(found(&c, None, &[0x14, 0xFF, 0xFF, 0xFF]), None);
     }
 
     #[test]

@@ -4,8 +4,9 @@
 
 use ts_rs::{Config, TS};
 use wslib_wiretap_catalogue::edit::{
-    CanConfigFields, EditOp, FrameFields, HeaderFieldFields, Mask, MetaFields, ModbusConfigFields,
-    MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields,
+    CanConfigFields, EditOp, FrameFields, HeaderFieldFields, HexBytes, Mask, MetaFields,
+    ModbusConfigFields, MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields,
+    TunnelFields, UdsConfigFields, UdsEntryFields, UdsTableName,
 };
 
 fn decl<T: TS>() -> String {
@@ -34,7 +35,13 @@ fn the_field_sets_are_snake_case() {
          extended?: boolean | null, fd?: boolean | null, bus?: number | null, \
          copy?: string | null, mirror_of?: string | null, delimiter?: Array<number>, \
          register_number?: number | null, node_address?: number | null, \
-         register_type?: RegisterType | null, };"
+         register_type?: RegisterType | null, name?: string | null, node?: string | null, \
+         request?: HexBytes | null, side?: UdsSide | null, response?: HexBytes | null, \
+         session?: Array<number>, security?: number | null, };"
+    );
+    assert_eq!(
+        decl::<HexBytes>(),
+        "type HexBytes = Array<number> | string;"
     );
     assert_eq!(
         decl::<MuxFields>(),
@@ -116,6 +123,37 @@ fn every_edit_op_is_tagged_on_op() {
          owner_path: Array<string>, mux: MuxFields, } | { \"op\": \"SetMeta\", \
          meta: MetaFields, } | { \"op\": \"SetCanConfig\", config: CanConfigFields, \
          } | { \"op\": \"SetSerialConfig\", config: SerialConfigFields, \
-         } | { \"op\": \"SetModbusConfig\", config: ModbusConfigFields, };"
+         } | { \"op\": \"SetModbusConfig\", config: ModbusConfigFields, \
+         } | { \"op\": \"SetTunnel\", key: string, tunnel: TunnelFields, \
+         } | { \"op\": \"SetUdsConfig\", config: UdsConfigFields, \
+         } | { \"op\": \"SetUdsEntry\", node?: string | null, table: UdsTableName, \
+         key: number, entry?: UdsEntryFields | null, };"
+    );
+}
+
+#[test]
+fn the_tunnel_and_uds_field_sets_are_camel_case() {
+    assert_eq!(
+        decl::<TunnelFields>(),
+        "type TunnelFields = { protocol: TunnelProtocol, deviceAddress?: number | null, \
+         vendorFunctions?: Array<number>, allowBroadcast?: boolean | null, \
+         peer?: number | null, addressing?: TunnelAddressing | null, \
+         address?: number | null, peerAddress?: number | null, functional?: number | null, \
+         carries?: TunnelPayload | null, node?: string | null, \
+         notes?: string | Array<string> | null, };"
+    );
+    assert_eq!(
+        decl::<UdsConfigFields>(),
+        "type UdsConfigFields = { defaultByteOrder?: Endianness | null, \
+         dtcFormat?: UdsDtcFormat | null, };"
+    );
+    assert_eq!(
+        decl::<UdsTableName>(),
+        "type UdsTableName = \"session\" | \"security\" | \"dtc\" | \"service\" | \"nrc\";"
+    );
+    assert_eq!(
+        decl::<UdsEntryFields>(),
+        "type UdsEntryFields = { name?: string | null, safety?: UdsDeclaredSafety | null, \
+         notes?: string | Array<string> | null, };"
     );
 }

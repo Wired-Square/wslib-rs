@@ -530,9 +530,14 @@ pub struct Frame {
 pub const NAME_KEYED_FRAME_ID: u32 = u32::MAX;
 
 impl Frame {
-    /// Whether this is a serial frame keyed by a name rather than an id.
+    /// Whether `frame_id` is [`NAME_KEYED_FRAME_ID`] for want of an id: a serial
+    /// frame keyed by a name, or a UDS frame identified by more than four bytes.
     pub fn is_keyed_by_name(&self) -> bool {
-        self.protocol == Protocol::Serial && crate::parse::parse_id(&self.key).is_none()
+        match self.protocol {
+            Protocol::Serial => crate::parse::parse_id(&self.key).is_none(),
+            Protocol::Uds => self.frame_id == NAME_KEYED_FRAME_ID,
+            Protocol::Can | Protocol::Modbus => false,
+        }
     }
 
     /// Every directly defined signal: the frame's own, then each mux case's depth first.

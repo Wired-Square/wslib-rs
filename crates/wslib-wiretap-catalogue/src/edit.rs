@@ -30,8 +30,9 @@ use crate::model::Protocol;
 
 mod typed;
 pub use typed::{
-    CanConfigFields, FrameFields, HeaderFieldFields, Mask, MetaFields, ModbusConfigFields,
-    MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields, mux_name,
+    CanConfigFields, FrameFields, HeaderFieldFields, HexBytes, Mask, MetaFields,
+    ModbusConfigFields, MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields,
+    TunnelFields, UdsConfigFields, UdsEntryFields, UdsTableName, mux_name,
 };
 
 type JsonMap = Map<String, Json>;
@@ -190,6 +191,27 @@ pub enum EditOp {
     },
     SetModbusConfig {
         config: ModbusConfigFields,
+    },
+    /// Create or update the `tunnel` of an existing `[frame.can.<key>]`.
+    SetTunnel {
+        key: String,
+        tunnel: TunnelFields,
+    },
+    /// `[meta.uds]`'s own keys; its tables are kept.
+    SetUdsConfig {
+        config: UdsConfigFields,
+    },
+    /// Set one entry of a `uds` table, the file's or a declared `node`'s, or
+    /// remove it when `entry` is absent.
+    SetUdsEntry {
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        node: Option<String>,
+        table: UdsTableName,
+        key: u32,
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        entry: Option<UdsEntryFields>,
     },
 }
 
@@ -440,7 +462,7 @@ fn apply_op(doc: &mut DocumentMut, op: &EditOp) -> Result<(), String> {
             frame,
         } => typed::add_frame(doc, *protocol, key, frame)?,
         EditOp::SetMux { owner_path, mux } => typed::set_mux(doc, owner_path, mux)?,
-        EditOp::SetMeta { meta } => typed::set_table(doc, ["meta"], meta.record()),
+        EditOp::SetMeta { meta } => typed::set_table(doc, ["meta"], meta.record()?),
         EditOp::SetCanConfig { config } => typed::set_can_config(doc, config)?,
         EditOp::SetSerialConfig { config } => {
             typed::set_table(doc, ["meta", "serial"], config.record()?)
@@ -448,6 +470,14 @@ fn apply_op(doc: &mut DocumentMut, op: &EditOp) -> Result<(), String> {
         EditOp::SetModbusConfig { config } => {
             typed::set_table(doc, ["meta", "modbus"], config.record())
         }
+        EditOp::SetTunnel { key, tunnel } => typed::set_tunnel(doc, key, tunnel)?,
+        EditOp::SetUdsConfig { config } => typed::set_table(doc, ["meta", "uds"], config.record()),
+        EditOp::SetUdsEntry {
+            node,
+            table,
+            key,
+            entry,
+        } => typed::set_uds_entry(doc, node.as_deref(), *table, *key, entry.as_ref())?,
     }
     Ok(())
 }
@@ -829,18 +859,30 @@ fn build_inline_table(obj: &JsonMap) -> InlineTable {
     it
 }
 
-/// Masks are conventionally written as hex. `Repr::new_unchecked` is crate-private
-/// in toml_edit, so mint the hex-formatted integer by parsing it back out of a
-/// throwaway document — the parsed value keeps its `0x…` representation.
+/// Masks are conventionally written as hex.
 fn int_value(key: &str, n: i64) -> Value {
-    if (key == "mask" || key == "frame_id_mask")
-        && n >= 0
-        && let Ok(doc) = format!("v = 0x{n:X}").parse::<DocumentMut>()
-        && let Some(v) = doc.as_table().get("v").and_then(Item::as_value)
-    {
-        return v.clone();
+    if (key == "mask" || key == "frame_id_mask") && n >= 0 {
+        return hex_value(n, 0);
     }
     Value::from(n)
+}
+
+/// `n` as a `0x…` literal of at least `digits` upper-case digits.
+/// `Repr::new_unchecked` is crate-private in toml_edit, so mint the
+/// hex-formatted integer by parsing it back out of a throwaway document — the
+/// parsed value keeps its `0x…` representation.
+fn hex_value(n: i64, digits: usize) -> Value {
+    format!("v = 0x{n:0digits$X}")
+        .parse::<DocumentMut>()
+        .ok()
+        .and_then(|doc| doc.as_table().get("v").and_then(Item::as_value).cloned())
+        .map_or_else(
+            || Value::from(n),
+            |mut v| {
+                v.decor_mut().clear();
+                v
+            },
+        )
 }
 
 /// Strip the surrounding quotes a tree path may carry on a key (e.g. `"0x700"`).

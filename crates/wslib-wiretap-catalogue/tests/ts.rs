@@ -350,7 +350,9 @@ fn a_summary_nests_mux_rows_through_their_cases() {
         "type FrameRow = { protocol: Protocol, key: string, frameId?: number | null, \
          name?: string | null, length: number, transmitter?: string | null, \
          bus?: number | null, interval?: Interval | null, notes?: Array<string>, \
-         inheritedFields?: Array<string>, signals: Array<SignalRow>, mux?: MuxRow | null, };"
+         inheritedFields?: Array<string>, signals: Array<SignalRow>, mux?: MuxRow | null, \
+         tunnel?: FrameTunnel | null, udsRequest?: Array<number> | null, \
+         udsSide?: UdsSide | null, udsNode?: string | null, };"
     );
     assert_eq!(
         decl::<MuxRow>(),

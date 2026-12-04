@@ -1,0 +1,90 @@
+# A pack ECU reached over ISO-TP, with its UDS data.
+[meta]
+name = "pack"
+version = 1
+
+[meta.uds]
+default_byte_order = "big"
+dtc_format = "iso14229"
+
+[meta.uds.nrc.0xF3]
+name = "Pack too hot"
+
+[node.BMS]
+
+[node.BMS.uds.session.0x03]
+name = "extended"
+
+[node.BMS.uds.security.0x01]
+name = "service"
+notes = "Seed and key from the service tool"
+
+[node.BMS.uds.dtc.0x0A1F00]
+name = "Pack contactor stuck closed"
+
+[node.BMS.uds.service.0xBA]
+name = "Vendor log read"
+safety = "read_only"
+
+[frame.can.0x602]
+length = 8
+
+[frame.can.0x602.tunnel]
+protocol = "iso_tp"
+peer = "0x612"
+functional = "0x7DF"
+carries = "uds"
+node = "BMS"
+
+[frame.can.0x700]
+length = 1
+
+[[frame.can.0x700.signals]]
+name = "Alive"
+start_bit = 0
+bit_length = 8
+
+[frame.uds.vin]
+node = "BMS"
+request = "22 F1 90"
+length = 17
+
+[[frame.uds.vin.signals]]
+name = "VIN"
+start_bit = 0
+bit_length = 136
+format = "ascii"
+
+[frame.uds.pack_voltage]
+request = "22 01 00"
+length = 2
+
+[[frame.uds.pack_voltage.signals]]
+name = "PackVoltage"
+start_bit = 0
+bit_length = 16
+factor = 0.1
+unit = "V"
+
+[frame.uds.balance_start]
+name = "Balance start"
+node = "BMS"
+request = "31 01 02 03"
+side = "request"
+length = 1
+session = 0x03
+security = 0x01
+
+[[frame.uds.balance_start.signals]]
+name = "Cell"
+start_bit = 0
+bit_length = 8
+
+[frame.uds.clear_all]
+request = "14 FF FF FF"
+response = "54"
+
+[frame.uds.cell_block_7]
+node = "BMS"
+request = "22 04 07"
+notes = "Answers 62 04 07 and 40 bytes. Layout unknown."

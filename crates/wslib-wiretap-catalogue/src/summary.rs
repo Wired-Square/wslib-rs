@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 use toml::Value;
 
 use crate::model::{
-    Catalogue, Confidence, EffectiveDefaults, Endianness, Frame, Mux, Protocol, Signal,
+    Catalogue, Confidence, EffectiveDefaults, Endianness, Frame, FrameTunnel, Mux, Protocol, Signal,
 };
 use crate::mux_case::{CaseRange, compare_mux_case_keys, mux_case_values};
 use crate::parse::{CatalogueError, parse_id};
+use crate::uds_frame::UdsSide;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "CatalogSummary"))]
@@ -86,6 +87,15 @@ pub struct FrameRow {
     pub signals: Vec<SignalRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mux: Option<MuxRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<FrameTunnel>,
+    /// [`Frame::uds_request`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_request: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_side: Option<UdsSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_node: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,6 +259,10 @@ fn frame_row(catalogue: &Catalogue, defaults: &EffectiveDefaults, frame: &Frame)
         inherited_fields: frame.inherited_fields.clone(),
         signals: signal_rows(&frame.signals, byte_order),
         mux: frame.mux.as_ref().map(|m| mux_row(m, byte_order)),
+        tunnel: frame.tunnel.clone(),
+        uds_request: frame.uds_request.clone(),
+        uds_side: frame.uds_side,
+        uds_node: frame.uds_node.clone(),
     }
 }
 
@@ -379,6 +393,54 @@ register_number = 7
         assert_eq!(json["frames"][0]["signals"][0]["byteOrder"], "big");
         assert_eq!(json["counts"]["frames"]["can"], 3);
         assert_eq!(serde_json::from_value::<CatalogueSummary>(json).unwrap(), s);
+    }
+
+    #[test]
+    fn a_uds_row_names_its_request_side_and_node_and_a_tunnel_row_its_tunnel() {
+        let s = summary(
+            r#"
+[meta]
+name = "x"
+[node.BMS]
+[frame.can."0x602".tunnel]
+protocol = "iso_tp"
+peer = "0x612"
+[frame.uds.vin]
+node = "BMS"
+request = "22 F1 90"
+length = 17
+[frame.uds.routine]
+request = "31 01 02 03 04"
+side = "request"
+"#,
+        );
+        let vin = row(&s, "vin");
+        assert_eq!(
+            (
+                vin.uds_request.as_deref(),
+                vin.uds_side,
+                vin.uds_node.as_deref()
+            ),
+            (
+                Some(&[0x22, 0xF1, 0x90][..]),
+                Some(UdsSide::Response),
+                Some("BMS")
+            )
+        );
+        assert_eq!((vin.frame_id, vin.length), (Some(0x22F190), 17));
+        let routine = row(&s, "routine");
+        assert_eq!(
+            (routine.frame_id, routine.uds_side),
+            (None, Some(UdsSide::Request))
+        );
+        let tunnel = row(&s, "0x602").tunnel.as_ref().unwrap();
+        assert_eq!(
+            (tunnel.peer, row(&s, "0x602").uds_request.as_ref()),
+            (Some(0x612), None)
+        );
+        let keys: Vec<_> = s.frames.iter().map(|f| f.key.as_str()).collect();
+        assert_eq!(keys, ["0x602", "vin", "routine"]);
+        assert_eq!(s.counts.frames.uds, 2);
     }
 
     #[test]

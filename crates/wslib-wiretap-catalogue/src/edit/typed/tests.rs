@@ -1119,3 +1119,489 @@ fn a_typed_edit_keeps_an_lf_file_lf() {
     assert!(!out.contains('\r'), "{out:?}");
     assert!(!build(&[meta("new", Protocol::Can)]).contains('\r'));
 }
+
+const ECU: &str = r#"[meta]
+name = "pack"
+
+[node.BMS]
+
+[frame.can.0x602]
+length = 8
+"#;
+
+fn tunnel(fields: TunnelFields) -> EditOp {
+    EditOp::SetTunnel {
+        key: "0x602".into(),
+        tunnel: fields,
+    }
+}
+
+fn isotp() -> TunnelFields {
+    TunnelFields {
+        protocol: TunnelProtocol::IsoTp,
+        device_address: None,
+        vendor_functions: vec![],
+        allow_broadcast: None,
+        peer: Some(0x612),
+        addressing: None,
+        address: None,
+        peer_address: None,
+        functional: None,
+        carries: None,
+        node: None,
+        notes: vec![],
+    }
+}
+
+fn tunnel_text(text: &str) -> &str {
+    text.split_once("[frame.can.0x602.tunnel]\n")
+        .expect("a tunnel")
+        .1
+}
+
+#[test]
+fn an_isotp_tunnel_writes_its_keys_and_leaves_out_the_defaults() {
+    let text = edit(
+        ECU,
+        tunnel(TunnelFields {
+            addressing: Some(TunnelAddressing::Extended),
+            address: Some(0x10),
+            peer_address: Some(0xF1),
+            functional: Some(0x7DF),
+            carries: Some(TunnelPayload::Uds),
+            node: Some(" BMS ".into()),
+            notes: vec!["the pack".into()],
+            device_address: Some(1),
+            ..isotp()
+        }),
+    );
+    assert_eq!(
+        tunnel_text(&text),
+        "protocol = \"iso_tp\"\npeer = \"0x612\"\naddressing = \"extended\"\naddress = 0x10\n\
+         peer_address = 0xF1\nfunctional = \"0x7DF\"\ncarries = \"uds\"\nnode = \"BMS\"\n\
+         notes = \"the pack\"\n"
+    );
+    let channel = assert_clean(&text).isotp_channels().remove(0);
+    assert_eq!(
+        (
+            channel.peer_id,
+            channel.functional_id,
+            channel.node.as_deref()
+        ),
+        (0x612, Some(0x7DF), Some("BMS"))
+    );
+
+    let plain = edit(
+        &text,
+        tunnel(TunnelFields {
+            addressing: Some(TunnelAddressing::Normal),
+            address: Some(0x10),
+            peer_address: Some(0x10),
+            carries: Some(TunnelPayload::Raw),
+            ..isotp()
+        }),
+    );
+    assert_eq!(
+        tunnel_text(&plain),
+        "protocol = \"iso_tp\"\npeer = \"0x612\"\n"
+    );
+    assert_clean(&plain);
+}
+
+#[test]
+fn switching_a_tunnels_protocol_removes_the_other_protocols_keys() {
+    let isotp_text = edit(
+        ECU,
+        tunnel(TunnelFields {
+            addressing: Some(TunnelAddressing::Mixed),
+            address: Some(0x22),
+            ..isotp()
+        }),
+    );
+    let modbus = edit(
+        &isotp_text,
+        tunnel(TunnelFields {
+            protocol: TunnelProtocol::ModbusRtu,
+            device_address: Some(3),
+            vendor_functions: vec![0x41, 0x64],
+            allow_broadcast: Some(true),
+            ..isotp()
+        }),
+    );
+    assert_eq!(
+        tunnel_text(&modbus),
+        "protocol = \"modbus_rtu\"\ndevice_address = 3\nvendor_functions = [0x41, 0x64]\n\
+         allow_broadcast = true\n"
+    );
+    let t = assert_clean(&modbus).frames[0].tunnel.clone().unwrap();
+    assert_eq!(
+        (t.protocol, t.device_address, t.vendor_functions, t.peer),
+        (TunnelProtocol::ModbusRtu, Some(3), vec![0x41, 0x64], None)
+    );
+    let back = edit(&modbus, tunnel(isotp()));
+    assert_eq!(
+        tunnel_text(&back),
+        "protocol = \"iso_tp\"\npeer = \"0x612\"\n"
+    );
+}
+
+#[test]
+fn a_tunnel_edit_keeps_unmodelled_keys_comments_and_an_ids_spelling() {
+    let authored = format!(
+        "{ECU}\n# the BMS answers here\n[frame.can.0x602.tunnel]\nprotocol = \"iso_tp\"\n\
+         peer = 0x612   # the BMS\nfunctional = 2015\nrate = 10\n\n[frame.can.0x700]\nlength = 2\n"
+    );
+    let same = TunnelFields {
+        functional: Some(0x7DF),
+        ..isotp()
+    };
+    assert_eq!(edit(&authored, tunnel(same)), authored);
+    let edited = edit(
+        &authored,
+        tunnel(TunnelFields {
+            peer: Some(0x613),
+            ..isotp()
+        }),
+    );
+    assert_eq!(
+        edited,
+        authored
+            .replace("peer = 0x612   # the BMS", "peer = \"0x613\"   # the BMS")
+            .replace("functional = 2015\n", "")
+    );
+}
+
+#[test]
+fn a_tunnel_needs_its_frame() {
+    assert_eq!(
+        said(apply_edit("[meta]\nname = \"d\"\n", tunnel(isotp()))),
+        Err("frame '0x602' does not exist".to_string())
+    );
+}
+
+fn uds_frame(key: &str, fields: FrameFields) -> EditOp {
+    frame(Protocol::Uds, key, fields)
+}
+
+fn request(text: &str) -> FrameFields {
+    FrameFields {
+        request: Some(HexBytes::Text(text.into())),
+        ..Default::default()
+    }
+}
+
+fn uds_text<'a>(text: &'a str, key: &str) -> &'a str {
+    let header = format!("[frame.uds.{key}]\n");
+    let body = text.split_once(&header).expect("the frame").1;
+    body.split("\n[").next().unwrap()
+}
+
+#[test]
+fn a_uds_frame_writes_its_request_and_response_in_one_spelling() {
+    let text = edit(
+        ECU,
+        EditOp::AddFrame {
+            protocol: Protocol::Uds,
+            key: "balance".into(),
+            frame: FrameFields {
+                name: Some("Balance cells".into()),
+                node: Some("BMS".into()),
+                side: Some(UdsSide::Request),
+                length: Some(1),
+                session: vec![0x03, 0x60],
+                security: Some(0x01),
+                notes: vec!["Cell index".into()],
+                interval_ms: Some(100),
+                transmitter: Some("BMS".into()),
+                ..request("0x31,0x01 0203")
+            },
+        },
+    );
+    assert_eq!(
+        uds_text(&text, "balance"),
+        "name = \"Balance cells\"\nnode = \"BMS\"\nrequest = \"31 01 02 03\"\nside = \"request\"\n\
+         length = 1\nsession = [0x03, 0x60]\nsecurity = 0x01\nnotes = \"Cell index\"\n"
+    );
+    let f = assert_clean(&text)
+        .frame_by_key(Protocol::Uds, "balance")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        (f.uds_request, f.uds_side, f.uds_sessions, f.uds_security),
+        (
+            Some(vec![0x31, 0x01, 0x02, 0x03]),
+            Some(UdsSide::Request),
+            vec![0x03, 0x60],
+            Some(1)
+        )
+    );
+
+    let vendor = edit(
+        ECU,
+        uds_frame(
+            "log",
+            FrameFields {
+                name: Some("log".into()),
+                response: Some(HexBytes::Bytes(vec![0xfb])),
+                session: vec![0x03],
+                side: Some(UdsSide::Response),
+                ..request("ba01")
+            },
+        ),
+    );
+    assert_eq!(
+        uds_text(&vendor, "log"),
+        "request = \"BA 01\"\nresponse = \"FB\"\nsession = 0x03\n"
+    );
+    assert_clean(&vendor);
+}
+
+#[test]
+fn a_uds_frame_update_removes_what_it_leaves_unset_and_keeps_the_rest() {
+    let authored = format!(
+        "{ECU}\n[frame.uds.vin]\n# the VIN\nnode = \"BMS\"\nrequest = \"22F190\"  # DID 0xF190\n\
+         length = 17\nsecurity = 0x01\nsupplier = \"x\"\n\n[[ frame.uds.vin.signals ]]\n\
+         name = \"VIN\"\nstart_bit = 0\nbit_length = 136\nformat = \"ascii\"\n\n\
+         [frame.uds.other]\nrequest = \"22 01 00\"\n"
+    );
+    let edited = edit(
+        &authored,
+        uds_frame(
+            "vin",
+            FrameFields {
+                node: Some("BMS".into()),
+                length: Some(17),
+                ..request("22 F1 90")
+            },
+        ),
+    );
+    assert_eq!(
+        edited,
+        authored
+            .replace("\"22F190\"", "\"22 F1 90\"")
+            .replace("security = 0x01\n", "")
+    );
+    let c = assert_clean(&edited);
+    assert_eq!(
+        c.frame_by_key(Protocol::Uds, "vin").unwrap().signals.len(),
+        1
+    );
+}
+
+#[test]
+fn a_uds_frame_needs_a_request_of_hex_bytes() {
+    let on = |fields| said(apply_edit(ECU, uds_frame("x", fields)));
+    let refusal = "A UDS frame requires request, the hex bytes that identify it";
+    assert_eq!(on(FrameFields::default()), Err(refusal.to_string()));
+    assert_eq!(on(request(" ")), Err(refusal.to_string()));
+    assert_eq!(
+        on(request("22 G1")),
+        Err("request must be hex bytes: `G1` is not hex bytes".to_string())
+    );
+    assert_eq!(
+        on(FrameFields {
+            response: Some(HexBytes::Text("zz".into())),
+            ..request("BA")
+        }),
+        Err("response must be hex bytes: `zz` is not hex bytes".to_string())
+    );
+}
+
+#[test]
+fn a_uds_frame_takes_signals_and_a_mux_through_their_ops() {
+    let owner = ["frame", "uds", "status"];
+    let text = apply_edits(
+        ECU,
+        &[
+            uds_frame("status", request("22 01 00")),
+            mux(&owner, "", 0, 8),
+            put(&["frame", "uds", "status", "mux", "1"], sig("Volts", 8, 16)),
+            put(&owner, sig("Kind", 0, 8)),
+        ],
+    )
+    .unwrap();
+    let c = assert_clean(&text);
+    let f = c.frame_by_key(Protocol::Uds, "status").unwrap();
+    assert_eq!(
+        f.mux.as_ref().unwrap().name.as_deref(),
+        Some("mux_status_0_8")
+    );
+    assert_eq!(f.own_signals().len(), 2);
+}
+
+#[test]
+fn a_catalogue_never_defaults_to_uds_frames() {
+    assert_eq!(
+        said(apply_edit(ECU, meta("pack", Protocol::Uds))),
+        Err("A UDS frame is never a catalogue's own protocol".to_string())
+    );
+}
+
+fn uds_entry(
+    node: Option<&str>,
+    table: UdsTableName,
+    key: u32,
+    entry: Option<UdsEntryFields>,
+) -> EditOp {
+    EditOp::SetUdsEntry {
+        node: node.map(str::to_string),
+        table,
+        key,
+        entry,
+    }
+}
+
+fn named(name: &str) -> Option<UdsEntryFields> {
+    Some(UdsEntryFields {
+        name: Some(name.into()),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn uds_config_owns_its_two_keys_and_keeps_its_tables() {
+    let authored = "[meta]\nname = \"d\"\n\n[meta.uds]\ndtc_format = \"j2012\"\nrate = 1\n\n\
+                    [meta.uds.session.0x03]\nname = \"extended\"\n";
+    let set = |config| edit(authored, EditOp::SetUdsConfig { config });
+    let edited = set(UdsConfigFields {
+        default_byte_order: Some(Endianness::Little),
+        dtc_format: None,
+    });
+    assert_eq!(
+        edited,
+        authored.replace(
+            "dtc_format = \"j2012\"\nrate = 1\n",
+            "rate = 1\ndefault_byte_order = \"little\"\n"
+        )
+    );
+    let c = assert_clean(&edited);
+    assert_eq!(c.effective_defaults.uds_byte_order, Endianness::Little);
+    assert_eq!(c.uds.unwrap().tables.sessions.len(), 1);
+    let same = UdsConfigFields {
+        dtc_format: Some(DtcFormat::J2012),
+        ..Default::default()
+    };
+    assert_eq!(set(same), authored);
+}
+
+#[test]
+fn a_uds_entry_is_set_updated_and_removed_in_the_files_or_a_nodes_table() {
+    let text = apply_edits(
+        ECU,
+        &[
+            uds_entry(None, UdsTableName::Session, 0x60, named("vendor")),
+            uds_entry(None, UdsTableName::Session, 0x03, named("extended")),
+            uds_entry(None, UdsTableName::Dtc, 0x0A1F00, named("Contactor stuck")),
+            uds_entry(
+                Some("BMS"),
+                UdsTableName::Service,
+                0xBA,
+                Some(UdsEntryFields {
+                    name: Some("Log read".into()),
+                    safety: Some(DeclaredSafety::new(wslib_uds::Safety::ReadOnly)),
+                    notes: vec!["vendor".into()],
+                }),
+            ),
+            uds_entry(Some("BMS"), UdsTableName::Security, 0x01, named("service")),
+            uds_entry(Some("BMS"), UdsTableName::Nrc, 0xF3, named("Too hot")),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        text,
+        "[meta]\nname = \"pack\"\n\n[meta.uds.session.0x03]\nname = \"extended\"\n\n\
+         [meta.uds.session.0x60]\nname = \"vendor\"\n\n[meta.uds.dtc.0x0A1F00]\n\
+         name = \"Contactor stuck\"\n\n[node.BMS]\n\n[node.BMS.uds.service.0xBA]\n\
+         name = \"Log read\"\nsafety = \"read_only\"\nnotes = \"vendor\"\n\n\
+         [node.BMS.uds.security.0x01]\nname = \"service\"\n\n[node.BMS.uds.nrc.0xF3]\n\
+         name = \"Too hot\"\n\n[frame.can.0x602]\nlength = 8\n"
+    );
+    let c = assert_clean(&text);
+    assert_eq!(
+        c.uds_service(Some("BMS"), 0xBA)
+            .and_then(|s| s.safety)
+            .map(DeclaredSafety::class),
+        Some(wslib_uds::Safety::ReadOnly)
+    );
+    assert_eq!(
+        c.uds_session(None, 0x03).unwrap().name.as_deref(),
+        Some("extended")
+    );
+
+    let updated = apply_edits(
+        &text,
+        &[
+            uds_entry(Some("BMS"), UdsTableName::Service, 0xBA, named("Log read")),
+            uds_entry(Some("BMS"), UdsTableName::Nrc, 0xF3, None),
+            uds_entry(None, UdsTableName::Session, 0x03, None),
+        ],
+    )
+    .unwrap();
+    assert!(
+        updated.contains("[node.BMS.uds.service.0xBA]\nname = \"Log read\"\n\n"),
+        "{updated}"
+    );
+    assert!(
+        !updated.contains("nrc") && !updated.contains("0x03"),
+        "{updated}"
+    );
+    assert_clean(&updated);
+}
+
+#[test]
+fn a_uds_entry_folds_another_spelling_of_its_key_and_keeps_what_it_does_not_model() {
+    let authored = "[meta]\nname = \"d\"\n\n# sessions\n[meta.uds.session.\"3\"]\nname = \"old\"\n\
+                    timeout_ms = 5000\n\n[meta.uds.session.0x60]\nname = \"vendor\"\n";
+    let edited = edit(
+        authored,
+        uds_entry(None, UdsTableName::Session, 3, named("extended")),
+    );
+    assert_eq!(
+        edited,
+        authored
+            .replace("session.\"3\"", "session.0x03")
+            .replace("\"old\"", "\"extended\"")
+    );
+    let c = assert_clean(&edited);
+    assert_eq!(c.uds.unwrap().tables.sessions.len(), 2);
+    let same = edit(
+        authored,
+        uds_entry(None, UdsTableName::Session, 0x60, named("vendor")),
+    );
+    assert_eq!(same, authored);
+}
+
+#[test]
+fn a_uds_entry_the_table_cannot_hold_is_refused() {
+    let on = |node, table, key, entry| said(apply_edit(ECU, uds_entry(node, table, key, entry)));
+    assert_eq!(
+        on(None, UdsTableName::Security, 2, named("key")),
+        Err(
+            "a security level is its seed request's sub-function, odd and 0x01 to 0x7F".to_string()
+        )
+    );
+    assert_eq!(
+        on(None, UdsTableName::Service, 0x22, named("ours")),
+        Err("only a vendor service is declared: a byte the standard does not define as a service id".to_string())
+    );
+    assert_eq!(
+        on(Some("PCS"), UdsTableName::Session, 3, named("x")),
+        Err("No [node.PCS] is declared".to_string())
+    );
+    assert_eq!(
+        on(
+            None,
+            UdsTableName::Nrc,
+            0xF3,
+            Some(UdsEntryFields {
+                safety: Some(DeclaredSafety::new(wslib_uds::Safety::ReadOnly)),
+                ..Default::default()
+            })
+        ),
+        Err("safety is declared only for a vendor service".to_string())
+    );
+    assert_eq!(
+        on(None, UdsTableName::Session, 3, None),
+        Ok(ECU.to_string())
+    );
+}

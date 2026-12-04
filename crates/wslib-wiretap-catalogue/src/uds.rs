@@ -248,13 +248,19 @@ fn vendor_service(key: u32) -> Option<u8> {
 }
 
 fn parse_safety(s: &str) -> Option<DeclaredSafety> {
-    let class = match s {
-        "read_only" => Safety::ReadOnly,
-        "state_changing" => Safety::StateChanging,
-        "destructive" => Safety::Destructive,
-        _ => return None,
-    };
-    Some(DeclaredSafety(class))
+    [Safety::ReadOnly, Safety::StateChanging, Safety::Destructive]
+        .into_iter()
+        .find(|&class| safety_tag(class) == s)
+        .map(DeclaredSafety)
+}
+
+/// A class as a catalogue file writes it.
+pub(crate) fn safety_tag(class: Safety) -> &'static str {
+    match class {
+        Safety::ReadOnly => "read_only",
+        Safety::StateChanging => "state_changing",
+        Safety::Destructive => "destructive",
+    }
 }
 
 fn parse_dtc_format(s: &str) -> Option<DtcFormat> {
@@ -268,7 +274,7 @@ fn parse_dtc_format(s: &str) -> Option<DtcFormat> {
 /// A table, whether a key fits it, and the rule a key that does not breaks.
 type KeyRule = (&'static str, fn(u32) -> bool, &'static str);
 
-const TABLES: [KeyRule; 5] = [
+pub(crate) const TABLES: [KeyRule; 5] = [
     (
         "session",
         |k| sub_function(k).is_some(),

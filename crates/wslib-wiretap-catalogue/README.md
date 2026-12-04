@@ -17,13 +17,13 @@ for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
 }
 ```
 
-- `Catalogue::parse` resolves the three frame sections into one model: mirror
+- `Catalogue::parse` resolves the four frame sections into one model: mirror
   and copy inheritance, header-field masks, mux trees, and the Modbus authoring
   shorthands through `wslib_modbus::ModbusManifest`.
 - `validate::validate` returns `{ field, message }` findings. `[meta]` and
   `[frame.modbus]` are `wslib_modbus::validate`'s, so their messages say
-  "Catalogue"; the CAN and serial rules are this crate's. The granular
-  `validate_*_fields` check one form's fields.
+  "Catalogue"; the CAN, serial, tunnel and UDS rules are this crate's. The
+  granular `validate_*_fields` check one form's fields.
 - `decode`: bytes to signal values, 1 to 64 bits signed or unsigned (to 2048
   for text), scaled exactly, in either byte and word order, through enum, hex,
   text and Unix-time formats and nested mux selection.
@@ -55,7 +55,10 @@ for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
   could not frame.
 - `edit::apply_edit` and `apply_edits`: in-place edits through `toml_edit`
   that keep comments and formatting; `migrate::migrate` brings a catalogue's
-  text to the current schema.
+  text to the current schema. The typed ops (`SetFrame`, `UpsertSignal`,
+  `SetTunnel`, `SetUdsEntry` and the rest) take form values and own the keys
+  they model: one left unset is removed, and one they do not model is never
+  touched.
 - `mirror::MirrorTracker`: does a mirrored frame still agree with its source?
 - `summary::CatalogueSummary`: counts and resolved per-frame rows for a report.
 - `dbc`: import a `.dbc` and export one, extended (`SG_MUL_VAL_`) and
@@ -65,7 +68,8 @@ for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
 - `byte_name` and `parse_byte_name`: the name a field cut without a catalogue
   is saved under.
 
-The TOML format is unchanged from the catalogues already written.
+Catalogues already written read and write unchanged, byte for byte.
+`tests/fixtures/uds.toml` shows the ISO-TP tunnel and UDS keys 0.5.0 adds.
 
 The off-by-default `ts` feature derives `ts_rs::TS` on every public serde type,
 under the names consumers already import: `Catalogue` as `Catalog`,

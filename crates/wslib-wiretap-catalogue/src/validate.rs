@@ -7,7 +7,8 @@ use toml::Value;
 
 use crate::isotp::resolve;
 use crate::model::{
-    Catalogue, Endianness, FrameChecksum, TunnelAddressing, TunnelPayload, ValidationError,
+    Catalogue, Endianness, FrameChecksum, IsoTpTunnelAddressing, IsoTpTunnelPayload,
+    ValidationError,
 };
 use crate::parse::{
     MAX_PRECISION, can_id, header_position, parse_checksum, parse_id, parse_tunnel_addressing,
@@ -465,7 +466,7 @@ fn validate_isotp_tunnel(prefix: &str, table: &toml::Table, errors: &mut Vec<Val
             "addressing",
             "addressing must be 'normal', 'extended' or 'mixed'",
         ),
-        Some(Some(TunnelAddressing::Extended | TunnelAddressing::Mixed)) => {
+        Some(Some(IsoTpTunnelAddressing::Extended | IsoTpTunnelAddressing::Mixed)) => {
             if !table.contains_key("address") {
                 report(
                     "address",
@@ -473,7 +474,7 @@ fn validate_isotp_tunnel(prefix: &str, table: &toml::Table, errors: &mut Vec<Val
                 );
             }
         }
-        None | Some(Some(TunnelAddressing::Normal)) => {
+        None | Some(Some(IsoTpTunnelAddressing::Normal)) => {
             for key in ["address", "peer_address"]
                 .into_iter()
                 .filter(|k| table.contains_key(*k))
@@ -491,7 +492,7 @@ fn validate_isotp_tunnel(prefix: &str, table: &toml::Table, errors: &mut Vec<Val
         .map(|v| v.as_str().and_then(parse_tunnel_payload))
     {
         Some(None) => report("carries", "carries must be 'raw' or 'uds'"),
-        Some(Some(TunnelPayload::Uds)) if !table.contains_key("node") => {
+        Some(Some(IsoTpTunnelPayload::Uds)) if !table.contains_key("node") => {
             report("node", "A tunnel that carries UDS requires a node")
         }
         _ => {}

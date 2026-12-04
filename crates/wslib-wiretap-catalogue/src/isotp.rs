@@ -3,7 +3,9 @@
 
 use wslib_isotp::{Addressing, FdLength, FrameFormat, Framing, IsoTpTap, TapConfig};
 
-use crate::model::{Catalogue, Frame, Protocol, TunnelAddressing, TunnelPayload, TunnelProtocol};
+use crate::model::{
+    Catalogue, Frame, IsoTpTunnelAddressing, IsoTpTunnelPayload, Protocol, TunnelProtocol,
+};
 use crate::validate::no_such_node;
 
 /// `wslib_uds::MAX_MESSAGE_BYTES`, so a tunnel reads every message a UDS
@@ -28,7 +30,7 @@ pub struct IsoTpChannel {
     /// The tester's framing: its addressing's `tx` byte leads the requests and
     /// `rx` the peer's frames.
     pub framing: Framing,
-    pub carries: TunnelPayload,
+    pub carries: IsoTpTunnelPayload,
     pub node: Option<String>,
 }
 
@@ -156,13 +158,15 @@ fn channel(frame: &Frame) -> Option<IsoTpChannel> {
         let tx = tunnel.address?;
         Some((tx, tunnel.peer_address.unwrap_or(tx)))
     };
-    let addressing = match tunnel.addressing.unwrap_or(TunnelAddressing::Normal) {
-        TunnelAddressing::Normal => Addressing::Normal,
-        TunnelAddressing::Extended => bytes().map(|(tx, rx)| Addressing::Extended { tx, rx })?,
-        TunnelAddressing::Mixed => bytes().map(|(tx, rx)| Addressing::Mixed { tx, rx })?,
+    let addressing = match tunnel.addressing.unwrap_or(IsoTpTunnelAddressing::Normal) {
+        IsoTpTunnelAddressing::Normal => Addressing::Normal,
+        IsoTpTunnelAddressing::Extended => {
+            bytes().map(|(tx, rx)| Addressing::Extended { tx, rx })?
+        }
+        IsoTpTunnelAddressing::Mixed => bytes().map(|(tx, rx)| Addressing::Mixed { tx, rx })?,
     };
-    let carries = tunnel.carries.unwrap_or(TunnelPayload::Raw);
-    if carries == TunnelPayload::Uds && tunnel.node.is_none() {
+    let carries = tunnel.carries.unwrap_or(IsoTpTunnelPayload::Raw);
+    if carries == IsoTpTunnelPayload::Uds && tunnel.node.is_none() {
         return None;
     }
     // A receiver reads a CAN FD frame of any length; the length sets only what it sends.
@@ -325,7 +329,7 @@ protocol = "modbus_rtu"
             fd.framing.addressing,
             Addressing::Mixed { tx: 0x33, rx: 0x33 }
         );
-        assert_eq!(fd.carries, TunnelPayload::Raw);
+        assert_eq!(fd.carries, IsoTpTunnelPayload::Raw);
 
         let uds = &channels[1];
         assert_eq!(
@@ -336,7 +340,7 @@ protocol = "modbus_rtu"
         assert_eq!(uds.framing.addressing, Addressing::Normal);
         assert_eq!(
             (uds.carries, uds.node.as_deref()),
-            (TunnelPayload::Uds, Some("BMS"))
+            (IsoTpTunnelPayload::Uds, Some("BMS"))
         );
 
         assert_eq!(

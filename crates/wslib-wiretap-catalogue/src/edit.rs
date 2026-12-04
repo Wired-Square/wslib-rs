@@ -30,9 +30,9 @@ use crate::model::Protocol;
 
 mod typed;
 pub use typed::{
-    CanConfigFields, FrameFields, HeaderFieldFields, HexBytes, Mask, MetaFields,
-    ModbusConfigFields, MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields,
-    TunnelFields, UdsConfigFields, UdsEntryFields, UdsTableName, mux_name,
+    CanConfigFields, FrameFields, HeaderFieldFields, Mask, MetaFields, ModbusConfigFields,
+    MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields, TunnelFields,
+    UdsConfigFields, UdsEntryFields, UdsHexBytes, UdsTableName, mux_name,
 };
 
 type JsonMap = Map<String, Json>;

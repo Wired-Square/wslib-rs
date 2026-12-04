@@ -204,19 +204,19 @@ impl TunnelProtocol {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
-pub enum TunnelAddressing {
+pub enum IsoTpTunnelAddressing {
     Normal,
     Extended,
     Mixed,
 }
 
-impl TunnelAddressing {
+impl IsoTpTunnelAddressing {
     /// As a catalogue file writes it.
     pub(crate) fn toml_name(self) -> &'static str {
         match self {
-            TunnelAddressing::Normal => "normal",
-            TunnelAddressing::Extended => "extended",
-            TunnelAddressing::Mixed => "mixed",
+            IsoTpTunnelAddressing::Normal => "normal",
+            IsoTpTunnelAddressing::Extended => "extended",
+            IsoTpTunnelAddressing::Mixed => "mixed",
         }
     }
 }
@@ -225,7 +225,7 @@ impl TunnelAddressing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
-pub enum TunnelPayload {
+pub enum IsoTpTunnelPayload {
     /// Messages nothing decodes.
     Raw,
     /// UDS, decoded by the tunnel's `node`.
@@ -263,7 +263,7 @@ pub struct FrameTunnel {
     pub peer: Option<u32>,
     /// ISO-TP: normal when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub addressing: Option<TunnelAddressing>,
+    pub addressing: Option<IsoTpTunnelAddressing>,
     /// ISO-TP: the address byte the requests carry, for extended or mixed addressing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<u8>,
@@ -275,7 +275,7 @@ pub struct FrameTunnel {
     pub functional: Option<u32>,
     /// ISO-TP: raw when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub carries: Option<TunnelPayload>,
+    pub carries: Option<IsoTpTunnelPayload>,
     /// ISO-TP: the `[node.<name>]` whose UDS data decodes these messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
@@ -860,6 +860,8 @@ pub struct Catalogue {
     pub modbus: Option<ModbusConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uds: Option<UdsConfig>,
+    /// Every frame, UDS ones too, whose `frame_id` is no bus id: see
+    /// [`Catalogue::bus_frames`].
     #[serde(default)]
     pub frames: Vec<Frame>,
     /// Network nodes/peers from the `[node]` table, in key order.

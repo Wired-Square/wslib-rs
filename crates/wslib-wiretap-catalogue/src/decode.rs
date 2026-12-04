@@ -804,6 +804,15 @@ bit_length = 8
     }
 
     #[test]
+    fn a_bus_id_never_decodes_as_a_uds_frame() {
+        let mut c = parse(crate::parse::tests::BUS_ID_AND_UDS_REQUEST);
+        let d = decode_by_id(&c, 0x22F190, &[5]).expect("decodes");
+        assert_eq!(decoded(&d, "Bus").value, 5.0);
+        c.protocol = Protocol::Uds;
+        assert!(decode_by_id(&c, 0x22F190, &[5]).is_none());
+    }
+
+    #[test]
     fn serial_header_fields_from_bytes() {
         let c = parse(
             r#"

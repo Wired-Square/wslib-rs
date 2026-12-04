@@ -4,9 +4,9 @@
 
 use ts_rs::{Config, TS};
 use wslib_wiretap_catalogue::edit::{
-    CanConfigFields, EditOp, FrameFields, HeaderFieldFields, HexBytes, Mask, MetaFields,
-    ModbusConfigFields, MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields,
-    TunnelFields, UdsConfigFields, UdsEntryFields, UdsTableName,
+    CanConfigFields, EditOp, FrameFields, HeaderFieldFields, Mask, MetaFields, ModbusConfigFields,
+    MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields, TunnelFields,
+    UdsConfigFields, UdsEntryFields, UdsHexBytes, UdsTableName,
 };
 
 fn decl<T: TS>() -> String {
@@ -36,12 +36,12 @@ fn the_field_sets_are_camel_case() {
          copy?: string | null, mirrorOf?: string | null, delimiter?: Array<number>, \
          registerNumber?: number | null, nodeAddress?: number | null, \
          registerType?: RegisterType | null, name?: string | null, node?: string | null, \
-         request?: HexBytes | null, side?: UdsSide | null, response?: HexBytes | null, \
+         request?: UdsHexBytes | null, side?: UdsSide | null, response?: UdsHexBytes | null, \
          session?: Array<number>, security?: number | null, };"
     );
     assert_eq!(
-        decl::<HexBytes>(),
-        "type HexBytes = Array<number> | string;"
+        decl::<UdsHexBytes>(),
+        "type UdsHexBytes = Array<number> | string;"
     );
     assert_eq!(
         decl::<MuxFields>(),
@@ -137,9 +137,9 @@ fn the_tunnel_and_uds_field_sets_are_camel_case() {
         decl::<TunnelFields>(),
         "type TunnelFields = { protocol: TunnelProtocol, deviceAddress?: number | null, \
          vendorFunctions?: Array<number>, allowBroadcast?: boolean | null, \
-         peer?: number | null, addressing?: TunnelAddressing | null, \
+         peer?: number | null, addressing?: IsoTpTunnelAddressing | null, \
          address?: number | null, peerAddress?: number | null, functional?: number | null, \
-         carries?: TunnelPayload | null, node?: string | null, \
+         carries?: IsoTpTunnelPayload | null, node?: string | null, \
          notes?: string | Array<string> | null, };"
     );
     assert_eq!(

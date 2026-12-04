@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde_json::json;
 use wslib_wiretap_catalogue::dbc::render_catalogue_as_dbc;
 use wslib_wiretap_catalogue::edit::{
-    EditOp, FrameFields, HexBytes, TunnelFields, UdsConfigFields, UdsEntryFields, UdsTableName,
+    EditOp, FrameFields, TunnelFields, UdsConfigFields, UdsEntryFields, UdsHexBytes, UdsTableName,
     apply_edits,
 };
 use wslib_wiretap_catalogue::migrate::migrate;
@@ -115,9 +115,9 @@ fn what_it_holds(c: &Catalogue) -> Vec<EditOp> {
                 frame: FrameFields {
                     name: f.name.clone(),
                     node: f.uds_node.clone(),
-                    request: f.uds_request.clone().map(HexBytes::Bytes),
+                    request: f.uds_request.clone().map(UdsHexBytes::Bytes),
                     side: f.uds_side,
-                    response: f.uds_response.clone().map(HexBytes::Bytes),
+                    response: f.uds_response.clone().map(UdsHexBytes::Bytes),
                     length: (f.length > 0).then_some(f.length),
                     session: f.uds_sessions.clone(),
                     security: f.uds_security,

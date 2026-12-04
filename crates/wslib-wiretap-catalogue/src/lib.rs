@@ -36,9 +36,9 @@ pub use layout::{FrameLayout, LayoutRange, RangeKind, frame_layout};
 pub use mirror::{MirrorTracker, MirrorVerdict};
 pub use model::{
     CanConfig, Catalogue, Confidence, DisplayHint, EffectiveDefaults, Endianness, Frame,
-    FrameTunnel, FunctionCode, HeaderField, Meta, ModbusConfig, Mux, MuxCase, NAME_KEYED_FRAME_ID,
-    Protocol, RegisterType, SerialConfig, Signal, SignalFormat, TunnelAddressing, TunnelPayload,
-    TunnelProtocol, UnknownRegisterType, ValidationError, WriteBank,
+    FrameTunnel, FunctionCode, HeaderField, IsoTpTunnelAddressing, IsoTpTunnelPayload, Meta,
+    ModbusConfig, Mux, MuxCase, NAME_KEYED_FRAME_ID, Protocol, RegisterType, SerialConfig, Signal,
+    SignalFormat, TunnelProtocol, UnknownRegisterType, ValidationError, WriteBank,
 };
 pub use mux_case::{CaseRange, compare_mux_case_keys, is_mux_case_key, mux_case_values};
 pub use parse::{CatalogueError, RtuRules, RtuRulesError, rtu_rules};

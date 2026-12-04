@@ -18,8 +18,8 @@ use super::{
     numeric_key_compare, op_upsert_frame, table_exists,
 };
 use crate::model::{
-    Catalogue, Confidence, DisplayHint, EffectiveDefaults, Endianness, Frame, Protocol,
-    RegisterType, TunnelAddressing, TunnelPayload, TunnelProtocol, header_mask,
+    Catalogue, Confidence, DisplayHint, EffectiveDefaults, Endianness, Frame,
+    IsoTpTunnelAddressing, IsoTpTunnelPayload, Protocol, RegisterType, TunnelProtocol, header_mask,
 };
 use crate::parse::{declares_node, parse_id, parse_tunnel_addressing, parse_tunnel_payload};
 use crate::uds::{DeclaredSafety, DtcFormat, is_security_level, is_session, rule, safety_tag};
@@ -122,10 +122,10 @@ pub struct FrameFields {
     pub node: Option<String>,
     /// Required: the bytes the answer echoes. Written as upper-case hex pairs
     /// separated by spaces, as is `response`.
-    pub request: Option<HexBytes>,
+    pub request: Option<UdsHexBytes>,
     /// Not written when `response`.
     pub side: Option<UdsSide>,
-    pub response: Option<HexBytes>,
+    pub response: Option<UdsHexBytes>,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub session: Vec<u8>,
     pub security: Option<u8>,
@@ -135,17 +135,17 @@ pub struct FrameFields {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(untagged)]
-pub enum HexBytes {
+pub enum UdsHexBytes {
     Bytes(Vec<u8>),
     Text(String),
 }
 
-impl HexBytes {
+impl UdsHexBytes {
     /// `None` when there are none.
     fn bytes(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
         let bytes = match self {
-            HexBytes::Bytes(bytes) => bytes.clone(),
-            HexBytes::Text(text) => {
+            UdsHexBytes::Bytes(bytes) => bytes.clone(),
+            UdsHexBytes::Text(text) => {
                 hex::parse_bytes(text).map_err(|e| format!("{key} must be hex bytes: {e}"))?
             }
         };
@@ -173,7 +173,7 @@ pub struct TunnelFields {
     pub peer: Option<u32>,
     /// Not written when normal.
     #[serde(default)]
-    pub addressing: Option<TunnelAddressing>,
+    pub addressing: Option<IsoTpTunnelAddressing>,
     /// Not written with normal addressing.
     #[serde(default)]
     pub address: Option<u8>,
@@ -184,7 +184,7 @@ pub struct TunnelFields {
     pub functional: Option<u32>,
     /// Not written when raw.
     #[serde(default)]
-    pub carries: Option<TunnelPayload>,
+    pub carries: Option<IsoTpTunnelPayload>,
     #[serde(default)]
     pub node: Option<String>,
     #[cfg_attr(
@@ -774,7 +774,7 @@ impl FrameFields {
     /// Refuses what `validate` reports of these keys. A value `existing`
     /// already holds keeps its spelling.
     fn uds_record(&self, key: &str, existing: &dyn TableLike) -> Result<Record, String> {
-        let bytes = |field: &Option<HexBytes>, key| {
+        let bytes = |field: &Option<UdsHexBytes>, key| {
             field
                 .as_ref()
                 .map(|b| b.bytes(key))
@@ -922,7 +922,7 @@ impl TunnelFields {
         let modbus = !isotp;
         let addressing = self
             .addressing
-            .filter(|a| isotp && *a != TunnelAddressing::Normal);
+            .filter(|a| isotp && *a != IsoTpTunnelAddressing::Normal);
         let address = self.address.filter(|_| addressing.is_some());
         let id = |key, id: Option<u32>| match id.filter(|_| isotp) {
             Some(id) => kept(
@@ -963,9 +963,9 @@ impl TunnelFields {
                     |old| {
                         isotp
                             && old.as_str().and_then(parse_tunnel_addressing)
-                                == Some(self.addressing.unwrap_or(TunnelAddressing::Normal))
+                                == Some(self.addressing.unwrap_or(IsoTpTunnelAddressing::Normal))
                     },
-                    opt(addressing.map(TunnelAddressing::toml_name)),
+                    opt(addressing.map(IsoTpTunnelAddressing::toml_name)),
                 ),
             ),
             ("address", opt(address.map(hex_byte))),
@@ -990,9 +990,9 @@ impl TunnelFields {
                     |old| {
                         isotp
                             && old.as_str().and_then(parse_tunnel_payload)
-                                == Some(self.carries.unwrap_or(TunnelPayload::Raw))
+                                == Some(self.carries.unwrap_or(IsoTpTunnelPayload::Raw))
                     },
-                    opt((isotp && self.carries == Some(TunnelPayload::Uds)).then_some("uds")),
+                    opt((isotp && self.carries == Some(IsoTpTunnelPayload::Uds)).then_some("uds")),
                 ),
             ),
             ("node", opt(trimmed(&self.node).filter(|_| isotp))),
@@ -1394,16 +1394,11 @@ fn parsed(doc: &DocumentMut) -> Result<(toml::Value, Catalogue), String> {
 
 /// The frames UDS frame `key` clashes with, by key, and why.
 fn clashes(catalogue: &Catalogue, key: &str) -> Vec<(String, String)> {
-    let frames = || {
-        catalogue
-            .frames
-            .iter()
-            .filter(|f| f.protocol == Protocol::Uds)
-    };
-    let Some(frame) = frames().find(|f| f.key == key) else {
+    let Some(frame) = catalogue.uds_frames().find(|f| f.key == key) else {
         return Vec::new();
     };
-    frames()
+    catalogue
+        .uds_frames()
         .filter(|f| f.key != key)
         .filter_map(|other| Some((other.key.clone(), clash(other, frame)?)))
         .collect()

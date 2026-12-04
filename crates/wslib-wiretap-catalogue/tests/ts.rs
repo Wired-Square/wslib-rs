@@ -6,9 +6,9 @@ use ts_rs::{Config, TS};
 use wslib_modbus::{LengthRule, ModbusSignal, ModbusWrite, Selector, VendorLen};
 use wslib_wiretap_catalogue::model::{
     CanConfig, Catalogue, ChecksumParameters, Confidence, DisplayHint, EffectiveDefaults, Frame,
-    FrameChecksum, FrameTunnel, FunctionCode, HeaderField, HeaderFieldPosition, Meta, ModbusConfig,
-    Mux, MuxCase, NodeDef, Protocol, RegisterType, SerialConfig, Signal, SignalFormat,
-    TunnelAddressing, TunnelPayload, TunnelProtocol, ValidationError,
+    FrameChecksum, FrameTunnel, FunctionCode, HeaderField, HeaderFieldPosition,
+    IsoTpTunnelAddressing, IsoTpTunnelPayload, Meta, ModbusConfig, Mux, MuxCase, NodeDef, Protocol,
+    RegisterType, SerialConfig, Signal, SignalFormat, TunnelProtocol, ValidationError,
 };
 use wslib_wiretap_catalogue::summary::{CaseRow, CatalogueSummary, FrameRow, MuxRow};
 use wslib_wiretap_catalogue::validate::{FrameInput, SignalInput};
@@ -169,20 +169,20 @@ fn the_resolved_model_is_served_camel_case() {
         "type TunnelProtocol = \"modbusRtu\" | \"isoTp\";"
     );
     assert_eq!(
-        decl::<TunnelAddressing>(),
-        "type TunnelAddressing = \"normal\" | \"extended\" | \"mixed\";"
+        decl::<IsoTpTunnelAddressing>(),
+        "type IsoTpTunnelAddressing = \"normal\" | \"extended\" | \"mixed\";"
     );
     assert_eq!(
-        decl::<TunnelPayload>(),
-        "type TunnelPayload = \"raw\" | \"uds\";"
+        decl::<IsoTpTunnelPayload>(),
+        "type IsoTpTunnelPayload = \"raw\" | \"uds\";"
     );
     assert_eq!(
         decl::<FrameTunnel>(),
         "type FrameTunnel = { protocol: TunnelProtocol, deviceAddress?: number | null, \
          vendorFunctions?: Array<number>, allowBroadcast?: boolean, peer?: number | null, \
-         addressing?: TunnelAddressing | null, address?: number | null, \
+         addressing?: IsoTpTunnelAddressing | null, address?: number | null, \
          peerAddress?: number | null, functional?: number | null, \
-         carries?: TunnelPayload | null, node?: string | null, notes?: Array<string>, };"
+         carries?: IsoTpTunnelPayload | null, node?: string | null, notes?: Array<string>, };"
     );
     assert_eq!(
         decl::<Frame>(),

@@ -28,9 +28,9 @@ for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
   for text), scaled exactly, in either byte and word order, through enum, hex,
   text and Unix-time formats and nested mux selection.
 - `rtu`: a catalogue's `[meta.modbus.function_code.<code>]` tables as
-  `wslib_modbus::ModbusRtuOptions` (`Catalogue::rtu_options`), a `[…tunnel]`
-  table's stream (`FrameTunnel::stream`, and `Catalogue::tunnel_stream` with the
-  catalogue's codes), and `RtuSettings`, what a user picks for a line, with
+  `wslib_modbus::ModbusRtuOptions` (`Catalogue::rtu_options`), a Modbus RTU
+  tunnel's stream (`FrameTunnel::stream`, and `Catalogue::tunnel_stream` with
+  the catalogue's codes; none for an ISO-TP tunnel), and `RtuSettings`, what a user picks for a line, with
   `options(Some(&catalogue))` unioning it with a catalogue's codes. `rtu_rules`
   reads just the codes and the name from a catalogue's text.
 - `isotp`: a `[…tunnel]` with `protocol = "iso_tp"` pairs its frame's id, the
@@ -42,8 +42,11 @@ for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
   `request` bytes, with the layout of its request or response. `request` is
   the bytes the answer echoes, with no parameters after them: a longer one
   matches its request and no response.
-  `Catalogue::uds_frame` finds the frame for a message the tap rebuilt, and
-  `uds_did_read` splits a read of several DIDs into its records.
+  `Catalogue::uds_frame` finds the frame for a message the tap rebuilt,
+  `uds_request_frame` names a request whatever its answer, and
+  `uds_did_read` splits a read of several DIDs into its records. UDS frames
+  sit in `Catalogue::frames` with their request bytes packed as `frame_id`,
+  which is no bus id: `bus_frames` and `uds_frames` keep the two apart.
 - `uds`: `[meta.uds]` and `[node.<name>.uds]` name sessions, security levels,
   DTCs, vendor services and vendor negative responses, the node's entry
   winning. `Catalogue::uds_safety` gives `wslib_uds`'s class of a request

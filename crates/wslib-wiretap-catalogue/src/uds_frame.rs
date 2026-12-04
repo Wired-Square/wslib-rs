@@ -63,16 +63,22 @@ impl Frame {
             .filter(|request| request_problem(request).is_none())
     }
 
+    /// How many leading bytes of `message` are this frame's request.
+    fn uds_names_request(&self, message: &[u8]) -> Option<usize> {
+        let request = self.uds_identifying_request()?;
+        message
+            .get(..request.len())
+            .is_some_and(|head| canonical_request(head) == canonical_request(request))
+            .then_some(request.len())
+    }
+
     /// How many leading bytes of `message` identify it as this frame's, when
     /// this frame's layout describes it.
     fn uds_identifies(&self, message: &[u8]) -> Option<Identified> {
         let request = self.uds_identifying_request()?;
         let explicit = |len| Identified { len, shared: false };
         if self.uds_side == Some(UdsSide::Request) {
-            let is_request = message
-                .get(..request.len())
-                .is_some_and(|head| canonical_request(head) == canonical_request(request));
-            return is_request.then(|| explicit(request.len()));
+            return self.uds_names_request(message).map(explicit);
         }
         if let Some(prefix) = self.uds_response_prefix()
             && message.starts_with(&prefix)
@@ -199,16 +205,37 @@ impl Catalogue {
         node: Option<&str>,
         message: &'m [u8],
     ) -> Option<(&Frame, &'m [u8])> {
-        self.frames
-            .iter()
-            .filter(|f| {
-                f.protocol == Protocol::Uds && f.uds_node.as_deref().is_none_or(|n| Some(n) == node)
-            })
+        self.uds_frames_for(node)
             .filter_map(|f| Some((f, f.uds_identifies(message)?)))
             // `max_by_key` keeps the last of equals.
             .rev()
             .max_by_key(|(f, at)| (at.len, f.uds_node.is_some(), !at.shared))
             .map(|(f, at)| (f, &message[at.len..]))
+    }
+
+    /// The UDS frame that `request`'s bytes identify for `node`, whatever its
+    /// side, for naming a request and not for decoding it.
+    ///
+    /// Precedence is [`Self::uds_frame`]'s, and a request-side frame wins over
+    /// a response-side one with the same bytes.
+    pub fn uds_request_frame(&self, node: Option<&str>, request: &[u8]) -> Option<&Frame> {
+        self.uds_frames_for(node)
+            .filter_map(|f| Some((f, f.uds_names_request(request)?)))
+            .rev()
+            .max_by_key(|&(f, len)| {
+                let request_side = f.uds_side == Some(UdsSide::Request);
+                (len, f.uds_node.is_some(), request_side)
+            })
+            .map(|(f, _)| f)
+    }
+
+    /// The frames that apply to `node`: its own and the file-wide ones.
+    fn uds_frames_for<'a>(
+        &'a self,
+        node: Option<&str>,
+    ) -> impl DoubleEndedIterator<Item = &'a Frame> {
+        self.uds_frames()
+            .filter(move |f| f.uds_node.as_deref().is_none_or(|n| Some(n) == node))
     }
 
     /// A positive ReadDataByIdentifier response split by each DID's frame
@@ -731,6 +758,65 @@ response = "FB"
             found(&c, Some("PCS"), &message(&[0x62, 0xF1, 0x90], VIN)),
             None
         );
+    }
+
+    fn named<'a>(c: &'a Catalogue, node: Option<&str>, request: &[u8]) -> Option<&'a str> {
+        c.uds_request_frame(node, request).map(|f| f.key.as_str())
+    }
+
+    #[test]
+    fn a_request_answered_negatively_is_named_by_its_response_side_frame() {
+        let c = catalogue();
+        let bms = Some("BMS");
+        assert_eq!(named(&c, bms, &[0x22, 0xF1, 0x90]), Some("vin"));
+        assert_eq!(found(&c, bms, &[0x7F, 0x22, 0x31]), None);
+        assert_eq!(named(&c, bms, &[0x7F, 0x22, 0x31]), None);
+        assert_eq!(named(&c, None, &[0x22, 0xF1, 0x90]), None, "vin is BMS's");
+        assert_eq!(named(&c, bms, &[0x22, 0xF1]), None);
+    }
+
+    #[test]
+    fn a_request_is_named_with_the_precedence_uds_frame_uses() {
+        let mut c = catalogue();
+        for _ in 0..2 {
+            let bms = Some("BMS");
+            assert_eq!(
+                named(&c, bms, &[0x31, 0x01, 0x02, 0x03, 0x05]),
+                Some("balance_start"),
+                "the request side over the response side"
+            );
+            assert_eq!(
+                named(&c, bms, &[0x31, 0x81, 0x02, 0x03]),
+                Some("balance_start"),
+                "with the suppress-positive-response bit"
+            );
+            assert_eq!(
+                named(&c, Some("PCS"), &[0x31, 0x01, 0x02, 0x03]),
+                Some("any_routine")
+            );
+            assert_eq!(
+                named(&c, bms, &[0x22, 0x01, 0x00]),
+                Some("bms_pack_voltage")
+            );
+            assert_eq!(named(&c, None, &[0x22, 0x01, 0x00]), Some("pack_voltage"));
+            assert_eq!(named(&c, bms, &[0xBA, 0x01, 0x07]), Some("log_read"));
+            assert_eq!(
+                named(&c, bms, &[0x2E, 0xF1, 0x90]),
+                None,
+                "no layout is shared"
+            );
+            assert_eq!(named(&c, bms, &[0x62, 0xF1, 0x90]), None, "a response");
+            c.frames.reverse();
+        }
+    }
+
+    #[test]
+    fn equal_requests_are_named_by_the_first_in_file_order() {
+        let c = Catalogue::parse(
+            "[meta]\nname = \"x\"\n[frame.uds.a]\nrequest = \"22 01 00\"\n[frame.uds.b]\nrequest = \"22 01 00\"\n",
+        )
+        .unwrap();
+        assert_eq!(named(&c, None, &[0x22, 0x01, 0x00]), Some("a"));
     }
 
     #[test]

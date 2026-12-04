@@ -10,10 +10,10 @@
   id), `carries` (`raw`, the default, or `uds`) and `node`. 29-bit ids and
   CAN FD come from the frame's `extended` and `fd`. An id is a string such as
   `"0x7E8"` or an integer.
-- `FrameTunnel` gains `peer`, `addressing` (`TunnelAddressing`), `address`,
-  `peerAddress`, `functional`, `carries` (`TunnelPayload`) and `node`, each
-  optional. A Modbus tunnel serialises as before. TS declares
-  `TunnelAddressing` and `TunnelPayload`.
+- `FrameTunnel` gains `peer`, `addressing` (`IsoTpTunnelAddressing`),
+  `address`, `peerAddress`, `functional`, `carries` (`IsoTpTunnelPayload`)
+  and `node`, each optional. A Modbus tunnel serialises as before. TS
+  declares `IsoTpTunnelAddressing` and `IsoTpTunnelPayload`.
 - `Catalogue::isotp_channels` returns each ISO-TP tunnel that resolves, as an
   `IsoTpChannel`: its request, peer and functional ids, 29-bit or not, the
   tester's `wslib_isotp::Framing`, what it carries and its node.
@@ -55,7 +55,9 @@
   `notes`. `[meta.uds]` also takes `default_byte_order`, big when absent,
   and `dtc_format` (`iso14229` or `j2012`), for display. They are served as
   `Catalogue::uds` (`UdsConfig`) and `NodeDef::uds` (`UdsTables`).
-  `EffectiveDefaults` gains `udsByteOrder`. The crate formats no DTC for
+  `EffectiveDefaults` gains `udsByteOrder`, so every parsed catalogue's
+  `effectiveDefaults` serves it, `big` with no `default_byte_order`, UDS
+  frames or not. The crate formats no DTC for
   display: wslib-uds has no formatter to call, and one here would restate the
   standards' tables.
 - A vendor service id is a request service id that no standard defines. A
@@ -125,6 +127,14 @@
   ignored for the derived prefix. A DID read's frame (`22 <did>`) also
   decodes the record in its write (`2E <did>`); nothing else is shared.
   `Frame::uds_response_prefix` gives the derived or declared prefix.
+- `Catalogue::uds_request_frame(node, request)` names a request by the
+  frame its bytes identify, whatever that frame's side, so a request
+  answered negatively or not at all is named by a response-side frame. It
+  is for naming, not decoding. Precedence is `uds_frame`'s, and a
+  request-side frame wins over a response-side one with the same bytes.
+- `Catalogue::bus_frames` yields every frame but a UDS one, and
+  `Catalogue::uds_frames` the UDS frames. `Catalogue::protocol_frame`, and
+  so `frame` and `decode::decode_by_id`, never finds a UDS frame.
 - `Catalogue::uds_did_read(node, response)` splits a positive
   ReadDataByIdentifier response by each DID's `length` into a `DidRead` of
   `DidRecord`s, each with its frame and decoded signals. From the first DID
@@ -149,7 +159,7 @@
   its keys, `name`, `node`, `request`, `side`, `response`, `session` and
   `security`, which other protocols ignore; a UDS frame owns those, `length`
   and `notes`, and no `transmitter` or interval. `request`, which is
-  required, and `response` are `HexBytes`, bytes or hex text, and are written
+  required, and `response` are `UdsHexBytes`, bytes or hex text, and are written
   as upper-case hex pairs separated by spaces, whatever the spelling given;
   a new or changed request with its suppress-positive-response bit clear. A
   `name` that is the key and a `response` side are not written. A value the
@@ -182,6 +192,13 @@
   byte, inline tables and one-note lists included.
 - `EditOp::UpsertSignal` and `SetMux`, and `edit::mux_name`, take a UDS
   frame's path. `EditOp::SetMeta` refuses `default_frame = "uds"`.
+- Breaking: `Catalogue::frames` now also holds UDS frames, and a UDS frame's
+  `frame_id` is its packed request bytes, not a bus id: `22 F1 90` is
+  0x22F190, as is CAN id 0x22F190. A consumer that keys frames by id filters
+  by `protocol`, or takes `Catalogue::bus_frames`.
+- Breaking: `FrameTunnel::stream` and `Catalogue::tunnel_stream` return an
+  `Option<ModbusRtuStream>`, `None` for a tunnel that does not carry Modbus
+  RTU.
 - Breaking: `Protocol::Uds` and `TunnelProtocol::IsoTp` are new variants, and
   neither enum has a catch-all arm, so a `match` on either grows one; the TS
   `Protocol` and `TunnelProtocol` unions widen. `EditOp` has three new
@@ -204,7 +221,12 @@
   file keeps its own: `protocol = "modbus_rtu"`, `encoding = "modbus_rtu"`.
   `FramingMode`'s `Display` still writes `modbus_rtu`, and `FromStr` reads
   `modbusRtu` as well; a file's `encoding` takes `modbus_rtu` alone, which
-  `SetSerialConfig` writes for either.
+  `SetSerialConfig` writes for either. A consumer that embeds
+  `TunnelProtocol` or `FramingMode` in its own serialised types inherits the
+  camelCase values.
+- TS: the new declarations a consumer generates beside its own are
+  prefixed, `IsoTpTunnelAddressing`, `IsoTpTunnelPayload`, `UdsHexBytes` and
+  the `Uds*` types above, so none takes the name of a consumer's file.
 
 ## 0.4.0
 

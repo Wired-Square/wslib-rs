@@ -1164,11 +1164,11 @@ fn an_isotp_tunnel_writes_its_keys_and_leaves_out_the_defaults() {
     let text = edit(
         ECU,
         tunnel(TunnelFields {
-            addressing: Some(TunnelAddressing::Extended),
+            addressing: Some(IsoTpTunnelAddressing::Extended),
             address: Some(0x10),
             peer_address: Some(0xF1),
             functional: Some(0x7DF),
-            carries: Some(TunnelPayload::Uds),
+            carries: Some(IsoTpTunnelPayload::Uds),
             node: Some(" BMS ".into()),
             notes: vec!["the pack".into()],
             device_address: Some(1),
@@ -1194,10 +1194,10 @@ fn an_isotp_tunnel_writes_its_keys_and_leaves_out_the_defaults() {
     let plain = edit(
         &text,
         tunnel(TunnelFields {
-            addressing: Some(TunnelAddressing::Normal),
+            addressing: Some(IsoTpTunnelAddressing::Normal),
             address: Some(0x10),
             peer_address: Some(0x10),
-            carries: Some(TunnelPayload::Raw),
+            carries: Some(IsoTpTunnelPayload::Raw),
             ..isotp()
         }),
     );
@@ -1213,7 +1213,7 @@ fn switching_a_tunnels_protocol_removes_the_other_protocols_keys() {
     let isotp_text = edit(
         ECU,
         tunnel(TunnelFields {
-            addressing: Some(TunnelAddressing::Mixed),
+            addressing: Some(IsoTpTunnelAddressing::Mixed),
             address: Some(0x22),
             ..isotp()
         }),
@@ -1307,7 +1307,7 @@ fn uds_frame(key: &str, fields: FrameFields) -> EditOp {
 
 fn request(text: &str) -> FrameFields {
     FrameFields {
-        request: Some(HexBytes::Text(text.into())),
+        request: Some(UdsHexBytes::Text(text.into())),
         ..Default::default()
     }
 }
@@ -1364,7 +1364,7 @@ fn a_uds_frame_writes_its_request_and_response_in_one_spelling() {
             "log",
             FrameFields {
                 name: Some("log".into()),
-                response: Some(HexBytes::Bytes(vec![0xfb])),
+                response: Some(UdsHexBytes::Bytes(vec![0xfb])),
                 session: vec![0x03],
                 side: Some(UdsSide::Response),
                 ..request("ba01")
@@ -1421,7 +1421,7 @@ fn a_uds_frame_set_to_what_it_holds_is_left_as_written() {
         ..request("31 81 02 03")
     };
     let log = FrameFields {
-        response: Some(HexBytes::Bytes(vec![0xFB])),
+        response: Some(UdsHexBytes::Bytes(vec![0xFB])),
         ..request("BA 01")
     };
     let ops = [uds_frame("balance", balance), uds_frame("log", log)];
@@ -1566,14 +1566,14 @@ fn a_uds_frame_edit_refuses_what_validate_reports() {
         ),
         (
             FrameFields {
-                response: Some(HexBytes::Text("62 F1".into())),
+                response: Some(UdsHexBytes::Text("62 F1".into())),
                 ..request("22 F1 90")
             },
             "The standard defines how ReadDataByIdentifier answers; response is for a vendor service",
         ),
         (
             FrameFields {
-                response: Some(HexBytes::Text("7F".into())),
+                response: Some(UdsHexBytes::Text("7F".into())),
                 ..request("BA 01")
             },
             "0x7F starts a standard service's messages; response starts with a vendor byte",
@@ -1603,7 +1603,7 @@ fn a_uds_frame_needs_a_request_of_hex_bytes() {
     );
     assert_eq!(
         on(FrameFields {
-            response: Some(HexBytes::Text("zz".into())),
+            response: Some(UdsHexBytes::Text("zz".into())),
             ..request("BA")
         }),
         Err("response must be hex bytes: `zz` is not hex bytes".to_string())

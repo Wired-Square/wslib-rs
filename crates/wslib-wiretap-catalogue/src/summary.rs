@@ -19,7 +19,7 @@ pub struct CatalogueSummary {
     pub version: u32,
     pub defaults: EffectiveDefaults,
     pub counts: SummaryCounts,
-    /// By protocol (CAN, Modbus, serial, as the editor's tree), then numeric id,
+    /// By protocol (CAN, Modbus, serial, as the editor's tree, then UDS), then numeric id,
     /// then key.
     pub frames: Vec<FrameRow>,
 }
@@ -45,6 +45,8 @@ pub struct ProtocolCounts {
     pub can: usize,
     pub modbus: usize,
     pub serial: usize,
+    #[serde(default)]
+    pub uds: usize,
 }
 
 /// A signal with no confidence counts as `none`.
@@ -190,6 +192,7 @@ fn protocol_rank(protocol: Protocol) -> u8 {
         Protocol::Can => 0,
         Protocol::Modbus => 1,
         Protocol::Serial => 2,
+        Protocol::Uds => 3,
     }
 }
 
@@ -203,6 +206,7 @@ impl SummaryCounts {
             Protocol::Can => &mut self.frames.can,
             Protocol::Modbus => &mut self.frames.modbus,
             Protocol::Serial => &mut self.frames.serial,
+            Protocol::Uds => &mut self.frames.uds,
         } += 1;
         if frame.mux.is_some() && !inherits(frame, "mux") {
             self.mux_frames += 1;
@@ -227,6 +231,7 @@ fn frame_row(catalogue: &Catalogue, defaults: &EffectiveDefaults, frame: &Frame)
         Protocol::Can => defaults.can_byte_order,
         Protocol::Modbus => defaults.modbus_byte_order,
         Protocol::Serial => defaults.serial_byte_order,
+        Protocol::Uds => defaults.uds_byte_order,
     };
     FrameRow {
         protocol: frame.protocol,

@@ -14,8 +14,10 @@ use crate::parse::{
     parse_tunnel_payload,
 };
 use crate::serial_framing::FramingMode;
+use crate::uds::validate_uds;
+use crate::uds_frame::validate_uds_frames;
 
-fn err(field: impl Into<String>, message: impl Into<String>) -> ValidationError {
+pub(crate) fn err(field: impl Into<String>, message: impl Into<String>) -> ValidationError {
     ValidationError {
         field: field.into(),
         message: message.into(),
@@ -58,7 +60,7 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
     }
     validate_serial_encoding(&table, &mut errors);
     validate_serial_header_fields(&table, &mut errors);
-    for protocol in ["can", "serial"] {
+    for protocol in ["can", "serial", "uds"] {
         let frames = table
             .get("frame")
             .and_then(|f| f.get(protocol))
@@ -104,6 +106,8 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
             ));
         }
     }
+    validate_uds(&table, &mut errors);
+    validate_uds_frames(&table, &mut errors);
     errors
 }
 
@@ -494,7 +498,7 @@ fn validate_isotp_channels(table: &toml::Table, content: &str, errors: &mut Vec<
     }
 }
 
-fn validate_signal(
+pub(crate) fn validate_signal(
     prefix: &str,
     idx: usize,
     signal: &Value,
@@ -572,12 +576,13 @@ fn validate_signal(
 
     match table.get("bit_length") {
         Some(bl) => {
+            let max = max_bit_length(table.get("format").and_then(Value::as_str));
             if let Some(len) = bl.as_integer()
-                && !(1..=64).contains(&len)
+                && !(1..=max).contains(&len)
             {
                 errors.push(err(
                     format!("{prefix}.signal[{idx}].bit_length"),
-                    format!("bit_length {len} must be between 1 and 64"),
+                    format!("bit_length {len} must be between 1 and {max}"),
                 ));
             }
         }
@@ -610,7 +615,7 @@ fn validate_signal(
     }
 }
 
-fn validate_mux_object(prefix: &str, mux: &Value, errors: &mut Vec<ValidationError>) {
+pub(crate) fn validate_mux_object(prefix: &str, mux: &Value, errors: &mut Vec<ValidationError>) {
     let mux_prefix = format!("{prefix}.mux");
     let Some(table) = mux.as_table() else {
         errors.push(err(mux_prefix, "Mux must be a table"));
@@ -762,13 +767,12 @@ pub fn validate_signal_fields(s: &SignalInput) -> Vec<ValidationError> {
             "Start bit must be a non-negative integer",
         )),
     }
-    let is_string_format = matches!(s.format.as_deref(), Some("utf8" | "ascii" | "hex"));
-    let max_bits = if is_string_format { 2048 } else { 64 };
+    let max_bits = max_bit_length(s.format.as_deref());
     match s.bit_length {
         Some(b) if b >= 1 && b <= max_bits => {}
         _ => e.push(err(
             "signal.bit_length",
-            if is_string_format {
+            if max_bits > 64 {
                 "Bit length must be an integer between 1 and 2048 for string formats".to_string()
             } else {
                 "Bit length must be an integer between 1 and 64".to_string()
@@ -798,6 +802,13 @@ pub fn validate_signal_fields(s: &SignalInput) -> Vec<ValidationError> {
         ));
     }
     e
+}
+
+fn max_bit_length(format: Option<&str>) -> i64 {
+    match format {
+        Some("utf8" | "ascii" | "hex") => 2048,
+        _ => 64,
+    }
 }
 
 fn default_frame_length() -> i64 {

@@ -664,6 +664,7 @@ fn update_transmitter_references(doc: &mut DocumentMut, old: &str, new: &str) {
     };
     rewrite_ref_field(frame.get_mut("can"), "transmitter", old, new);
     rewrite_ref_field(frame.get_mut("modbus"), "node", old, new);
+    rewrite_ref_field(frame.get_mut("uds"), "node", old, new);
     let can_frames = frame.get_mut("can").and_then(Item::as_table_mut);
     for (_k, item) in can_frames.into_iter().flat_map(|t| t.iter_mut()) {
         if let Some(tunnel) = item.get_mut("tunnel").and_then(Item::as_table_like_mut) {

@@ -14,6 +14,8 @@ use wslib_modbus::LengthRule;
 pub use wslib_modbus::{Finding as ValidationError, RegisterType, UnknownRegisterType, WriteBank};
 
 use crate::serial_framing::FramingMode;
+use crate::uds::{UdsConfig, UdsTables};
+use crate::uds_frame::UdsSide;
 
 /// Which wire protocol a frame/catalogue uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -23,6 +25,8 @@ pub enum Protocol {
     Can,
     Serial,
     Modbus,
+    /// Messages an ISO-TP tunnel carries; never a catalogue's own protocol.
+    Uds,
 }
 
 impl Protocol {
@@ -32,6 +36,7 @@ impl Protocol {
             Protocol::Can => "can",
             Protocol::Serial => "serial",
             Protocol::Modbus => "modbus",
+            Protocol::Uds => "uds",
         }
     }
 }
@@ -436,6 +441,8 @@ pub struct Frame {
     pub key: String,
     /// Numeric identifier: CAN arbitration ID, serial frame id, or Modbus
     /// register number. [`NAME_KEYED_FRAME_ID`] for a serial frame keyed by a name.
+    /// A UDS frame's identifying bytes packed big-endian, which orders a list
+    /// but is no identity; [`NAME_KEYED_FRAME_ID`] past four bytes.
     pub frame_id: u32,
     pub protocol: Protocol,
     /// A CAN frame's `name`, or the catalogue table key when it carries meaning
@@ -479,6 +486,25 @@ pub struct Frame {
     /// node, the legacy `[meta.modbus].device_address`, else `1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modbus_device_address: Option<u8>,
+    /// UDS-specific: the request bytes that identify the frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_request: Option<Vec<u8>>,
+    /// UDS-specific: which message the layout describes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_side: Option<UdsSide>,
+    /// UDS-specific: the ECU it belongs to; every ECU in the file when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_node: Option<String>,
+    /// UDS-specific: a vendor service's response prefix, where it is not the
+    /// one [`Frame::uds_response_prefix`] derives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_response: Option<Vec<u8>>,
+    /// UDS-specific: the sessions it needs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uds_sessions: Vec<u8>,
+    /// UDS-specific: the security level it needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_security: Option<u8>,
     /// Serial-specific: explicit frame delimiter bytes (raw encoding).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delimiter: Option<Vec<u8>>,
@@ -718,6 +744,9 @@ pub struct NodeDef {
     pub device_address: Option<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// `[node.<name>.uds]`: this ECU's own entries, which win over `[meta.uds]`'s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds: Option<UdsTables>,
 }
 
 /// The defaults decode applies where the catalogue sets none.
@@ -731,6 +760,12 @@ pub struct EffectiveDefaults {
     pub modbus_word_order: Endianness,
     /// 0 unless `[meta.modbus] register_base = 1`.
     pub modbus_register_base: u8,
+    #[serde(default = "big")]
+    pub uds_byte_order: Endianness,
+}
+
+fn big() -> Endianness {
+    Endianness::Big
 }
 
 impl EffectiveDefaults {
@@ -738,6 +773,7 @@ impl EffectiveDefaults {
         can: Option<&CanConfig>,
         serial: Option<&SerialConfig>,
         modbus: Option<&ModbusConfig>,
+        uds: Option<&UdsConfig>,
     ) -> Self {
         Self {
             can_byte_order: can
@@ -753,6 +789,7 @@ impl EffectiveDefaults {
                 .and_then(|c| c.default_word_order)
                 .unwrap_or(Endianness::Big),
             modbus_register_base: modbus.and_then(|c| c.register_base).unwrap_or(0),
+            uds_byte_order: uds.and_then(|c| c.default_byte_order).unwrap_or_else(big),
         }
     }
 }
@@ -765,13 +802,14 @@ impl Catalogue {
             self.can.as_ref(),
             self.serial.as_ref(),
             self.modbus.as_ref(),
+            self.uds.as_ref(),
         )
     }
 }
 
 impl Default for EffectiveDefaults {
     fn default() -> Self {
-        Self::of(None, None, None)
+        Self::of(None, None, None, None)
     }
 }
 
@@ -790,6 +828,8 @@ pub struct Catalogue {
     pub serial: Option<SerialConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modbus: Option<ModbusConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds: Option<UdsConfig>,
     #[serde(default)]
     pub frames: Vec<Frame>,
     /// Network nodes/peers from the `[node]` table, in key order.

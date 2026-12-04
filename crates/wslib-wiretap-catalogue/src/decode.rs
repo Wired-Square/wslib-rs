@@ -275,7 +275,7 @@ pub fn frame_id_mask(catalogue: &Catalogue) -> Option<u32> {
     match catalogue.protocol {
         Protocol::Can => catalogue.can.as_ref().and_then(|c| c.frame_id_mask),
         Protocol::Serial => catalogue.serial.as_ref().and_then(|c| c.frame_id_mask),
-        Protocol::Modbus => None,
+        Protocol::Modbus | Protocol::Uds => None,
     }
 }
 
@@ -346,7 +346,7 @@ fn extract_header_fields(catalogue: &Catalogue, raw_id: u32, bytes: &[u8], out: 
                 });
             }
         }
-        Protocol::Modbus => {}
+        Protocol::Modbus | Protocol::Uds => {}
     }
 }
 
@@ -387,6 +387,7 @@ fn frame_bit_order(catalogue: &Catalogue, frame: &Frame) -> BitOrder {
         Protocol::Modbus => (defaults.modbus_byte_order, Some(defaults.modbus_word_order)),
         Protocol::Can => (defaults.can_byte_order, None),
         Protocol::Serial => (defaults.serial_byte_order, None),
+        Protocol::Uds => (defaults.uds_byte_order, None),
     };
     BitOrder::Registers {
         endianness,

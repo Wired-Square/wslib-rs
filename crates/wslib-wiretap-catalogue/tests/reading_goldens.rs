@@ -289,6 +289,7 @@ fn the_effective_defaults_are_decodes() {
             "modbusByteOrder": "big",
             "modbusWordOrder": "big",
             "modbusRegisterBase": 0,
+            "udsByteOrder": "big",
         })
     );
     let modbus = catalogue("modbus.toml").effective_defaults;
@@ -361,6 +362,7 @@ fn frame_metadata(catalogue: &Catalogue, f: &Frame) -> Map<String, Value> {
             m.insert("frameId".into(), json!(f.key));
             m.insert("delimiter".into(), opt(&f.delimiter));
         }
+        Protocol::Uds => {}
     }
     m
 }

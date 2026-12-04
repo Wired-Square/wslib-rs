@@ -1,4 +1,4 @@
-//! WireTAP-format device catalogues (TOML) across CAN, Serial and Modbus: the
+//! WireTAP-format device catalogues (TOML) across CAN, Serial, Modbus and UDS: the
 //! parser, validator, decoder and editor, and the DBC bridge.
 //!
 //! It takes bytes and returns values: no I/O, no transport, no polling loop. A
@@ -25,6 +25,8 @@ pub mod rtu_decode;
 pub mod serial_framing;
 pub mod summary;
 pub mod text;
+pub mod uds;
+pub mod uds_frame;
 pub mod validate;
 
 pub use byte_name::{byte_name, parse_byte_name};
@@ -48,3 +50,7 @@ pub use serial_framing::{
 };
 pub use summary::CatalogueSummary;
 pub use text::{DiffKind, DiffRow, UnsafeFilename};
+pub use uds::{
+    DeclaredSafety, DtcFormat, ServiceSafety, UdsConfig, UdsEntry, UdsService, UdsTables,
+};
+pub use uds_frame::{DidRead, DidRecord, UdsSide};

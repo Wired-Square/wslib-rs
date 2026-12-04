@@ -547,6 +547,7 @@ impl Inherited {
                     .then_some(frame.length),
                 Protocol::Modbus => frame.modbus_register_count.map(u32::from),
                 Protocol::Serial => Some(frame.length),
+                Protocol::Uds => None,
             },
             transmitter: frame.transmitter.clone(),
             interval: frame.interval,
@@ -568,7 +569,7 @@ impl FrameFields {
         }
         let length = self.length.filter(|n| match protocol {
             Protocol::Can => true,
-            Protocol::Serial => *n > 0,
+            Protocol::Serial | Protocol::Uds => *n > 0,
             Protocol::Modbus => *n != 1,
         });
         let transmitter = own(trimmed(&self.transmitter), inherited.transmitter.as_deref());
@@ -613,6 +614,7 @@ impl FrameFields {
                         .map(RegisterType::as_str)),
                 ),
             ]),
+            Protocol::Uds => {}
         }
         Ok(record)
     }
@@ -903,6 +905,9 @@ pub(super) fn set_frame(
     rename_from: Option<&str>,
     frame: &FrameFields,
 ) -> Result<(), String> {
+    if protocol == Protocol::Uds {
+        return Err("a UDS frame has no typed edit yet".to_string());
+    }
     let key = frame_key(key)?;
     op_upsert_frame(
         doc,

@@ -9254,6 +9254,7 @@ dependencies = [
  "wslib-modbus",
  "wslib-quantity",
  "wslib-serial",
+ "wslib-uds",
  "wslib-wiretap-gateway",
  "wslib-wiretap-protocol",
 ]

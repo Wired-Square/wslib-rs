@@ -1,7 +1,7 @@
 # wslib-wiretap-catalogue
 
 WireTAP-format device catalogues: one TOML file describing a device's CAN,
-serial and Modbus frames and how to decode them. This crate parses, validates,
+serial, Modbus and UDS frames and how to decode them. This crate parses, validates,
 decodes, edits and migrates them, frames a serial line by them, and bridges to
 Vector DBC. It takes bytes and returns values, with no I/O and no clock; the
 Modbus register map, poll schedules and RTU framing are wslib-modbus's.
@@ -38,6 +38,15 @@ for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
   each pair, `isotp_channels_on` finds one by any of its ids, and
   `Catalogue::isotp_tap` builds the `wslib_isotp::IsoTpTap` that reassembles
   both directions.
+- `uds_frame`: a `[frame.uds.<key>]` is a UDS service instance named by its
+  `request` bytes, with the layout of its request or response.
+  `Catalogue::uds_frame` finds the frame for a message the tap rebuilt, and
+  `uds_did_read` splits a read of several DIDs into its records.
+- `uds`: `[meta.uds]` and `[node.<name>.uds]` name sessions, security levels,
+  DTCs, vendor services and vendor negative responses, the node's entry
+  winning. `Catalogue::uds_safety` gives `wslib_uds`'s class of a request
+  beside what the catalogue declares for a vendor service, never in its
+  place.
 - `rtu_decode::decode_rtu_message`: a recovered RTU message as signals, named
   `Modbus_{Request|Response}_*`; saved layouts key on those names.
 - `serial_framing::SerialFramer` cuts a serial stream into frames by SLIP, a

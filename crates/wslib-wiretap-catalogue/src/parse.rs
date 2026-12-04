@@ -16,6 +16,8 @@ use wslib_modbus::{ManifestError, ModbusManifest};
 use crate::model::*;
 use crate::mux_case::{compare_mux_case_keys, is_mux_case_key};
 use crate::rtu::rtu_options_for;
+use crate::uds::{parse_uds_config, parse_uds_tables};
+use crate::uds_frame::uds_frames;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogueError {
@@ -72,11 +74,11 @@ fn meta_name(root: &Value) -> String {
         .to_string()
 }
 
-fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     v.as_table().and_then(|t| t.get(key))
 }
 
-fn as_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn as_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     get(v, key).and_then(Value::as_str)
 }
 
@@ -93,11 +95,11 @@ fn as_bool(v: &Value, key: &str) -> Option<bool> {
     get(v, key).and_then(Value::as_bool)
 }
 
-fn as_u32(v: &Value, key: &str) -> Option<u32> {
+pub(crate) fn as_u32(v: &Value, key: &str) -> Option<u32> {
     as_i64(v, key).and_then(|i| u32::try_from(i).ok())
 }
 
-fn as_u8(v: &Value, key: &str) -> Option<u8> {
+pub(crate) fn as_u8(v: &Value, key: &str) -> Option<u8> {
     as_i64(v, key).and_then(|i| u8::try_from(i).ok())
 }
 
@@ -149,7 +151,7 @@ fn parse_endianness(s: &str) -> Option<Endianness> {
     }
 }
 
-fn endianness_at(v: &Value, key: &str) -> Option<Endianness> {
+pub(crate) fn endianness_at(v: &Value, key: &str) -> Option<Endianness> {
     as_str(v, key).and_then(parse_endianness)
 }
 
@@ -244,14 +246,14 @@ fn parse_enum_map(v: Option<&Value>) -> Option<BTreeMap<i64, String>> {
     if out.is_empty() { None } else { Some(out) }
 }
 
-fn normalise_signals(arr: Option<&Value>, inherited: bool) -> Vec<Signal> {
+pub(crate) fn normalise_signals(arr: Option<&Value>, inherited: bool) -> Vec<Signal> {
     arr.and_then(Value::as_array)
         .map(|a| a.iter().map(|s| normalise_signal(s, inherited)).collect())
         .unwrap_or_default()
 }
 
 /// Port of `parseMux`.
-fn parse_mux(mux: Option<&Value>, inherited: bool) -> Option<Mux> {
+pub(crate) fn parse_mux(mux: Option<&Value>, inherited: bool) -> Option<Mux> {
     let mux = mux?;
     let table = mux.as_table()?;
     let mut cases = BTreeMap::new();
@@ -284,7 +286,7 @@ fn parse_mux(mux: Option<&Value>, inherited: bool) -> Option<Mux> {
 }
 
 /// Normalise the `notes` key (a string or an array of strings) to a list.
-fn parse_notes(body: &Value) -> Vec<String> {
+pub(crate) fn parse_notes(body: &Value) -> Vec<String> {
     match get(body, "notes") {
         Some(Value::String(s)) => vec![s.clone()],
         Some(Value::Array(a)) => a
@@ -476,6 +478,7 @@ fn parse_nodes(root: &Value) -> Vec<NodeDef> {
             name: name.clone(),
             device_address: as_u8(body, "device_address"),
             notes: parse_notes(body),
+            uds: get(body, "uds").and_then(parse_uds_tables),
         })
         .collect()
 }
@@ -825,6 +828,12 @@ fn modbus_frames(text: &str) -> Vec<Frame> {
                 modbus_register_count: Some(f.length),
                 modbus_node: f.node.clone(),
                 modbus_device_address: Some(f.device_address),
+                uds_request: None,
+                uds_side: None,
+                uds_node: None,
+                uds_response: None,
+                uds_sessions: Vec::new(),
+                uds_security: None,
                 delimiter: None,
                 // notes + inherited_fields are filled by a post-pass in
                 // `parse()` (the manifest doesn't carry the raw frame body).
@@ -955,6 +964,12 @@ impl Catalogue {
                     modbus_register_count: None,
                     modbus_node: None,
                     modbus_device_address: None,
+                    uds_request: None,
+                    uds_side: None,
+                    uds_node: None,
+                    uds_response: None,
+                    uds_sessions: Vec::new(),
+                    uds_security: None,
                     delimiter: None,
                     notes: parse_notes(body),
                     checksums: parse_frame_checksums(body),
@@ -992,6 +1007,12 @@ impl Catalogue {
                     modbus_register_count: None,
                     modbus_node: None,
                     modbus_device_address: None,
+                    uds_request: None,
+                    uds_side: None,
+                    uds_node: None,
+                    uds_response: None,
+                    uds_sessions: Vec::new(),
+                    uds_security: None,
                     delimiter: parse_delimiter(body),
                     notes: parse_notes(body),
                     checksums: parse_frame_checksums(body),
@@ -1077,17 +1098,21 @@ impl Catalogue {
                 name,
                 device_address: Some(addr),
                 notes: Vec::new(),
+                uds: None,
             });
         }
+        frames.extend(uds_frames(root));
 
+        let uds = parse_uds_config(root);
         let effective_defaults =
-            EffectiveDefaults::of(can.as_ref(), serial.as_ref(), modbus.as_ref());
+            EffectiveDefaults::of(can.as_ref(), serial.as_ref(), modbus.as_ref(), uds.as_ref());
         Catalogue {
             meta,
             protocol,
             can,
             serial,
             modbus,
+            uds,
             frames,
             nodes,
             effective_defaults,

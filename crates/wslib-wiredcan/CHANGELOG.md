@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0
+
+- `Profile::output_kind` says what each output is: an `OutputKind`
+  `LoadSwitch` (high-side, reports its current on 0x38), `LowSideSwitch`
+  (measures no current) or `Gpio`. A WiredReader's outputs 0 and 1 are load
+  switches and 2, 4 and 5 GPIO; all 21 of a WiredIO's are low-side switches.
+- Breaking: `Profile` gains the `load_switches` and `low_side_switches`
+  bitmaps, so a struct literal must name them.
+- Breaking: 0x38 decodes to `Report::Current` only with a profile that has
+  load switches, and is `Report::Other` otherwise, `Profile::default()` and
+  the WiredIO's included. Encoding `Report::Current` without one is
+  `EncodeError::NoLayout`.
+- `CapabilityFlags::IVP` promises at least one of current, voltage and power
+  sensing, not all three: a WiredIO sets it and measures voltage only.
+
 ## 0.1.0
 
 - `CanId` splits and joins the 29-bit id: the host bit, the 20-bit device

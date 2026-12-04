@@ -68,6 +68,10 @@ pub struct Profile {
     pub alarm_inputs: u8,
     /// Bit n set for each output n, as 0x16 numbers them and 0x17 maps them.
     pub outputs: u32,
+    /// Bit n set for each output n that is an [`OutputKind::LoadSwitch`].
+    pub load_switches: u32,
+    /// Bit n set for each output n that is an [`OutputKind::LowSideSwitch`].
+    pub low_side_switches: u32,
     pub reader_ports: u8,
     pub alarm: Option<AlarmLayout>,
     /// Whether the device sends 0x01.
@@ -77,9 +81,33 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// What output n is, or `None` for an output this profile does not have.
+    pub fn output_kind(&self, output: u8) -> Option<OutputKind> {
+        let bit = 1u32.checked_shl(u32::from(output))?;
+        let kind = if self.load_switches & bit != 0 {
+            OutputKind::LoadSwitch
+        } else if self.low_side_switches & bit != 0 {
+            OutputKind::LowSideSwitch
+        } else {
+            OutputKind::Gpio
+        };
+        (self.outputs & bit != 0).then_some(kind)
+    }
+
     pub(crate) fn alarm(&self, command: u8) -> Result<&AlarmLayout, EncodeError> {
         self.alarm.as_ref().ok_or(EncodeError::NoLayout { command })
     }
+}
+
+/// What switches an output, as far as the protocol tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutputKind {
+    /// A high-side switch that senses its current and reports it on 0x38.
+    LoadSwitch,
+    /// A low-side switch, which measures no current.
+    LowSideSwitch,
+    /// A plain output; what it drives is the board's.
+    Gpio,
 }
 
 /// The alarm frames whose layout differs by device type: 0x32, 0x36 and the 0x37 target map.
@@ -135,6 +163,8 @@ pub enum TemperatureUnit {
 const WIRED_READER: Profile = Profile {
     alarm_inputs: 3,
     outputs: 0b11_0111,
+    load_switches: 0b11,
+    low_side_switches: 0,
     reader_ports: 1,
     alarm: Some(AlarmLayout {
         unit: AlarmUnit::Millivolts,
@@ -168,6 +198,8 @@ const WIRED_READER_TEMPERATURE: [(FirmwareVersion, Option<TemperatureUnit>); 3] 
 const WIRED_IO: Profile = Profile {
     alarm_inputs: 16,
     outputs: (1 << 21) - 1,
+    load_switches: 0,
+    low_side_switches: (1 << 21) - 1,
     reader_ports: 0,
     alarm: Some(AlarmLayout {
         unit: AlarmUnit::Raw,
@@ -229,7 +261,7 @@ impl CapabilityFlags {
     pub const WIFI: Self = Self(1 << 9);
     pub const CO2: Self = Self(1 << 10);
     pub const ALARM_INPUTS: Self = Self(1 << 11);
-    /// Current, voltage and power sensing.
+    /// At least one of current, voltage and power sensing; which ones is the device type's.
     pub const IVP: Self = Self(1 << 12);
     pub const RFID: Self = Self(1 << 13);
 
@@ -343,6 +375,37 @@ mod tests {
         );
         assert_eq!(DeviceType::WiredSwitch.profile(), Profile::default());
         assert_eq!(DeviceType::WiredReflow.profile(), Profile::default());
+    }
+
+    #[test]
+    fn the_wired_readers_outputs_0_and_1_are_load_switches_and_2_4_5_gpio() {
+        let reader = DeviceType::WiredReader.profile();
+        let kinds: Vec<_> = (0..=6).map(|n| reader.output_kind(n)).collect();
+        use OutputKind::{Gpio, LoadSwitch};
+        assert_eq!(
+            kinds,
+            [
+                Some(LoadSwitch),
+                Some(LoadSwitch),
+                Some(Gpio),
+                None,
+                Some(Gpio),
+                Some(Gpio),
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn every_wired_io_output_is_a_low_side_switch() {
+        let io = DeviceType::WiredIo.profile();
+        assert!((0..21).all(|n| io.output_kind(n) == Some(OutputKind::LowSideSwitch)));
+        assert_eq!(io.output_kind(21), None);
+    }
+
+    #[test]
+    fn the_default_profile_has_no_output_to_name() {
+        assert!((0..=u8::MAX).all(|n| Profile::default().output_kind(n).is_none()));
     }
 
     #[test]

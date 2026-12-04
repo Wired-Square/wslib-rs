@@ -1,6 +1,6 @@
 [package]
 name = "wslib-wiredcan"
-version = "0.1.0"
+version = "0.2.0"
 description = "The WiredCAN protocol, sans-io: the 29-bit id, device types and their per-type layouts, capabilities, typed device reports and host requests."
 readme = "README.md"
 edition.workspace = true

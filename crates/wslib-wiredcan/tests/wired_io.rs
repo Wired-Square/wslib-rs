@@ -3,7 +3,7 @@
 
 use wslib_wiredcan::{
     AlarmChannel, AlarmInputState, AlarmThresholds, BuildStamp, Capabilities, CapabilityFlags,
-    DeviceType, FirmwareVersion, Level, Profile, Report, Request, Thresholds, Voltage,
+    DeviceType, EncodeError, FirmwareVersion, Level, Profile, Report, Request, Thresholds, Voltage,
 };
 
 use AlarmInputState::{ContactOpen, OpenCircuit, ShortCircuit};
@@ -58,6 +58,10 @@ fn capabilities_are_0x1880_type_2_version_1_0_2() {
         Report::Capabilities(caps),
     );
     assert_eq!(caps.profile(), profile());
+    assert_eq!(
+        caps.flags,
+        CapabilityFlags::SWITCH_OUTPUTS | CapabilityFlags::ALARM_INPUTS | CapabilityFlags::IVP
+    );
 }
 
 #[test]
@@ -347,5 +351,25 @@ fn the_heartbeat_is_signed_die_celsius_then_vref_and_vbat_big_endian() {
             vref_mv: 1210,
             vbat_mv: 3012,
         },
+    );
+}
+
+#[test]
+fn no_output_measures_current_so_0x38_is_other() {
+    let data = [0x01, 0x00, 0x00, 0x00, 0x64];
+    assert_eq!(
+        Report::decode(0x38, &data, &profile()),
+        Ok(Report::Other {
+            command: 0x38,
+            data: data.to_vec()
+        })
+    );
+    let current = Report::Current {
+        output: 1,
+        milliamps: 100,
+    };
+    assert_eq!(
+        current.encode(&profile()),
+        Err(EncodeError::NoLayout { command: 0x38 })
     );
 }

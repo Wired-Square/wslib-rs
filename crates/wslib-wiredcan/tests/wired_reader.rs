@@ -85,6 +85,18 @@ fn capabilities_are_flags_type_and_version_big_endian() {
 }
 
 #[test]
+fn a_reader_announces_0x38a0_temperature_switch_outputs_alarm_inputs_ivp_and_rfid() {
+    assert_eq!(
+        CapabilityFlags(0x38A0),
+        CapabilityFlags::TEMPERATURE
+            | CapabilityFlags::SWITCH_OUTPUTS
+            | CapabilityFlags::ALARM_INPUTS
+            | CapabilityFlags::IVP
+            | CapabilityFlags::RFID
+    );
+}
+
+#[test]
 fn presence_is_one_byte() {
     sends(Request::Presence, 0x05, &[]);
     replies(0x05, &[0x00], Report::Presence { present: false });

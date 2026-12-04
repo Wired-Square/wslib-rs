@@ -15,7 +15,7 @@ pub use alarm::{
     Thresholds,
 };
 pub use device::{
-    AlarmLayout, Capabilities, CapabilityFlags, DeviceType, FirmwareVersion, Profile,
+    AlarmLayout, Capabilities, CapabilityFlags, DeviceType, FirmwareVersion, OutputKind, Profile,
     TemperatureUnit,
 };
 pub use error::{DecodeError, EncodeError};

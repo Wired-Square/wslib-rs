@@ -56,6 +56,7 @@ pub enum Report {
     },
     /// Each input's target, one per input of the profile.
     Targets(Vec<AlarmInputState>),
+    /// A load switch's current, typed only for a profile that has load switches.
     Current {
         output: u8,
         milliamps: i32,
@@ -176,7 +177,7 @@ impl Report {
                 }
                 None => None,
             },
-            c::CURRENT => {
+            c::CURRENT if profile.load_switches != 0 => {
                 let [output, value @ ..] = take::<5>(command, data)?;
                 Some(Self::Current {
                     output,
@@ -277,6 +278,9 @@ impl Report {
             }
             Self::InputState { input, state } => vec![*input, *state as u8],
             Self::Targets(targets) => targets_payload(profile, targets)?,
+            Self::Current { .. } if profile.load_switches == 0 => {
+                return Err(EncodeError::NoLayout { command });
+            }
             Self::Current { output, milliamps } => channel_value(*output, *milliamps),
             Self::FaultReset => vec![],
             Self::CardRead { bit_count, data } => {

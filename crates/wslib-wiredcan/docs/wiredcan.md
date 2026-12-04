@@ -61,7 +61,20 @@ other: `command::every_firmware_code_has_a_name_and_no_other_does`.
 | 0x03 | WiredReflow | none known | none known | none known | names only |
 | 0x04 | WiredReader | 3 | 0, 1, 2, 4, 5 (no 3) | 1 | WR |
 
-`device::device_type_bytes_and_names`, `device::per_type_counts`. Another
+`device::device_type_bytes_and_names`, `device::per_type_counts`.
+
+What each output is, from `Profile::output_kind`:
+
+- **Load switch**: a high-side switch that senses its current and reports
+  it on 0x38. WR outputs 0 and 1. (WR `main/main.c`.)
+- **Low-side switch**: sinks its load and measures no current. Every IO
+  output, 0 to 20. (IO; nothing in its firmware reads a current.)
+- **GPIO**: a plain output. WR outputs 2, 4 and 5. What one drives is the
+  board's, so the crate does not name it.
+
+`device::the_wired_readers_outputs_0_and_1_are_load_switches_and_2_4_5_gpio`,
+`device::every_wired_io_output_is_a_low_side_switch`,
+`device::the_default_profile_has_no_output_to_name`. Another
 byte is an unknown type, kept raw in `Capabilities`:
 `device::an_unknown_type_byte_and_flag_bit_survive_a_round_trip`. Types 0x01
 and 0x03 have no firmware here, so every frame whose layout differs by type is
@@ -89,7 +102,7 @@ Multi-byte values are big-endian unless marked LE. Inputs and outputs are
 | 0x35 | Arm channel | 2: input, armed sets; 1: input queries | 2: input, armed | both |
 | 0x36 | Thresholds | 1: input queries; a full payload sets and persists | input then three thresholds | both; see below |
 | 0x37 | Input target | 2: input, target; 4: a target map sets; another DLC queries the map | 2: input, its present **state**; or 4: the target map | both; see below |
-| 0x38 | Current | none | 5: output, i32 mA, every 2 s per load switch | WR |
+| 0x38 | Current | none | 5: output, i32 mA, every 2 s for each of outputs 0 and 1; see below | WR |
 | 0x40 | Fault reset | any | 0, only if the reset succeeded | WR |
 | 0x41 | Card read | none | 8: bit count, card data u32 LE, three zeros | WR |
 | 0xA3 | BLE power | 3 sets; another DLC queries | 3: advertising, connection, fallback; none while BLE is off | WR |
@@ -110,7 +123,8 @@ Pinned by `wired_reader::*` and `wired_io::*`, one test per command:
 
 - 0x00: `wired_reader::capabilities_are_flags_type_and_version_big_endian`,
   `wired_io::capabilities_are_0x1880_type_2_version_1_0_2`. A short one is an
-  error: `device::short_capabilities_are_an_error`.
+  error: `device::short_capabilities_are_an_error`. See below for what each
+  type sets.
 - 0x01: `wired_io::the_heartbeat_is_signed_die_celsius_then_vref_and_vbat_big_endian`.
   WR has none: `profiles::the_wired_reader_has_no_heartbeat_and_the_wired_io_no_temperature`.
 - 0x05: `wired_reader::presence_is_one_byte`.
@@ -129,7 +143,8 @@ Pinned by `wired_reader::*` and `wired_io::*`, one test per command:
   `wired_io::arm_channel`.
 - 0x37 one input: `wired_reader::setting_one_target_is_answered_with_the_inputs_state`,
   `wired_io::setting_one_target_is_answered_with_the_inputs_state`.
-- 0x38: `wired_reader::current_is_an_output_and_big_endian_milliamps`.
+- 0x38: `wired_reader::current_is_an_output_and_big_endian_milliamps`,
+  `wired_io::no_output_measures_current_so_0x38_is_other`.
 - 0x40: `wired_reader::a_fault_reset_is_answered_empty`.
 - 0x41: `wired_reader::a_card_read_is_the_bit_count_then_the_card_little_endian`.
 - 0xA3, 0xA4: `wired_reader::ble_power_and_ble_on_boot`.
@@ -145,6 +160,33 @@ length needed and the length seen:
 `profiles::a_typed_frame_too_short_is_an_error_naming_the_command_and_both_lengths`.
 A command this crate does not type is `Report::Other` with its bytes:
 `profiles::an_unknown_command_is_other_with_its_bytes`.
+
+### Capabilities and current
+
+| Type | Capability word | Flags | What ivp means |
+| --- | --- | --- | --- |
+| WiredReader | 0x38A0 | temperature, switch outputs, alarm inputs, ivp, RFID | the 0x38 currents and the supply voltage on 0x32 channel 0 |
+| WiredIO | 0x1880 | switch outputs, alarm inputs, ivp | voltages only: 0x01 Vref and Vbat, 0x32 per input |
+
+(WR `main/main.c`; IO `wio_wiredcan.h`.)
+`wired_reader::a_reader_announces_0x38a0_temperature_switch_outputs_alarm_inputs_ivp_and_rfid`,
+`wired_io::capabilities_are_0x1880_type_2_version_1_0_2`. The WR dispatcher
+test's 0x3AA4 is test data, not what a reader sends. So `CapabilityFlags::IVP`
+promises at least one of current, voltage and power sensing, and which one
+is the device type's.
+
+WR sends 0x38 only for outputs 0 and 1, its load switches, numbered as 0x16
+numbers them, with 0 mA while the output is off; an output whose reading
+fails is skipped. In the same pass it sends the supply as 0x32 channel 0.
+Both only while its capabilities set ivp. (WR `main/main.c`.) IO's outputs
+are low-side switches that measure no current, and it never sends 0x38.
+
+So 0x38 is typed only by a profile with load switches, and is
+`Report::Other` otherwise, `Profile::default()` included:
+`profiles::per_type_frames_stay_other_without_their_layout`,
+`wired_io::no_output_measures_current_so_0x38_is_other`. As 0x16 does, a
+typed 0x38 keeps its output byte as it comes, even one that is not a load
+switch: `profiles::a_current_keeps_its_output_byte_as_it_comes`.
 
 ### Alarm inputs
 
@@ -186,6 +228,7 @@ without its layout is `EncodeError::NoLayout`:
 | 0x12 temperature | see below | none | the same |
 | 0x16 reply | the state read back, 0 or 1; outputs 0, 1, 2, 4, 5 only | the request echoed, any non-zero on | `wired_io::an_echoed_nonzero_level_reads_as_on_and_re_encodes_as_1` |
 | 0x17 query | not answered | answered | not pinned: the request is an empty frame either way |
+| 0x38 | outputs 0 and 1, the load switches | never sent | `wired_reader::current_is_an_output_and_big_endian_milliamps`, `wired_io::no_output_measures_current_so_0x38_is_other` |
 
 A value in another unit than its type's is `EncodeError::UnitMismatch`:
 `profiles::a_value_in_the_wrong_unit_is_refused`. An input past the profile's

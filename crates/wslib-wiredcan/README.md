@@ -29,6 +29,9 @@ assert_eq!(reply, Report::Voltage(Voltage::Input { input: 0, level: Level::Milli
   and unit, the 0x36 threshold width, the 0x37 target map and the 0x01
   heartbeat. The 0x12 temperature unit depends on the firmware version, so
   only `profile_at` knows it.
+- `Profile::output_kind` says what an output is: a load switch (high-side,
+  reports its current on 0x38), a low-side switch (measures no current) or
+  plain GPIO. Only a profile with load switches types 0x38.
 - A transport masks a driver's wider id with `CanId::ID_MASK` before
   `CanId::decode`, which refuses bits above 28.
 - `Profile::default()` knows none of those. With it, frames whose layout
@@ -46,5 +49,5 @@ assert_eq!(reply, Report::Voltage(Voltage::Input { input: 0, level: Level::Milli
   different number.
 
 ```toml
-wslib-wiredcan = { version = "0.1", registry = "wired-square" }
+wslib-wiredcan = { version = "0.2", registry = "wired-square" }
 ```

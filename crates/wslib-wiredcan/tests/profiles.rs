@@ -53,10 +53,6 @@ fn common_reports() -> Vec<Report> {
             input: 2,
             state: OpenCircuit,
         },
-        Report::Current {
-            output: 0,
-            milliamps: -1,
-        },
         Report::FaultReset,
         Report::CardRead {
             bit_count: 26,
@@ -105,6 +101,10 @@ fn every_report_round_trips_on_the_wired_reader() {
             thresholds: mv,
         },
         Report::Targets(vec![ShortCircuit, ContactClosed, OpenCircuit]),
+        Report::Current {
+            output: 0,
+            milliamps: -1,
+        },
     ]) {
         round_trips(report, &reader());
     }
@@ -158,6 +158,7 @@ fn per_type_frames_stay_other_without_their_layout() {
             (0x32, vec![0x01, 0x00, 0x00, 0x03, 0x90]),
             (0x36, vec![0x02, 0x02, 0x40, 0x03, 0x50, 0x04, 0xB0]),
             (0x37, vec![0x1B, 0x00, 0x00, 0x00]),
+            (0x38, vec![0x01, 0x00, 0x00, 0x00, 0x64]),
         ] {
             assert_eq!(
                 Report::decode(command, &data, &profile),
@@ -216,7 +217,7 @@ fn a_typed_frame_too_short_is_an_error_naming_the_command_and_both_lengths() {
         (0x36, &[0x02, 0x02, 0x40][..], 7, reader()),
         (0x36, &[0x02, 0x10, 0xB0][..], 4, io()),
         (0x37, &[0x01][..], 2, Profile::default()),
-        (0x38, &[0x01, 0x00][..], 5, Profile::default()),
+        (0x38, &[0x01, 0x00][..], 5, reader()),
         (0x41, &[26, 0x6E, 0xB2, 0x7B][..], 8, Profile::default()),
         (0xA3, &[0x01][..], 3, Profile::default()),
         (0xA4, &[][..], 1, Profile::default()),
@@ -278,6 +279,14 @@ fn a_per_type_frame_without_a_layout_is_refused() {
         supply.encode(&io()),
         Err(EncodeError::NoLayout { command: 0x32 })
     );
+    let current = Report::Current {
+        output: 0,
+        milliamps: 100,
+    };
+    assert_eq!(
+        current.encode(&unknown),
+        Err(EncodeError::NoLayout { command: 0x38 })
+    );
 }
 
 #[test]
@@ -294,6 +303,17 @@ fn a_voltage_channel_past_the_profiles_inputs_decodes_as_other() {
     }
     let last = Report::decode(0x32, &[0x03, 0, 0, 0x03, 0x90], &reader()).unwrap();
     assert!(last.encode(&reader()).is_ok());
+}
+
+#[test]
+fn a_current_keeps_its_output_byte_as_it_comes() {
+    round_trips(
+        Report::Current {
+            output: 4,
+            milliamps: 0,
+        },
+        &reader(),
+    );
 }
 
 #[test]

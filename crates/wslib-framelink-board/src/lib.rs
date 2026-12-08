@@ -566,7 +566,7 @@ pub fn discover_leds(
     }
 
     // Aliases as the board names them: "CAN0", "CAN1", "RS0".
-    let iface_aliases: Vec<(u8, String, u8)> = board_def
+    let iface_aliases: Vec<(u8, String, Option<u8>)> = board_def
         .map(|bd| {
             let mut type_counts: HashMap<&str, u8> = HashMap::new();
             let mut sorted_keys: Vec<u8> = bd.interfaces.keys().copied().collect();
@@ -576,6 +576,7 @@ pub fn discover_leds(
                 if let Some(iface) = bd.interfaces.get(&iface_idx) {
                     let ordinal = type_counts.entry(&iface.iface_type).or_insert(0);
                     let prefix = match iface.iface_type.as_str() {
+                        "host" => "HOST",
                         "can" => "CAN",
                         "canfd" => "CANFD",
                         "rs485" => "RS",
@@ -583,12 +584,7 @@ pub fn discover_leds(
                         "lin" => "LIN",
                         _ => "IF",
                     };
-                    let iface_type_id = match iface.iface_type.as_str() {
-                        "can" => IFACE_CAN,
-                        "canfd" => IFACE_CANFD,
-                        "rs485" => IFACE_RS485,
-                        _ => 0,
-                    };
+                    let iface_type_id = interface_from_slug(&iface.iface_type);
                     aliases.push((iface_idx, format!("{}{}", prefix, ordinal), iface_type_id));
                     *ordinal += 1;
                 }
@@ -617,7 +613,7 @@ pub fn discover_leds(
         let (interface_index, interface_type) = iface_aliases
             .iter()
             .find(|(_, alias, _)| *alias == label)
-            .map(|(iface_idx, _, iface_type_id)| (Some(*iface_idx), Some(*iface_type_id)))
+            .map(|(iface_idx, _, iface_type_id)| (Some(*iface_idx), *iface_type_id))
             .unwrap_or((None, None));
 
         leds.push(DiscoveredLed {
@@ -654,7 +650,8 @@ pub enum ActivityTrigger {
 }
 
 /// `(msg_type, payload)` pairs adding the trigger: the frame definition, then
-/// the transformer.
+/// the transformer. The frame definition is a serial one for an RS-485,
+/// RS-232 or LIN interface and a CAN one for any other.
 pub fn build_indicator_trigger_messages(
     led: &DiscoveredLed,
     trigger: &ActivityTrigger,
@@ -666,7 +663,6 @@ pub fn build_indicator_trigger_messages(
     let sig_id = INDICATOR_SIGNAL_ID_BASE + led.index as u16;
     let toggle_sig = led.toggle_signal_id;
     let interface_index = led.interface_index.unwrap_or(0);
-    let interface_type = led.interface_type.unwrap_or(types::IFACE_CAN);
 
     let (can_id, can_flags) = match trigger {
         ActivityTrigger::AnyFrame => (0u32, frame_def::CAN_FLAG_MATCH_ANY),
@@ -674,14 +670,17 @@ pub fn build_indicator_trigger_messages(
         ActivityTrigger::FrameMatch { can_id, .. } => (*can_id, 0u8),
     };
 
-    let header = if interface_type == types::IFACE_CAN || interface_type == types::IFACE_CANFD {
-        frame_def::FrameHeader::Can {
-            can_id,
-            dlc: 8,
-            flags: can_flags,
+    let can_header = frame_def::FrameHeader::Can {
+        can_id,
+        dlc: 8,
+        flags: can_flags,
+    };
+    let (interface_type, header) = match led.interface_type {
+        Some(serial @ (types::IFACE_RS485 | types::IFACE_RS232 | types::IFACE_LIN)) => {
+            (serial, frame_def::FrameHeader::Rs485 { framing_mode: 0 })
         }
-    } else {
-        frame_def::FrameHeader::Rs485 { framing_mode: 0 }
+        Some(types::IFACE_CANFD) => (types::IFACE_CANFD, can_header),
+        _ => (types::IFACE_CAN, can_header),
     };
 
     let frame_def_info = frame_def::FrameDefInfo {
@@ -887,6 +886,91 @@ mod tests {
         revision = "a""#;
         let err = parse_board_def(toml).unwrap_err().to_string();
         assert!(err.contains("esp32"), "{err}");
+    }
+
+    #[test]
+    fn an_led_takes_its_interface_type_from_the_board_slug() {
+        use dsig::SignalInfo;
+        use wslib_framelink_protocol::types::*;
+
+        let toml = "[board]\nname=\"t\"\nrevision=\"a\"\n\
+                    [interfaces.0]\nname=\"LIN0\"\ntype=\"lin\"\n\
+                    [interfaces.1]\nname=\"HOST0\"\ntype=\"host\"\n\
+                    [interfaces.2]\nname=\"SPI0\"\ntype=\"spi\"\n\
+                    [signals.\"peripheral.0.setpoint.colour_rgb.ch0\"]\n\
+                    name=\"LED0 Colour (LIN0)\"\n\
+                    [signals.\"peripheral.0.setpoint.colour_rgb.ch1\"]\n\
+                    name=\"LED1 Colour (HOST0)\"\n\
+                    [signals.\"peripheral.0.setpoint.colour_rgb.ch2\"]\n\
+                    name=\"LED2 Colour (IF0)\"\n";
+        let def = parse_board_def(toml).unwrap();
+        let colour = |channel: u8| SignalInfo {
+            signal_id: 0xFF40 + u16::from(channel),
+            target_type: SIGNAL_TARGET_PERIPHERAL,
+            target_index: 0,
+            role: ROLE_SETPOINT,
+            quantity: QTY_COLOUR_RGB,
+            aspect: ASPECT_DEFAULT,
+            channel,
+            flags: DSIG_FLAG_WRITABLE,
+            value_type: 0,
+            value_len: 4,
+            scale: 1.0,
+            offset: 0.0,
+            min_raw: 0,
+            max_raw: 0,
+        };
+
+        let leds = discover_leds(&[colour(0), colour(1), colour(2)], Some(&def));
+
+        let labelled: Vec<_> = leds
+            .iter()
+            .map(|l| (l.label.as_str(), l.interface_index, l.interface_type))
+            .collect();
+        assert_eq!(
+            labelled,
+            [
+                ("LIN0", Some(0), Some(IFACE_LIN)),
+                ("HOST0", Some(1), Some(IFACE_HOST)),
+                ("IF0", Some(2), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_trigger_has_a_can_frame_definition_unless_its_interface_is_serial() {
+        use wslib_framelink_protocol::frame_def::{FrameHeader, parse_frame_def_resp};
+        use wslib_framelink_protocol::types::*;
+
+        const NO_SUCH_TYPE: u8 = 0;
+        let framed = |interface_type| {
+            let led = DiscoveredLed {
+                index: 0,
+                label: String::new(),
+                colour_signal_id: 0,
+                state_signal_id: 0,
+                blink_period_signal_id: 0,
+                toggle_signal_id: 0,
+                interface_index: Some(0),
+                interface_type,
+                state: IndicatorState::default(),
+            };
+            let messages = build_indicator_trigger_messages(&led, &ActivityTrigger::AnyFrame);
+            assert_eq!(messages[0].0, MSG_FRAME_DEF_ADD);
+            let def = parse_frame_def_resp(&messages[0].1).unwrap();
+            (
+                def.interface_type,
+                matches!(def.header, FrameHeader::Can { .. }),
+            )
+        };
+
+        for can in [Some(IFACE_HOST), Some(IFACE_CAN), Some(NO_SUCH_TYPE), None] {
+            assert_eq!(framed(can), (IFACE_CAN, true), "{can:?}");
+        }
+        assert_eq!(framed(Some(IFACE_CANFD)), (IFACE_CANFD, true));
+        for serial in [IFACE_RS485, IFACE_RS232, IFACE_LIN] {
+            assert_eq!(framed(Some(serial)), (serial, false));
+        }
     }
 
     #[test]

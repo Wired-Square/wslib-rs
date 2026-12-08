@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0
+
+- On wslib-framelink-protocol 0.3, protocol version 5, whose interface types
+  are renumbered; this crate's interface type ids follow its constants. A
+  `DiscoveredLed` serialised by 0.3 carries the old number in
+  `interface_type`: discover the LEDs again.
+- A board interface typed `host`, `rs232` or `lin` gives a discovered LED its
+  interface type, as `can`, `canfd` and `rs485` did, and one of an unknown
+  type gives `None`, not 0. An interface typed `host` is labelled `HOST0`,
+  `HOST1` in LED and scaffolded names.
+- `build_indicator_trigger_messages` builds a CAN frame definition for every
+  interface but RS-485, RS-232 and LIN. It wrote a serial header for any
+  type it did not know; a frame definition of such a type carries no header,
+  so the device took the header byte for the signal count.
+
 ## 0.3.4
 
 - `Error::Toml` and `Error::TomlDocument` say "TOML parse failed", and

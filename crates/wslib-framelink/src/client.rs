@@ -428,7 +428,7 @@ mod tests {
     use super::*;
 
     const V3: u8 = 3;
-    const V5: u8 = 5;
+    const V4: u8 = 4;
     const MANY: u64 = 300;
 
     #[test]
@@ -440,11 +440,11 @@ mod tests {
             (0, None)
         );
         counters.on_other_version(V3);
-        counters.on_other_version(V5);
+        counters.on_other_version(V4);
         let stats = counters.snapshot();
         assert_eq!(
             (stats.other_version_frames, stats.last_other_version),
-            (2, Some(V5))
+            (2, Some(V4))
         );
         for _ in 0..MANY {
             counters.on_other_version(u8::MAX);

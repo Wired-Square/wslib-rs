@@ -224,7 +224,7 @@ mod tests {
     fn make_frame_def(id: u16, signal_ids: &[u16]) -> FrameDefInfo {
         FrameDefInfo {
             frame_def_id: id,
-            interface_type: 1,
+            interface_type: types::IFACE_CAN,
             header: FrameHeader::Can {
                 can_id: 0x100,
                 dlc: 8,

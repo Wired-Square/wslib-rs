@@ -295,7 +295,7 @@ mod tests {
             bridge_id: 1,
             source_interface: 0,
             dest_interface: 1,
-            interface_type: 0x01,
+            interface_type: types::IFACE_CAN,
             enabled: true,
             default_action: BridgeDefaultAction::Pass,
             filters: vec![],
@@ -308,7 +308,7 @@ mod tests {
         );
         assert_eq!(payload[HDR_OFF_SOURCE_IFACE], 0);
         assert_eq!(payload[HDR_OFF_DEST_IFACE], 1);
-        assert_eq!(payload[HDR_OFF_INTERFACE_TYPE], 0x01);
+        assert_eq!(payload[HDR_OFF_INTERFACE_TYPE], types::IFACE_CAN);
         assert_eq!(payload[HDR_OFF_ENABLED], 1);
         assert_eq!(
             payload[HDR_OFF_DEFAULT_ACTION],
@@ -323,7 +323,7 @@ mod tests {
             bridge_id: 0x0100,
             source_interface: 0,
             dest_interface: 2,
-            interface_type: 0x01,
+            interface_type: types::IFACE_CAN,
             enabled: false,
             default_action: BridgeDefaultAction::Block,
             filters: vec![
@@ -381,7 +381,7 @@ mod tests {
             bridge_id: 5,
             source_interface: 0,
             dest_interface: 1,
-            interface_type: 0x01,
+            interface_type: types::IFACE_CAN,
             enabled: true,
             default_action: BridgeDefaultAction::Block,
             filters: vec![
@@ -404,7 +404,7 @@ mod tests {
         assert_eq!(parsed.bridge_id, 5);
         assert_eq!(parsed.source_interface, 0);
         assert_eq!(parsed.dest_interface, 1);
-        assert_eq!(parsed.interface_type, 0x01);
+        assert_eq!(parsed.interface_type, types::IFACE_CAN);
         assert!(parsed.enabled);
         assert_eq!(parsed.default_action, BridgeDefaultAction::Block);
         assert_eq!(parsed.filters.len(), 2);
@@ -429,7 +429,7 @@ mod tests {
     fn make_header(default_action: u8, num_filters: u8) -> Vec<u8> {
         let mut buf = vec![0u8; HDR_LEN];
         buf[HDR_OFF_BRIDGE_ID] = 0x01; // little-endian low byte
-        buf[HDR_OFF_INTERFACE_TYPE] = 0x01;
+        buf[HDR_OFF_INTERFACE_TYPE] = types::IFACE_CAN;
         buf[HDR_OFF_ENABLED] = 1;
         buf[HDR_OFF_DEFAULT_ACTION] = default_action;
         buf[HDR_OFF_NUM_FILTERS] = num_filters;
@@ -478,7 +478,7 @@ mod tests {
             bridge_id: 5,
             source_interface: 0,
             dest_interface: 1,
-            interface_type: 0x01,
+            interface_type: types::IFACE_CAN,
             enabled: true,
             default_action: BridgeDefaultAction::Block,
             filters: vec![BridgeFilter::mask(0x100, 0x7FF)],

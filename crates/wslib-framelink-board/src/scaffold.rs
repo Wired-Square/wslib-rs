@@ -287,6 +287,7 @@ fn derived_target_name(
 /// The silkscreen's prefixes: CAN0, RS0.
 fn iface_label(slug: &str) -> &str {
     match slug {
+        "host" => "HOST",
         "can" | "canfd" => "CAN",
         "rs485" => "RS",
         "rs232" => "RS232",
@@ -381,6 +382,16 @@ mod tests {
     fn derive_interface_signal_name() {
         let caps = caps_single_can();
         assert_eq!(derive_signal_name(&bitrate(0), &caps), "CAN0 Bitrate");
+    }
+
+    #[test]
+    fn a_host_interface_signal_name_uses_the_host_prefix() {
+        let caps = Capabilities {
+            device_meta: vec![],
+            interfaces: vec![iface(0, types::IFACE_HOST)],
+            peripherals: vec![],
+        };
+        assert_eq!(derive_signal_name(&bitrate(0), &caps), "HOST0 Bitrate");
     }
 
     #[test]

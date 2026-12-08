@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0
+
+- On wslib-framelink-protocol 0.3, whose `SignalKey` and `types` constants
+  `signal` re-exports.
+
 ## 0.5.0
 
 - On wslib-can-bus 0.3, whose `CanBus` it re-exports at `wiredreflow::bus`,

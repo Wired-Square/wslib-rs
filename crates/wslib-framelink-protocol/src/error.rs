@@ -32,6 +32,16 @@ pub enum Error {
     #[error("frame definition id {0:#06x} is reserved for the signal store")]
     ReservedFrameDefId(u16),
 
+    #[error("generator {0} is periodic with a period of 0 ms")]
+    PeriodicWithoutPeriod(u16),
+
+    #[error("frame {index} encodes to {len} bytes, more than the {max} a batch holds")]
+    FrameTooLong {
+        index: usize,
+        len: usize,
+        max: usize,
+    },
+
     #[error("manufacturer data length {actual}, expected {PAYLOAD_LEN}")]
     ManufacturerDataLength { actual: usize },
 

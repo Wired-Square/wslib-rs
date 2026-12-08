@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.3.0
+
+- Protocol version 5: `PROTOCOL_VERSION` is 5, and a frame of any other
+  version, 4 included, is refused as `Error::UnsupportedVersion`. A host on
+  this release talks only to protocol-5 firmware.
+- The interface types are renumbered: `IFACE_HOST` (1), the link to the host
+  itself, is new; `IFACE_CAN` is 2, `IFACE_CANFD` 3, `IFACE_RS485` 4,
+  `IFACE_RS232` 5 and `IFACE_LIN` 6, as are `frame_def::IFACE_TYPE_*`.
+  `INTERFACE_NAMES` names the host interface "Host" and `interface_slug`
+  gives it `host`. A caller that wrote an interface type as a number uses
+  the constant.
+- `generator::TRIGGER_ON_WRITE` (3), named "On Write": a generator that fires
+  when one of its inputs is written, changed or not.
+- `generator::build_gen_add` returns `Result`: it refuses a periodic
+  generator whose `period_ms` is 0, as `Error::PeriodicWithoutPeriod`, which
+  the device NACKs with INVALID_PAYLOAD. Other triggers take any period.
+- `stream::parse_batch_nack` reads a refused FRAME_TX_BATCH's NACK,
+  `error(u8) accepted(u16 LE)`, as a `BatchNack`: the error code and how
+  many of the batch's frames the device accepted for transmission. A NACK of
+  the error code alone accepted none.
+- `stream::split_batches` splits frames into FRAME_TX_BATCH batches by a
+  frame count and a payload size; `BatchFrameEntry::encoded_len` is an
+  entry's size in one. A frame that fits no batch is `Error::FrameTooLong`.
+- `types::interface_from_slug` gives the interface type a board-TOML slug
+  names.
+
 ## 0.2.1
 
 - `can_id::device_id_text` writes a device id as `DEVICE_ID_DIGITS` (6)

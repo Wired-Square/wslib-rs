@@ -1,6 +1,6 @@
 # FrameLink
 
-**Version:** protocol 4, rule format 2, BLE manufacturer data schema 1.
+**Version:** protocol 5, rule format 2, BLE manufacturer data schema 1.
 
 FrameLink is how a host talks to a device that bridges CAN, CAN FD, RS-485,
 RS-232 and LIN: it reads and writes the device's signals, streams its
@@ -26,14 +26,14 @@ The header, little-endian:
 
 | offset | size | field | notes |
 |---|---|---|---|
-| 0 | 1 | `version_flags` | bits 7–4 the protocol version, 4; bits 3–0 the flags |
+| 0 | 1 | `version_flags` | bits 7–4 the protocol version, 5; bits 3–0 the flags |
 | 1 | 1 | `type` | the message type, [§3](#3-message-types) |
 | 2 | 1 | `seq` | chosen by the requester |
 | 3 | 2 | `length` | u16, the payload's length |
 
 **A receiver unstuffs before it reads the version.** A block that fails to
 unstuff is a COBS error, whatever its first byte; only a block that unstuffs
-is checked for version 4, and any other version is refused. Then a block
+is checked for version 5, and any other version is refused. Then a block
 shorter than 5 bytes is refused, as is one whose `length` disagrees with the
 bytes after the header.
 
@@ -108,9 +108,13 @@ is bytes, as is `SUPPORTED_FUNCTIONS` (`0x0D`), a list of function ids.
 `types::META_*` lists the ids; `MAX_FILE_CHUNK` (`0x20`) absent or 0 means
 the device has no file transfer, and `RULE_FORMAT` (`0x16`) is 2.
 
-Interface types: CAN `0x01`, CAN FD `0x02`, RS-485 `0x03`, RS-232 `0x04`,
-LIN `0x05`. Peripheral kinds say dataflow only: sensor `0x01`, actuator
-`0x02`, controller `0x03`, link `0x04`.
+Interface types: host `0x01`, CAN `0x02`, CAN FD `0x03`, RS-485 `0x04`,
+RS-232 `0x05`, LIN `0x06`. A host interface is the link to the host: a frame
+a rule sends to it arrives as `FRAME_RX` while the host has a stream started
+on it, its frame definitions are CAN or CAN FD, and `FRAME_TX` or
+`FRAME_TX_BATCH` to it is refused with INVALID_INTERFACE. Peripheral kinds
+say dataflow only: sensor `0x01`, actuator `0x02`, controller `0x03`, link
+`0x04`.
 
 ---
 
@@ -175,7 +179,10 @@ timestamp_us(u64) iface(u8) meta_len(u8) meta data_len(u16) data
 The metadata is read by its length: 6 is CAN, `can_id(u32) dlc(u8)
 flags(u8)`; 1 is RS-485, `framing_mode(u8)`. `FRAME_TX` is one entry without
 the count, its timestamp 0. `FRAME_TX_BATCH` is `count(u16)` and entries
-without timestamps.
+without timestamps. The device stops at the first frame it refuses and NACKs
+the batch with `error(u8) accepted(u16)`, the count of frames it accepted
+for transmission before that one; a NACK of `error(u8)` alone refused the
+batch unread. It ACKs a whole batch only when asked.
 
 ---
 
@@ -186,7 +193,7 @@ without timestamps.
 ```
 frame_def_id(u16) interface_type(u8) header num_signals(u8)
 [ signal_id(u16) start_bit(u16) bit_length(u16) byte_order(u8) value_type(u8)
-  scale(f32) offset(f32) ]...
+  quantity(u8) scale(f32) offset(f32) ]...
 ```
 
 The header is `can_id(u32) dlc(u8) flags(u8)` for CAN and CAN FD, flag `0x80`
@@ -220,8 +227,8 @@ generator_id(u16) frame_def_id(u16) iface(u8) period_ms(u32) trigger(u8)
 enabled(u8) num_mappings(u8) mappings
 ```
 
-with a transformer's mappings, triggered periodically 0, on change 1 or once
-2.
+with a transformer's mappings, triggered periodically 0, on change 1, once 2
+or on write 3. A periodic generator with a `period_ms` of 0 is refused.
 
 **Bridges** forward frames between interfaces:
 
@@ -277,7 +284,7 @@ doesn't.
 | BLE | `manufacturer_data` |
 | Versions | `PROTOCOL_VERSION`, `RULE_FORMAT`, `SCHEMA_VERSION_MAX` |
 
-**Version 4 only.** A frame of any other version is refused; there is no
+**Version 5 only.** A frame of any other version is refused; there is no
 fallback.
 
 **Lenient lists.** `DSIG_LIST_RESP` stops at the last whole entry when the

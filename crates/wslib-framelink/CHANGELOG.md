@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.8.0
+
+- On wslib-framelink-protocol 0.3 and wslib-framelink-board 0.4: the session
+  speaks protocol version 5 only. A device on version 4 NACKs its requests
+  with VERSION, and they fail with `Error::PeerVersion`; update its firmware
+  to talk to it.
+- `transmit_stream` sends each FRAME_TX_BATCH with ACK_REQ and waits for its
+  answer before the next, so it can now time out. It returns `()`, and
+  `TransmitStats` is gone: an `Ok` means the device accepted every frame for
+  transmission.
+- A stream that ends early fails with `Error::TransmitStopped`: its
+  `accepted()` is how many frames the device accepted, and its `cause()`,
+  also its `source()`, is why it ended. A frame the device refuses is
+  `Error::Nack` for FRAME_TX_BATCH; nothing is resent. From the first batch
+  on, every other failure is its cause too: `Error::PeerVersion`,
+  `Error::Timeout`, and `Error::ConnectionClosed` for a link that closes
+  mid-stream. A session that had already ended still fails with a bare
+  `Error::ConnectionClosed`.
+- A batch is split by the size of its frames as well as by `queue_depth`, so
+  a stream of mixed frame lengths no longer overruns FrameLink's default
+  maximum payload of 1432 bytes; a frame too long for any batch fails the
+  call before anything is sent. A `queue_depth` of 0 sends one frame a batch.
+
 ## 0.7.2
 
 - `ble`: opening a provisioning session (`Discovery::open_wifi_prov`) or an

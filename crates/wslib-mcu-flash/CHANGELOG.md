@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.2
+
+- `dfu`: DFU_GETSTATUS is read in exactly six bytes and DFU_GETSTATE in one,
+  so a download to a device that stalls any other length (Zephyr's
+  `usbd_dfu`) works.
+- `dfu`: a download first waits out a device still busy from an earlier
+  attempt, honouring its poll timeout for up to ten seconds, and aborts one
+  left in dfuDNLOAD-IDLE or dfuUPLOAD-IDLE, as dfu-util does, so a retry
+  after a cancel or failure starts from dfuIDLE.
+- `dfu`: the immediate `source()` of a failed download's `FlashError::Failed`
+  is now a `dfu::DownloadFailure`, and the USB or DFU error is that one's
+  `source()`. A caller that downcast the immediate source to the USB error
+  looks one level deeper. `DownloadFailure` holds the last request sent, the
+  last image block and the bytes the device accepted, the transfer size, and
+  the device's state (`dfu::DfuState`) read once afterwards with DFU_GETSTATE,
+  plus its status (`dfu::DfuStatus`) when that state is dfuERROR.
+- `dfu` depends on dfu-core 0.7 directly, the version dfu-nusb 0.1 uses.
+
 ## 0.4.1
 
 - `mcumgr`: the progress line for a device whose SMP buffers could not be

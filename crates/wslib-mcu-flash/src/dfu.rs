@@ -6,8 +6,12 @@
 //! on the calling thread and reports chunk sizes over a channel to a scoped
 //! thread that owns the sink. On cancel that thread resets the device
 //! through a cloned handle so the in-flight transfer fails.
+//!
+//! A failed download is `FlashError::Failed` whose `source()` is a
+//! [`DownloadFailure`]: how far it got and the device's state afterwards.
 
-use std::io::Cursor;
+mod transport;
+
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -17,10 +21,17 @@ use crate::image;
 use crate::ports::{SerialPort, TtySettle};
 use crate::progress::{FlashProgress, FlashStage, check_cancel};
 
+pub use transport::{DeviceStatus, DfuRequest, DfuState, DfuStatus, DownloadFailure};
+
+use transport::ExactLength;
+
+type DfuSync = dfu_core::sync::DfuSync<ExactLength<dfu_nusb::DfuNusb>, dfu_nusb::Error>;
+
 const DFU_INTERFACE_CLASS: u8 = 0xFE;
 const DFU_INTERFACE_SUBCLASS: u8 = 0x01;
 const STM32_DFU_VID: u16 = 0x0483;
 const STM32_DFU_PID: u16 = 0xDF11;
+const SETTLE_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -178,9 +189,10 @@ fn detach(
 ) -> Result<()> {
     progress.on_progress(&format!("Detaching {} into DFU mode", friendly_name(info)));
     let (device, interface) = open_interface(info, interface_number)?;
-    let dfu = dfu_nusb::DfuNusb::open(device, interface, 0)
-        .map_err(|e| failed("DFU runtime handshake failed", e))?
-        .into_sync_dfu();
+    let dfu = DfuSync::new(ExactLength::new(
+        dfu_nusb::DfuNusb::open(device, interface, 0)
+            .map_err(|e| failed("DFU runtime handshake failed", e))?,
+    ));
     // A device may drop off the bus before acknowledging DETACH; the wait for DFU mode decides.
     if let Err(e) = dfu.detach() {
         progress.on_progress(&format!(
@@ -211,12 +223,10 @@ fn download(
         info.product_id()
     ));
 
-    let mut dfu = dfu_nusb::DfuNusb::open(device, interface, alt)
-        .map_err(|e| failed("DFU handshake failed", e))?
-        .into_sync_dfu();
-    if let Some(address) = address {
-        dfu.override_address(address);
-    }
+    let io = ExactLength::new(
+        dfu_nusb::DfuNusb::open(device, interface, alt)
+            .map_err(|e| failed("DFU handshake failed", e))?,
+    );
 
     let image_bytes = image::load_flat(image_path)?;
     let total = image_bytes.len();
@@ -235,11 +245,7 @@ fn download(
     progress.on_stage(FlashStage::Writing, "Downloading…");
 
     let (tx, rx) = mpsc::channel::<usize>();
-    dfu.with_progress(move |n| {
-        let _ = tx.send(n);
-    });
-
-    let outcome = std::thread::scope(|scope| {
+    let (io, outcome) = std::thread::scope(|scope| {
         let drain = scope.spawn(|| {
             let mut done = 0u64;
             let mut reset_sent = false;
@@ -254,17 +260,18 @@ fn download(
             }
         });
 
-        let result = dfu.download(Cursor::new(&image_bytes), total as u32);
-        dfu.with_progress(|_| {});
+        let finished = transport::download(io, &image_bytes, address, SETTLE_LIMIT, move |n| {
+            let _ = tx.send(n);
+        });
         let _ = drain.join();
-        result
+        finished
     });
 
     outcome.map_err(|e| {
         if progress.cancelled() {
             FlashError::Cancelled
         } else {
-            failed("DFU download failed", e)
+            failed("DFU download failed", io.failure(e))
         }
     })?;
 
@@ -272,6 +279,7 @@ fn download(
         FlashStage::Resetting,
         "Download complete; detaching to start firmware",
     );
+    let dfu = DfuSync::new(io);
     // DETACH is best effort; a USB reset is the spec's universal "leave DFU".
     let _ = dfu.detach();
     std::thread::sleep(Duration::from_millis(50));

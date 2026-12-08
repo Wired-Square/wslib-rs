@@ -1,6 +1,6 @@
 [package]
 name = "wslib-mcu-flash"
-version = "0.4.1"
+version = "0.4.2"
 description = "Chip families, USB-serial port resolution, firmware image parsing and the flash backends (esptool, dfu-util, espflash, USB DFU, STM32 AN3155, MCUboot over SMP) Wired Square tools share."
 readme = "README.md"
 edition.workspace = true
@@ -16,6 +16,7 @@ ihex = "3"
 thiserror = "2.0.20"
 
 async-trait = { version = "0.1.92", optional = true }
+dfu-core = { version = "0.7", features = ["std"], optional = true }
 dfu-nusb = { version = "0.1", optional = true }
 espflash = { version = "4", default-features = false, features = ["serialport"], optional = true }
 futures-core = { version = "0.3.34", default-features = false, optional = true }
@@ -34,7 +35,7 @@ ports = ["dep:serialport"]
 esptool = ["dep:async-trait", "dep:tokio", "tokio/io-util", "tokio/process", "tokio/rt", "tokio/sync"]
 dfu-util = ["dep:async-trait", "dep:tokio", "tokio/io-util", "tokio/process", "tokio/rt", "tokio/sync"]
 espflash = ["dep:espflash", "dep:wslib-file-atomic", "ports"]
-dfu = ["dep:dfu-nusb", "dep:nusb"]
+dfu = ["dep:dfu-core", "dep:dfu-nusb", "dep:nusb"]
 stm32-uart = ["dep:wslib-file-atomic", "ports"]
 mcumgr = ["dep:futures-core", "dep:tokio", "dep:wslib-error", "dep:wslib-mcumgr"]
 mcumgr-udp = ["mcumgr", "wslib-mcumgr/udp"]

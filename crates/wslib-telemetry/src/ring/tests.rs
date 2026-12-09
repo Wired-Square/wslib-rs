@@ -365,3 +365,30 @@ fn a_field_named_like_a_secret_is_redacted_whole_even_holding_a_url() {
     });
     assert_eq!(field(&one(&logs), "password"), "[redacted]");
 }
+
+#[test]
+fn an_error_field_is_captured_with_each_of_its_causes() {
+    #[derive(Debug)]
+    struct QueryFailed(std::io::Error);
+    impl fmt::Display for QueryFailed {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("the query failed")
+        }
+    }
+    impl std::error::Error for QueryFailed {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    let logs = this_crate();
+    let error = QueryFailed(std::io::Error::other("the disk is full"));
+    captured(&logs, || {
+        tracing::warn!(error = &error as &dyn std::error::Error, "storing failed");
+    });
+
+    assert_eq!(
+        field(&one(&logs), "error"),
+        "the query failed: the disk is full"
+    );
+}

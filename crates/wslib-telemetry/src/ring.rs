@@ -416,6 +416,10 @@ impl Visit for Capture<'_> {
     fn record_str(&mut self, field: &Field, value: &str) {
         self.record(field, || value.to_string());
     }
+
+    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
+        self.record(field, || wslib_error::Chain::new(value).to_string());
+    }
 }
 
 #[cfg(test)]

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.11
+
+- The ring captures an error field, `error = &e as &dyn Error`, with each of
+  its causes, through wslib-error's `Chain`. It held the top layer alone.
+
 ## 0.1.10
 
 - log's floor is 0.4.18.

@@ -9183,7 +9183,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-telemetry"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "chrono",
  "log",
@@ -9194,6 +9194,7 @@ dependencies = [
  "tracing-log",
  "tracing-subscriber",
  "ts-rs 11.1.0",
+ "wslib-error",
 ]
 
 [[package]]

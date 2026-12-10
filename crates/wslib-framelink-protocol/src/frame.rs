@@ -10,7 +10,7 @@ use wslib_framing::cobs;
 
 /// The only protocol version this crate speaks; a frame with any other is
 /// refused.
-pub const PROTOCOL_VERSION: u8 = 4;
+pub const PROTOCOL_VERSION: u8 = 5;
 
 pub const HEADER_SIZE: usize = 5;
 

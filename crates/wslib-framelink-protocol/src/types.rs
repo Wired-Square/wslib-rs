@@ -14,6 +14,9 @@ pub const MSG_CAPABILITIES_REQ: u8 = 0x03;
 pub const MSG_CAPABILITIES_RESP: u8 = 0x04;
 pub const MSG_ACK: u8 = 0x05;
 pub const MSG_NACK: u8 = 0x06;
+/// Puts the rules back to the saved set, undoing every frame definition,
+/// transformer, generator and bridge a host changed since the last save or
+/// load; with nothing usable saved it removes every rule a host installed.
 pub const MSG_RESET: u8 = 0x07;
 
 // Frame data (0x10 - 0x1F)
@@ -156,14 +159,16 @@ pub fn error_name(code: u8) -> &'static str {
 
 // -- Interface types ---------------------------------------------------------
 
-pub const IFACE_CAN: u8 = 0x01;
-pub const IFACE_CANFD: u8 = 0x02;
-pub const IFACE_RS485: u8 = 0x03;
-pub const IFACE_RS232: u8 = 0x04;
-pub const IFACE_LIN: u8 = 0x05;
+pub const IFACE_HOST: u8 = 0x01;
+pub const IFACE_CAN: u8 = 0x02;
+pub const IFACE_CANFD: u8 = 0x03;
+pub const IFACE_RS485: u8 = 0x04;
+pub const IFACE_RS232: u8 = 0x05;
+pub const IFACE_LIN: u8 = 0x06;
 
 /// Every interface type with its display name, for a consumer to enumerate.
 pub const INTERFACE_NAMES: &[(u8, &str)] = &[
+    (IFACE_HOST, "Host"),
     (IFACE_CAN, "CAN"),
     (IFACE_CANFD, "CAN FD"),
     (IFACE_RS485, "RS-485"),
@@ -190,6 +195,7 @@ pub(crate) fn table_name(
 /// Board-TOML slug for an interface type.
 pub fn interface_slug(iface_type: u8) -> &'static str {
     match iface_type {
+        IFACE_HOST => "host",
         IFACE_CAN => "can",
         IFACE_CANFD => "canfd",
         IFACE_RS485 => "rs485",
@@ -197,6 +203,14 @@ pub fn interface_slug(iface_type: u8) -> &'static str {
         IFACE_LIN => "lin",
         _ => "unknown",
     }
+}
+
+/// The interface type a board-TOML slug names.
+pub fn interface_from_slug(slug: &str) -> Option<u8> {
+    INTERFACE_NAMES
+        .iter()
+        .map(|&(iface_type, _)| iface_type)
+        .find(|&iface_type| interface_slug(iface_type) == slug)
 }
 
 // -- Peripheral kinds --------------------------------------------------------

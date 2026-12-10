@@ -2,7 +2,7 @@
 
 The FrameLink protocol with no I/O: the frame, every message's payload, the
 signal vocabulary and its identity tuple, and a device's BLE manufacturer
-data. It speaks protocol version 4 only.
+data. It speaks protocol version 5 only.
 [`docs/framelink.md`](docs/framelink.md) specifies the wire.
 
 ```rust

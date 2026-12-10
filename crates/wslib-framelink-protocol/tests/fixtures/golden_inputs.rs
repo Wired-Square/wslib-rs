@@ -246,7 +246,7 @@ fn protocol_goldens() -> Vec<(&'static str, String)> {
             hex(&xform::build_xform_add(&xform_info)),
         ),
         ("generator", json(&gen_info)),
-        ("generator_wire", hex(&generator::build_gen_add(&gen_info))),
+        ("generator_wire", hex(&generator::build_gen_add(&gen_info).unwrap())),
         ("counter", json(&counter_info)),
         (
             "frame_wire",

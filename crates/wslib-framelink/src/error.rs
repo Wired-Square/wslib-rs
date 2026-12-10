@@ -50,6 +50,10 @@ pub enum Error {
     #[error("the device refused message 0x{request:02X}: {}", wslib_framelink_protocol::types::error_name(*.code))]
     Nack { request: u8, code: u8 },
 
+    /// A `transmit_stream` ended before its last frame.
+    #[error(transparent)]
+    TransmitStopped(TransmitStopped),
+
     #[error("message 0x{request:02X} was answered with 0x{reply:02X}")]
     UnexpectedReply { request: u8, reply: u8 },
 
@@ -192,6 +196,53 @@ impl fmt::Display for UnlockFailure {
 impl std::error::Error for UnlockFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&*self.0)
+    }
+}
+
+/// How far a `transmit_stream` got before it ended early: its `source()` is
+/// the [`Error`] it ended with.
+#[derive(Debug)]
+pub struct TransmitStopped {
+    accepted: usize,
+    cause: Box<Error>,
+}
+
+impl TransmitStopped {
+    pub(crate) fn new(accepted: usize, cause: Error) -> Self {
+        Self {
+            accepted,
+            cause: Box::new(cause),
+        }
+    }
+
+    /// How many of the stream's frames, counted from its first, the device
+    /// is known to have accepted for transmission. Exact when the cause is
+    /// [`Error::Nack`]; otherwise the device may also have accepted frames of
+    /// the last batch sent.
+    pub fn accepted(&self) -> usize {
+        self.accepted
+    }
+
+    /// The error the stream ended with: [`Error::Nack`] when the device
+    /// refused the frame after the accepted ones.
+    pub fn cause(&self) -> &Error {
+        &self.cause
+    }
+}
+
+impl fmt::Display for TransmitStopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the transmit stream stopped with {} of its frames known accepted",
+            self.accepted
+        )
+    }
+}
+
+impl std::error::Error for TransmitStopped {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&*self.cause)
     }
 }
 

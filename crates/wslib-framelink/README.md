@@ -22,8 +22,11 @@ println!("{} {}", identity.board_name, identity.board_revision);
   send. A peer that hangs up ends the session.
 - A peer that answers on another FrameLink protocol version fails the request
   at once with `Error::PeerVersion`. Each request is still sent, so a peer
-  updated to this version answers the next one. `transmit_stream` fails the
-  same way if such a frame arrives while it sends.
+  updated to this version answers the next one.
+- `transmit_stream` waits for each batch's answer and stops at the first
+  frame the device refuses. A stream that ends early fails with
+  `Error::TransmitStopped`, which carries how many frames the device
+  accepted and, as its cause, why it ended.
 - `Peer`: what `addr` returns, written and parsed as a `SocketAddr` or as
   `can:<bus>@<device-id>`, e.g. `can:slcan=ttyACM0@028F08`. The bus is a
   `CanBus` and the device id a `CanDeviceId`, in hex up to 0FFFFF. Both are
@@ -40,7 +43,7 @@ println!("{} {}", identity.board_name, identity.board_revision);
   picker.
 - `Error`: one error for the crate.
 
-It speaks protocol version 4 only.
+It speaks protocol version 5 only.
 
 ## Features
 

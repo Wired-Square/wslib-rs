@@ -10,9 +10,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use wslib_framelink::{
     DEFAULT_TX_QUEUE_DEPTH, Error, FrameLinkSession, FramingStats, Peer, SessionConfig,
+    TransmitStopped,
 };
+use wslib_framelink_protocol::PROTOCOL_VERSION;
 use wslib_framelink_protocol::frame::{Frame, HEADER_SIZE, build_frame, parse_unstuffed};
-use wslib_framelink_protocol::stream::{FrameMetadata, build_frame_rx_entry};
+use wslib_framelink_protocol::stream::{BatchFrameEntry, FrameMetadata, build_frame_rx_entry};
 use wslib_framelink_protocol::types::*;
 use wslib_framing::cobs::{self, CobsDecoder};
 
@@ -396,7 +398,7 @@ const V3_NACK: [u8; 7] = [0x36, 0x06, 0x0E, 0x02, 0x00, 0x00, 0x0C];
 const PEER_V3: u8 = 3;
 const LONG_TIMEOUT: Duration = Duration::from_secs(30);
 const SHORT_TIMEOUT: Duration = Duration::from_millis(200);
-const TOO_SHORT: [u8; 2] = [0x40, MSG_PONG];
+const TOO_SHORT: [u8; 2] = [PROTOCOL_VERSION << 4, MSG_PONG];
 const FIRST: usize = 0;
 const ROUNDS: usize = 2;
 
@@ -513,5 +515,336 @@ async fn connect_peer_passes_its_command_timeout_on() {
         matches!(refused, Err(Error::Timeout(waited)) if waited == SHORT_TIMEOUT),
         "{:?}",
         refused.err()
+    );
+}
+
+const STREAM_FRAMES: usize = 10;
+const STREAM_QUEUE_DEPTH: usize = 4;
+const STREAM_BATCHES: usize = 3;
+const REFUSED_FRAME: usize = 6;
+const BATCHES_TO_REFUSAL: usize = 2;
+const LAST_BATCH_FIRST_FRAME: usize = 8;
+const LAST_BATCH_FRAMES: u16 = 2;
+const FIRST_CAN_ID: u32 = 0x100;
+const FRAME_DLC: u8 = 8;
+const LONGER_THAN_A_BATCH: usize = 2000;
+
+fn stream_entries() -> Vec<BatchFrameEntry> {
+    (0..STREAM_FRAMES)
+        .map(|i| BatchFrameEntry {
+            iface_index: 0,
+            metadata: FrameMetadata::Can {
+                can_id: FIRST_CAN_ID + i as u32,
+                dlc: FRAME_DLC,
+                flags: 0,
+            },
+            data: vec![i as u8; usize::from(FRAME_DLC)],
+        })
+        .collect()
+}
+
+fn transmitting_device(
+    refuse: Option<usize>,
+    refusal: fn(&Frame, u16) -> Vec<u8>,
+    batches: Arc<AtomicUsize>,
+    offered: Arc<AtomicUsize>,
+) -> impl Fn(&Frame) -> Vec<u8> + Send + 'static {
+    move |request| {
+        assert_eq!(request.msg_type, MSG_FRAME_TX_BATCH);
+        batches.fetch_add(1, Ordering::SeqCst);
+        let count = usize::from(u16::from_le_bytes([request.payload[0], request.payload[1]]));
+        let first = offered.fetch_add(count, Ordering::SeqCst);
+        if let Some(index) = refuse.filter(|i| (first..first + count).contains(i)) {
+            return refusal(request, u16::try_from(index - first).unwrap());
+        }
+        if request.flags & FLAG_ACK_REQ == 0 {
+            return Vec::new();
+        }
+        reply(request, MSG_ACK, &[])
+    }
+}
+
+fn nack(request: &Frame, payload: &[u8]) -> Vec<u8> {
+    build_frame(MSG_NACK, FLAG_RESPONSE | FLAG_ERROR, request.seq, payload)
+}
+
+fn queue_full(request: &Frame, accepted: u16) -> Vec<u8> {
+    let mut payload = vec![ERR_RESOURCE_FULL];
+    payload.extend(accepted.to_le_bytes());
+    nack(request, &payload)
+}
+
+fn unknown_type(request: &Frame, _: u16) -> Vec<u8> {
+    nack(request, &[ERR_UNKNOWN_TYPE])
+}
+
+fn the_whole_last_batch(request: &Frame, _: u16) -> Vec<u8> {
+    let mut payload = vec![ERR_RESOURCE_FULL];
+    payload.extend(LAST_BATCH_FRAMES.to_le_bytes());
+    nack(request, &payload)
+}
+
+fn truncated(request: &Frame, _: u16) -> Vec<u8> {
+    nack(request, &[ERR_RESOURCE_FULL, 0])
+}
+
+fn silence(_: &Frame, _: u16) -> Vec<u8> {
+    Vec::new()
+}
+
+fn another_version(_: &Frame, _: u16) -> Vec<u8> {
+    cobs::encode(&V3_NACK)
+}
+
+struct Streamed {
+    outcome: Result<(), Error>,
+    batches: usize,
+    offered: usize,
+}
+
+impl Streamed {
+    fn stopped(&self) -> &TransmitStopped {
+        match &self.outcome {
+            Err(Error::TransmitStopped(stopped)) => stopped,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+async fn stream_to(
+    refuse: Option<usize>,
+    refusal: fn(&Frame, u16) -> Vec<u8>,
+    config: SessionConfig,
+    entries: Vec<BatchFrameEntry>,
+    queue_depth: usize,
+) -> Streamed {
+    let batches = Arc::new(AtomicUsize::new(0));
+    let offered = Arc::new(AtomicUsize::new(0));
+    let addr = device(transmitting_device(
+        refuse,
+        refusal,
+        batches.clone(),
+        offered.clone(),
+    ))
+    .await;
+    let session = FrameLinkSession::connect_with_config(addr, config)
+        .await
+        .unwrap();
+
+    let outcome = session.transmit_stream(entries, queue_depth).await;
+
+    Streamed {
+        outcome,
+        batches: batches.load(Ordering::SeqCst),
+        offered: offered.load(Ordering::SeqCst),
+    }
+}
+
+#[tokio::test]
+async fn a_stream_refused_mid_batch_stops_and_counts_the_frames_accepted() {
+    let streamed = stream_to(
+        Some(REFUSED_FRAME),
+        queue_full,
+        patient(),
+        stream_entries(),
+        STREAM_QUEUE_DEPTH,
+    )
+    .await;
+
+    let stopped = streamed.stopped();
+    assert_eq!(stopped.accepted(), REFUSED_FRAME);
+    assert!(
+        matches!(
+            stopped.cause(),
+            Error::Nack {
+                request: MSG_FRAME_TX_BATCH,
+                code: ERR_RESOURCE_FULL,
+            }
+        ),
+        "{:?}",
+        stopped.cause()
+    );
+    assert_eq!(streamed.batches, BATCHES_TO_REFUSAL);
+}
+
+#[tokio::test]
+async fn a_stream_every_batch_of_which_is_acked_is_accepted_whole() {
+    let streamed = stream_to(
+        None,
+        queue_full,
+        patient(),
+        stream_entries(),
+        STREAM_QUEUE_DEPTH,
+    )
+    .await;
+
+    assert!(streamed.outcome.is_ok(), "{:?}", streamed.outcome);
+    assert_eq!(
+        (streamed.batches, streamed.offered),
+        (STREAM_BATCHES, STREAM_FRAMES)
+    );
+}
+
+#[tokio::test]
+async fn a_stream_of_no_frames_sends_nothing() {
+    let streamed = stream_to(None, queue_full, patient(), Vec::new(), STREAM_QUEUE_DEPTH).await;
+
+    assert!(streamed.outcome.is_ok(), "{:?}", streamed.outcome);
+    assert_eq!(streamed.batches, 0);
+}
+
+#[tokio::test]
+async fn a_stream_at_a_queue_depth_of_zero_sends_one_frame_a_batch() {
+    let streamed = stream_to(None, queue_full, patient(), stream_entries(), 0).await;
+
+    assert!(streamed.outcome.is_ok(), "{:?}", streamed.outcome);
+    assert_eq!(
+        (streamed.batches, streamed.offered),
+        (STREAM_FRAMES, STREAM_FRAMES)
+    );
+}
+
+#[tokio::test]
+async fn a_batch_nack_of_its_code_alone_stops_the_stream_at_the_batches_acked() {
+    let streamed = stream_to(
+        Some(REFUSED_FRAME),
+        unknown_type,
+        patient(),
+        stream_entries(),
+        STREAM_QUEUE_DEPTH,
+    )
+    .await;
+
+    let stopped = streamed.stopped();
+    assert_eq!(stopped.accepted(), STREAM_QUEUE_DEPTH);
+    assert!(
+        matches!(
+            stopped.cause(),
+            Error::Nack {
+                request: MSG_FRAME_TX_BATCH,
+                code: ERR_UNKNOWN_TYPE,
+            }
+        ),
+        "{:?}",
+        stopped.cause()
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_batch_nack_stops_the_stream_at_the_batches_acked() {
+    for malformed in [the_whole_last_batch, truncated] {
+        let streamed = stream_to(
+            Some(LAST_BATCH_FIRST_FRAME),
+            malformed,
+            patient(),
+            stream_entries(),
+            STREAM_QUEUE_DEPTH,
+        )
+        .await;
+
+        let stopped = streamed.stopped();
+        assert_eq!(stopped.accepted(), LAST_BATCH_FIRST_FRAME);
+        assert!(
+            matches!(
+                stopped.cause(),
+                Error::Frame(wslib_framelink_protocol::Error::InvalidPayload(_))
+            ),
+            "{:?}",
+            stopped.cause()
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unanswered_batch_is_sent_once_and_keeps_the_count_of_those_acked() {
+    let impatient = SessionConfig {
+        command_timeout: SHORT_TIMEOUT,
+        ..SessionConfig::default()
+    };
+
+    let streamed = stream_to(
+        Some(REFUSED_FRAME),
+        silence,
+        impatient,
+        stream_entries(),
+        STREAM_QUEUE_DEPTH,
+    )
+    .await;
+
+    let stopped = streamed.stopped();
+    assert_eq!(stopped.accepted(), STREAM_QUEUE_DEPTH);
+    assert!(
+        matches!(stopped.cause(), Error::Timeout(waited) if *waited == SHORT_TIMEOUT),
+        "{:?}",
+        stopped.cause()
+    );
+    assert_eq!(streamed.batches, BATCHES_TO_REFUSAL);
+}
+
+#[tokio::test]
+async fn a_stream_answered_on_another_protocol_version_stops_with_that_version() {
+    let streamed = stream_to(
+        Some(0),
+        another_version,
+        patient(),
+        stream_entries(),
+        STREAM_QUEUE_DEPTH,
+    )
+    .await;
+
+    let stopped = streamed.stopped();
+    assert_eq!(stopped.accepted(), 0);
+    assert!(
+        matches!(stopped.cause(), Error::PeerVersion(PEER_V3)),
+        "{:?}",
+        stopped.cause()
+    );
+    assert_eq!(streamed.batches, 1);
+}
+
+#[tokio::test]
+async fn a_frame_longer_than_a_batch_fails_the_stream_before_anything_is_sent() {
+    let mut entries = stream_entries();
+    entries[STREAM_FRAMES - 1].data = vec![0; LONGER_THAN_A_BATCH];
+
+    let streamed = stream_to(None, queue_full, patient(), entries, STREAM_QUEUE_DEPTH).await;
+
+    assert!(
+        matches!(
+            streamed.outcome,
+            Err(Error::Frame(wslib_framelink_protocol::Error::FrameTooLong { index, .. }))
+                if index == STREAM_FRAMES - 1
+        ),
+        "{:?}",
+        streamed.outcome
+    );
+    assert_eq!(streamed.batches, 0);
+}
+
+#[tokio::test]
+async fn a_stopped_stream_says_how_far_it_got_and_keeps_its_cause_as_the_source() {
+    use std::error::Error as _;
+
+    let streamed = stream_to(
+        Some(REFUSED_FRAME),
+        queue_full,
+        patient(),
+        stream_entries(),
+        STREAM_QUEUE_DEPTH,
+    )
+    .await;
+
+    let failed = streamed.outcome.unwrap_err();
+    assert_eq!(
+        failed.to_string(),
+        "the transmit stream stopped with 6 of its frames known accepted"
+    );
+    assert!(
+        matches!(
+            failed.source().and_then(|s| s.downcast_ref::<Error>()),
+            Some(Error::Nack { .. })
+        ),
+        "{:?}",
+        failed.source()
     );
 }

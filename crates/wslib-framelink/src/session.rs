@@ -22,7 +22,7 @@ use wslib_framelink_protocol::types::{
 use wslib_framelink_protocol::{bridge, capabilities, dsig, frame_def, generator, xform};
 
 use crate::client::{FrameLinkClient, FrameSender, FramingCounters, FramingStats, Received};
-use crate::{Error, Peer, UnlockFailure};
+use crate::{Error, Peer, TransmitStopped, UnlockFailure};
 #[cfg(feature = "can")]
 use {
     wslib_can_bus::CanBus,
@@ -52,7 +52,7 @@ enum SessionCommand {
     TransmitStream {
         entries: Vec<stream::BatchFrameEntry>,
         queue_depth: usize,
-        result_tx: oneshot::Sender<Result<TransmitStats, Error>>,
+        result_tx: oneshot::Sender<Result<(), Error>>,
     },
 }
 
@@ -138,13 +138,6 @@ pub enum FileUploadOutcome {
     Committed,
     /// Not a failure: a rebooting target can't answer, so read back its running build.
     Unknown,
-}
-
-#[derive(Debug, Clone)]
-pub struct TransmitStats {
-    pub sent: usize,
-    pub acked: usize,
-    pub nacked: usize,
 }
 
 pub struct SessionConfig {
@@ -384,7 +377,7 @@ impl FrameLinkSession {
         Ok(())
     }
 
-    /// Transmits one frame and waits for its ACK; `transmit_stream` pipelines.
+    /// Transmits one frame and waits for its ACK.
     pub async fn transmit(&self, data: &[u8]) -> Result<(), Error> {
         self.request_reply(MSG_FRAME_TX, FLAG_ACK_REQ, data, MSG_ACK)
             .await?;
@@ -392,13 +385,22 @@ impl FrameLinkSession {
     }
 
     /// Sends the frames in FRAME_TX_BATCH messages of up to `queue_depth`
-    /// each, as fast as TCP takes them: a full device TX queue stalls the
-    /// device's TCP receive, which is the flow control.
+    /// frames, and never fewer than one, each within FrameLink's default
+    /// maximum payload of 1432 bytes, waiting for each batch's ACK before
+    /// the next.
+    ///
+    /// A frame too long for any batch fails the call before anything is
+    /// sent, and a session that has ended fails it with
+    /// [`Error::ConnectionClosed`]. From the first batch on, a failure is
+    /// [`Error::TransmitStopped`]: how many frames the device accepted and,
+    /// as its cause, why the stream ended. The device stops at the first
+    /// frame it refuses, and the cause is then [`Error::Nack`]. Nothing is
+    /// resent.
     pub async fn transmit_stream(
         &self,
         entries: Vec<stream::BatchFrameEntry>,
         queue_depth: usize,
-    ) -> Result<TransmitStats, Error> {
+    ) -> Result<(), Error> {
         self.command(|result_tx| SessionCommand::TransmitStream {
             entries,
             queue_depth,
@@ -859,20 +861,6 @@ fn forward(received: &Received, stream_tx: &StreamSink) {
     }
 }
 
-fn drain_on_this_version(
-    response_rx: &mut mpsc::Receiver<Received>,
-    stream_tx: &StreamSink,
-) -> Result<(), Error> {
-    let mut peer_version = None;
-    while let Ok(received) = response_rx.try_recv() {
-        if let Received::PeerVersion(peer) = received {
-            peer_version = Some(peer);
-        }
-        forward(&received, stream_tx);
-    }
-    peer_version.map_or(Ok(()), |peer| Err(Error::PeerVersion(peer)))
-}
-
 fn drain_stale(response_rx: &mut mpsc::Receiver<Received>, stream_tx: &StreamSink) {
     while let Ok(received) = response_rx.try_recv() {
         forward(&received, stream_tx);
@@ -1195,49 +1183,54 @@ const MAX_BATCH_MESSAGES: usize =
     (u8::MAX as usize + 1 - UNLOCK_ATTEMPTS * UNLOCK_EXCHANGE_MESSAGES) / 2;
 
 const MAX_BATCH_PAYLOAD: usize = 1432;
-const BATCH_HEADER_SIZE: usize = 2;
-const MAX_ENTRY_OVERHEAD: usize = 10;
 
 async fn transmit_pipeline(
     sender: &FrameSender,
     response_rx: &mut mpsc::Receiver<Received>,
     stream_tx: &StreamSink,
-    _command_timeout: Duration,
+    command_timeout: Duration,
     entries: &[stream::BatchFrameEntry],
     queue_depth: usize,
-) -> Result<TransmitStats, Error> {
-    if entries.is_empty() {
-        return Ok(TransmitStats {
-            sent: 0,
-            acked: 0,
-            nacked: 0,
-        });
-    }
-
-    let batch_cap = {
-        let entry_size = MAX_ENTRY_OVERHEAD + entries[0].data.len();
-        let max_by_payload = ((MAX_BATCH_PAYLOAD - BATCH_HEADER_SIZE) / entry_size).max(1);
-        queue_depth.min(max_by_payload)
-    };
-
-    let mut pos: usize = 0;
-
-    while pos < entries.len() {
-        let batch_size = batch_cap.min(entries.len() - pos);
-        let batch = &entries[pos..pos + batch_size];
+) -> Result<(), Error> {
+    let mut accepted = 0;
+    for batch in stream::split_batches(entries, queue_depth, MAX_BATCH_PAYLOAD)? {
+        let stopped = |in_batch: usize, cause: Error| {
+            Error::TransmitStopped(TransmitStopped::new(accepted + in_batch, cause))
+        };
         let payload = stream::build_frame_tx_batch(batch);
-        sender.send(MSG_FRAME_TX_BATCH, FLAG_NONE, &payload).await?;
-        pos += batch_size;
-        drain_on_this_version(response_rx, stream_tx)?;
+        let reply = transact(
+            sender,
+            response_rx,
+            stream_tx,
+            command_timeout,
+            &Outgoing {
+                msg_type: MSG_FRAME_TX_BATCH,
+                flags: FLAG_ACK_REQ,
+                payload: &payload,
+                expect: Expect::AckOrNack,
+                resends: 0,
+            },
+        )
+        .await
+        .reply
+        .map_err(|cause| stopped(0, cause))?;
+        if reply.msg_type == MSG_NACK {
+            return Err(
+                match stream::parse_batch_nack(&reply.payload, batch.len()) {
+                    Ok(refused) => stopped(
+                        usize::from(refused.accepted),
+                        Error::Nack {
+                            request: MSG_FRAME_TX_BATCH,
+                            code: refused.code,
+                        },
+                    ),
+                    Err(malformed) => stopped(0, malformed.into()),
+                },
+            );
+        }
+        accepted += batch.len();
     }
-    drain_on_this_version(response_rx, stream_tx)?;
-
-    let sent = entries.len();
-    Ok(TransmitStats {
-        sent,
-        acked: sent,
-        nacked: 0,
-    })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1266,59 +1259,6 @@ mod tests {
         let refused = FrameLinkSession::connect_peer(&peer, SessionConfig::default()).await;
         assert!(
             matches!(&refused, Err(Error::NoCanTransport(refused)) if *refused == peer),
-            "{:?}",
-            refused.err()
-        );
-    }
-
-    #[cfg(feature = "can")]
-    #[tokio::test]
-    async fn a_transmit_stream_that_meets_another_protocol_version_fails() {
-        use wslib_can::loopback::LoopbackBus;
-        use wslib_framelink_protocol::stream::{BatchFrameEntry, FrameMetadata};
-
-        const DEVICE_ID: u32 = 0x02_8F08;
-        const PEER_V3: u8 = 3;
-        const QUEUE_DEPTH: usize = 1;
-        const STREAM_CAP: usize = 1;
-        const RESPONSES_CAP: usize = 1;
-        const STREAM_ID: u32 = 0x123;
-        const DLC: u8 = 1;
-
-        let task = LoopbackBus::default()
-            .port()
-            .open(crate::client::can_options())
-            .await
-            .unwrap();
-        let device = CanDeviceId::new(DEVICE_ID).unwrap();
-        let (client, _) = FrameLinkClient::over_can_task(task, "can0".parse().unwrap(), device);
-        let (responses, mut response_rx) = mpsc::channel(RESPONSES_CAP);
-        responses.try_send(Received::PeerVersion(PEER_V3)).unwrap();
-        let (tx, _stream_rx) = mpsc::channel(STREAM_CAP);
-        let sink = StreamSink {
-            tx,
-            counters: client.counters(),
-        };
-        let entry = BatchFrameEntry {
-            iface_index: 0,
-            metadata: FrameMetadata::Can {
-                can_id: STREAM_ID,
-                dlc: DLC,
-                flags: 0,
-            },
-            data: vec![0xAA],
-        };
-        let refused = transmit_pipeline(
-            &client.sender(),
-            &mut response_rx,
-            &sink,
-            Duration::ZERO,
-            &[entry],
-            QUEUE_DEPTH,
-        )
-        .await;
-        assert!(
-            matches!(refused, Err(Error::PeerVersion(PEER_V3))),
             "{:?}",
             refused.err()
         );

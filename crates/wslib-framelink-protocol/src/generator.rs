@@ -19,6 +19,7 @@ use serde::{Serialize, Serializer};
 pub const TRIGGER_PERIODIC: u8 = 0x00;
 pub const TRIGGER_ON_CHANGE: u8 = 0x01;
 pub const TRIGGER_ONE_SHOT: u8 = 0x02;
+pub const TRIGGER_ON_WRITE: u8 = 0x03;
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -38,7 +39,12 @@ fn ser_trigger_type_name<S: Serializer>(trigger_type: &u8, s: S) -> Result<S::Ok
     s.serialize_str(trigger_type_name(*trigger_type))
 }
 
-pub fn build_gen_add(info: &GeneratorInfo) -> Vec<u8> {
+/// Refuses a periodic generator whose `period_ms` is 0, as
+/// `Error::PeriodicWithoutPeriod`, which the device would NACK.
+pub fn build_gen_add(info: &GeneratorInfo) -> Result<Vec<u8>, Error> {
+    if info.trigger_type == TRIGGER_PERIODIC && info.period_ms == 0 {
+        return Err(Error::PeriodicWithoutPeriod(info.generator_id));
+    }
     let mut buf = Vec::with_capacity(12 + info.mappings.len() * 13);
     buf.extend_from_slice(&info.generator_id.to_le_bytes());
     buf.extend_from_slice(&info.frame_def_id.to_le_bytes());
@@ -47,7 +53,7 @@ pub fn build_gen_add(info: &GeneratorInfo) -> Vec<u8> {
     buf.push(info.trigger_type);
     buf.push(u8::from(info.enabled));
     xform::encode_mappings(&mut buf, &info.mappings);
-    buf
+    Ok(buf)
 }
 
 pub fn build_gen_remove(generator_id: u16) -> Vec<u8> {
@@ -84,6 +90,7 @@ pub fn trigger_type_name(t: u8) -> &'static str {
         TRIGGER_PERIODIC => "Periodic",
         TRIGGER_ON_CHANGE => "On Change",
         TRIGGER_ONE_SHOT => "One Shot",
+        TRIGGER_ON_WRITE => "On Write",
         _ => "Unknown",
     }
 }
@@ -113,7 +120,7 @@ mod tests {
             enabled: true,
             mappings: vec![],
         };
-        let payload = build_gen_add(&info);
+        let payload = build_gen_add(&info).unwrap();
         assert_eq!(payload.len(), 12);
         assert_eq!(u16::from_le_bytes([payload[0], payload[1]]), 1);
         assert_eq!(u16::from_le_bytes([payload[2], payload[3]]), 0x100);
@@ -152,7 +159,7 @@ mod tests {
                 },
             ],
         };
-        let payload = build_gen_add(&info);
+        let payload = build_gen_add(&info).unwrap();
         assert_eq!(payload[11], 2); // num_mappings
         let parsed = parse_gen_resp(&payload).unwrap();
         assert_eq!(parsed.mappings.len(), 2);
@@ -167,6 +174,26 @@ mod tests {
             parsed.mappings[1].transform,
             TransformParams::Scale { .. }
         ));
+    }
+
+    #[test]
+    fn a_periodic_generator_without_a_period_is_refused() {
+        let info = |trigger_type| GeneratorInfo {
+            generator_id: 3,
+            frame_def_id: 0x100,
+            interface_index: 0,
+            period_ms: 0,
+            trigger_type,
+            enabled: true,
+            mappings: vec![],
+        };
+        assert_eq!(
+            build_gen_add(&info(TRIGGER_PERIODIC)).unwrap_err(),
+            Error::PeriodicWithoutPeriod(3)
+        );
+        for trigger in [TRIGGER_ON_CHANGE, TRIGGER_ONE_SHOT, TRIGGER_ON_WRITE] {
+            assert!(build_gen_add(&info(trigger)).is_ok(), "{trigger}");
+        }
     }
 
     #[test]
@@ -194,7 +221,7 @@ mod tests {
             enabled: true,
             mappings: vec![],
         };
-        let payload = build_gen_add(&info);
+        let payload = build_gen_add(&info).unwrap();
         let parsed = parse_gen_resp(&payload).unwrap();
         assert_eq!(parsed.generator_id, 10);
         assert_eq!(parsed.frame_def_id, 0x300);
@@ -215,6 +242,7 @@ mod tests {
         assert_eq!(trigger_type_name(TRIGGER_PERIODIC), "Periodic");
         assert_eq!(trigger_type_name(TRIGGER_ON_CHANGE), "On Change");
         assert_eq!(trigger_type_name(TRIGGER_ONE_SHOT), "One Shot");
+        assert_eq!(trigger_type_name(TRIGGER_ON_WRITE), "On Write");
         assert_eq!(trigger_type_name(0xFF), "Unknown");
     }
 

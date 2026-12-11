@@ -80,11 +80,11 @@ The off-by-default `ts` feature derives `ts_rs::TS` on every public serde type,
 under the names consumers already import: `Catalogue` as `Catalog`,
 `CatalogueSummary` as `CatalogSummary`, `DiffRow` as `DiffLine` and
 `RtuSettings` as `ModbusRtuOptions`. `cargo test --features ts` pins the
-declarations. The JSON is camelCase but for `ModbusRtuOptions`,
-`FrameIdConfig` and the `validate_*_fields` inputs, which keep the snake_case
-shapes consumers already hold. The snake_case an edit op's fields and a
-tunnel's or framing's values had before 0.5.0 is still read.
+declarations. The JSON is camelCase but for `ModbusRtuOptions` and
+`FrameIdConfig`, which keep the snake_case shapes consumers already hold. The
+snake_case an edit op's fields and a tunnel's or framing's values had before
+0.5.0, and a `validate_*_fields` input's before 0.6.0, is still read.
 
 ```toml
-wslib-wiretap-catalogue = { version = "0.5", registry = "wired-square" }
+wslib-wiretap-catalogue = { version = "0.6", registry = "wired-square" }
 ```

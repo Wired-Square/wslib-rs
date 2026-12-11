@@ -96,6 +96,13 @@ pub struct FrameRow {
     pub uds_side: Option<UdsSide>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uds_node: Option<String>,
+    /// [`Frame::uds_response_prefix`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_response_prefix: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uds_sessions: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_security: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +270,9 @@ fn frame_row(catalogue: &Catalogue, defaults: &EffectiveDefaults, frame: &Frame)
         uds_request: frame.uds_request.clone(),
         uds_side: frame.uds_side,
         uds_node: frame.uds_node.clone(),
+        uds_response_prefix: frame.uds_response_prefix(),
+        uds_sessions: frame.uds_sessions.clone(),
+        uds_security: frame.uds_security,
     }
 }
 
@@ -441,6 +451,52 @@ side = "request"
         let keys: Vec<_> = s.frames.iter().map(|f| f.key.as_str()).collect();
         assert_eq!(keys, ["0x602", "vin", "routine"]);
         assert_eq!(s.counts.frames.uds, 2);
+    }
+
+    #[test]
+    fn a_uds_row_names_its_response_prefix_sessions_and_security_level() {
+        let s = summary(
+            r#"
+[meta]
+name = "x"
+[frame.can.0x100]
+[frame.uds.vin]
+request = "22 F1 90"
+[frame.uds.log]
+request = "BA 01"
+response = "FB 01"
+session = [0x03, 0x60]
+security = 0x01
+"#,
+        );
+        let log = row(&s, "log");
+        assert_eq!(
+            (
+                log.uds_response_prefix.as_deref(),
+                &log.uds_sessions[..],
+                log.uds_security
+            ),
+            (Some(&[0xFB, 0x01][..]), &[0x03, 0x60][..], Some(1))
+        );
+        let vin = row(&s, "vin");
+        assert_eq!(
+            vin.uds_response_prefix.as_deref(),
+            Some(&[0x62, 0xF1, 0x90][..])
+        );
+
+        let json = serde_json::to_value(&s).unwrap();
+        let keys = |key: &str| {
+            let row = json["frames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["key"] == key)
+                .unwrap();
+            ["udsResponsePrefix", "udsSessions", "udsSecurity"].map(|k| row.get(k).is_some())
+        };
+        assert_eq!(keys("log"), [true; 3]);
+        assert_eq!(keys("vin"), [true, false, false]);
+        assert_eq!(keys("0x100"), [false; 3]);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use wslib_wiretap_catalogue::model::{
     RegisterType, SerialConfig, Signal, SignalFormat, TunnelProtocol, ValidationError,
 };
 use wslib_wiretap_catalogue::summary::{CaseRow, CatalogueSummary, FrameRow, MuxRow};
-use wslib_wiretap_catalogue::validate::{FrameInput, SignalInput};
+use wslib_wiretap_catalogue::validate::{ChecksumInput, FrameInput, SignalInput};
 use wslib_wiretap_catalogue::{
     DeclaredSafety, DiffKind, DiffRow, DtcFormat, FrameLayout, LayoutRange, MirrorVerdict,
     RangeKind, RtuSettings, ServiceSafety, UdsConfig, UdsEntry, UdsService, UdsSide, UdsTables,
@@ -332,9 +332,15 @@ fn validation_inputs_may_leave_out_what_serde_defaults() {
     );
     assert_eq!(
         decl::<SignalInput>(),
-        "type SignalInput = { name?: string, start_bit?: number | null, \
-         bit_length?: number | null, endianness?: string | null, min?: number | null, \
+        "type SignalInput = { name?: string, startBit?: number | null, \
+         bitLength?: number | null, endianness?: string | null, min?: number | null, \
          max?: number | null, format?: string | null, enum?: unknown, };"
+    );
+    assert_eq!(
+        decl::<ChecksumInput>(),
+        "type ChecksumInput = { name?: string, algorithm?: string, startByte?: number | null, \
+         byteLength?: number | null, endianness?: string | null, \
+         calcStartByte?: number | null, calcEndByte?: number | null, frameLength?: number, };"
     );
 }
 
@@ -352,7 +358,9 @@ fn a_summary_nests_mux_rows_through_their_cases() {
          bus?: number | null, interval?: Interval | null, notes?: Array<string>, \
          inheritedFields?: Array<string>, signals: Array<SignalRow>, mux?: MuxRow | null, \
          tunnel?: FrameTunnel | null, udsRequest?: Array<number> | null, \
-         udsSide?: UdsSide | null, udsNode?: string | null, };"
+         udsSide?: UdsSide | null, udsNode?: string | null, \
+         udsResponsePrefix?: Array<number> | null, udsSessions?: Array<number>, \
+         udsSecurity?: number | null, };"
     );
     assert_eq!(
         decl::<MuxRow>(),

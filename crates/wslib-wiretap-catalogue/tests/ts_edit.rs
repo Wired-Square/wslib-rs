@@ -124,7 +124,7 @@ fn every_edit_op_is_tagged_on_op() {
          meta: MetaFields, } | { \"op\": \"SetCanConfig\", config: CanConfigFields, \
          } | { \"op\": \"SetSerialConfig\", config: SerialConfigFields, \
          } | { \"op\": \"SetModbusConfig\", config: ModbusConfigFields, \
-         } | { \"op\": \"SetTunnel\", key: string, tunnel: TunnelFields, \
+         } | { \"op\": \"SetTunnel\", key: string, tunnel?: TunnelFields | null, \
          } | { \"op\": \"SetUdsConfig\", config: UdsConfigFields, \
          } | { \"op\": \"SetUdsEntry\", node?: string | null, table: UdsTableName, \
          key: number, entry?: UdsEntryFields | null, };"

@@ -14,8 +14,8 @@ use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike,
 use wslib_bits::hex;
 
 use super::{
-    cmp_value, hex_value, int_value, item_at_mut, json_to_value, navigate_create, norm,
-    numeric_key_compare, op_upsert_frame, table_exists,
+    cmp_value, edit_table, hex_value, int_value, item_at_mut, json_to_value, key_list,
+    navigate_create, norm, op_upsert_frame, respace, sort_numerically, table_exists,
 };
 use crate::model::{
     Catalogue, Confidence, DisplayHint, EffectiveDefaults, Endianness, Frame,
@@ -1077,7 +1077,12 @@ fn hex_field(
             .and_then(|text| hex::parse_bytes(text).ok())
             .is_some_and(|old| same(&old) == same(bytes))
     };
-    kept(existing, key, reads_as, val(spaced_hex(bytes)))
+    kept(
+        existing,
+        key,
+        reads_as,
+        val(hex::format_bytes(bytes, " ", hex::Case::Upper)),
+    )
 }
 
 /// A one-note list keeps its spelling while its notes are unchanged.
@@ -1096,14 +1101,6 @@ fn notes_field(existing: &dyn TableLike, list: &[String]) -> Field {
         _ => false,
     };
     kept(existing, "notes", reads_as, note_list(list))
-}
-
-fn spaced_hex(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn can_id(value: &Value) -> Option<u32> {
@@ -1292,54 +1289,55 @@ pub(super) fn upsert_signal(
     index: Option<usize>,
     signal: &SignalFields,
 ) -> Result<(), String> {
-    let owner = navigate_create(doc.as_table_mut(), owner_path);
-    let slot = owner
-        .entry("signals")
-        .or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
-    match slot {
-        // Rebuilt from clones, as in `upsert_aot`: each keeps its comment block.
-        Item::ArrayOfTables(aot) => {
-            let mut tables: Vec<Table> = aot.iter().cloned().collect();
-            let mut t = match index {
-                Some(i) if i < tables.len() => tables.remove(i),
-                _ => {
-                    let mut t = Table::new();
-                    t.decor_mut().set_prefix("\n");
-                    t
+    edit_table(navigate_create(doc, owner_path, true), |owner| {
+        if !owner.contains_key("signals") {
+            owner.insert("signals", Item::ArrayOfTables(ArrayOfTables::new()));
+        }
+        match owner.get_mut("signals") {
+            // Rebuilt from clones, as in `upsert_aot`: each keeps its comment block.
+            Some(Item::ArrayOfTables(aot)) => {
+                let mut tables: Vec<Table> = aot.iter().cloned().collect();
+                let mut t = match index {
+                    Some(i) if i < tables.len() => tables.remove(i),
+                    _ => {
+                        let mut t = Table::new();
+                        t.decor_mut().set_prefix("\n");
+                        t
+                    }
+                };
+                write_record(&mut t, signal.record());
+                let pos = tables
+                    .iter()
+                    .position(|e| signal_order(e, &t).is_gt())
+                    .unwrap_or(tables.len());
+                tables.insert(pos, t);
+                aot.clear();
+                for t in tables {
+                    aot.push(t);
                 }
-            };
-            write_record(&mut t, signal.record());
-            let pos = tables
-                .iter()
-                .position(|e| signal_order(e, &t).is_gt())
-                .unwrap_or(tables.len());
-            tables.insert(pos, t);
-            aot.clear();
-            for t in tables {
-                aot.push(t);
             }
-        }
-        Item::Value(Value::Array(arr)) => {
-            let mut t = match index {
-                Some(i) if i < arr.len() => match arr.remove(i) {
-                    Value::InlineTable(t) => t,
+            Some(Item::Value(Value::Array(arr))) => {
+                let mut t = match index {
+                    Some(i) if i < arr.len() => match arr.remove(i) {
+                        Value::InlineTable(t) => t,
+                        _ => InlineTable::new(),
+                    },
                     _ => InlineTable::new(),
-                },
-                _ => InlineTable::new(),
-            };
-            write_record(&mut t, signal.record());
-            let pos = arr
-                .iter()
-                .position(|v| {
-                    v.as_inline_table()
-                        .is_some_and(|e| signal_order(e, &t).is_gt())
-                })
-                .unwrap_or(arr.len());
-            arr.insert(pos, Value::InlineTable(t));
+                };
+                write_record(&mut t, signal.record());
+                let pos = arr
+                    .iter()
+                    .position(|v| {
+                        v.as_inline_table()
+                            .is_some_and(|e| signal_order(e, &t).is_gt())
+                    })
+                    .unwrap_or(arr.len());
+                arr.insert(pos, Value::InlineTable(t));
+            }
+            _ => return Err("`signals` is not an array of tables".to_string()),
         }
-        _ => return Err("`signals` is not an array of tables".to_string()),
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn frame_key(key: &str) -> Result<&str, String> {
@@ -1374,13 +1372,15 @@ pub(super) fn set_frame(
         rename_from,
         &[],
     )?;
-    let path = frame_path(protocol, key);
     if protocol == Protocol::Uds {
-        return set_uds_frame(doc, key, &path, frame, &clashed);
+        return set_uds_frame(doc, key, &frame_path(protocol, key), frame, &clashed);
     }
     let inherited = inherited(doc, protocol, key, frame)?;
-    let record = frame.record(protocol, key, &inherited)?;
-    write_record(navigate_create(doc.as_table_mut(), &path), record);
+    set_table(
+        doc,
+        ["frame", protocol.as_str(), key],
+        frame.record(protocol, key, &inherited)?,
+    );
     Ok(())
 }
 
@@ -1413,9 +1413,11 @@ fn set_uds_frame(
     frame: &FrameFields,
     clashed: &[(String, String)],
 ) -> Result<(), String> {
-    let table = navigate_create(doc.as_table_mut(), path);
-    let record = frame.uds_record(key, table)?;
-    write_record(table, record);
+    edit_table(navigate_create(doc, path, true), |table| {
+        let record = frame.uds_record(key, table)?;
+        write_record(table, record);
+        Ok::<_, String>(())
+    })?;
     let (root, catalogue) = parsed(doc)?;
     if let Some(node) = trimmed(&frame.node).filter(|node| !declares_node(&root, node)) {
         return Err(no_such_node(node));
@@ -1440,10 +1442,7 @@ fn inherited(
     let bare = frame
         .without_inheritable()
         .record(protocol, key, &Inherited::default())?;
-    write_record(
-        navigate_create(probe.as_table_mut(), &frame_path(protocol, key)),
-        bare,
-    );
+    set_table(&mut probe, ["frame", protocol.as_str(), key], bare);
     Ok(Catalogue::parse(&probe.to_string())
         .ok()
         .and_then(|c| c.frame_by_key(protocol, key).map(Inherited::of))
@@ -1545,75 +1544,30 @@ pub(super) fn set_can_config(
 pub(super) fn set_tunnel(
     doc: &mut DocumentMut,
     key: &str,
-    tunnel: &TunnelFields,
+    tunnel: Option<&TunnelFields>,
 ) -> Result<(), String> {
     let key = frame_key(key)?;
-    let frame = frame_path(Protocol::Can, key);
-    if !table_exists(doc, &frame) {
+    let path = ["frame", "can", key, "tunnel"].map(String::from);
+    let frame = &path[..3];
+    if !table_exists(doc, frame) {
         return Err(format!("frame '{key}' does not exist"));
     }
-    let frame = navigate_create(doc.as_table_mut(), &frame);
-    let table = child_table(frame, "tunnel");
-    let keys = key_list(table);
-    let record = tunnel.record(table);
-    write_record(table, record);
-    if key_list(table) != keys {
-        respace(frame.get_mut("tunnel"));
+    match tunnel {
+        Some(tunnel) => edit_table(navigate_create(doc, &path, true), |table| {
+            let record = tunnel.record(table);
+            write_record(table, record);
+        }),
+        None => {
+            let frame = item_at_mut(doc, frame).expect("the frame exists");
+            // A frame its tunnel's header implied keeps a header of its own.
+            if edit_table(frame, |f| f.remove("tunnel")).is_some()
+                && let Item::Table(frame) = frame
+            {
+                frame.set_implicit(false);
+            }
+        }
     }
     Ok(())
-}
-
-fn key_list(table: &dyn TableLike) -> Vec<String> {
-    table.iter().map(|(k, _)| k.to_string()).collect()
-}
-
-/// Once an inline table's keys change, only its last value keeps the space
-/// before `}`.
-fn respace(item: Option<&mut Item>) {
-    let Some(Item::Value(Value::InlineTable(table))) = item else {
-        return;
-    };
-    let last = table.len().saturating_sub(1);
-    for (at, (_, value)) in table.iter_mut().enumerate() {
-        let decor = value.decor_mut();
-        if decor
-            .suffix()
-            .and_then(|s| s.as_str())
-            .is_none_or(|s| s.trim().is_empty())
-        {
-            decor.set_suffix(if at == last { " " } else { "" });
-        }
-    }
-}
-
-/// The table at `path`, standard or inline, each missing one made implicit.
-fn table_like_create<'a>(doc: &'a mut DocumentMut, path: &[String]) -> &'a mut dyn TableLike {
-    let mut item = doc.as_item_mut();
-    for key in path {
-        let key = norm(key);
-        let table = item.as_table_like_mut().expect("a table on the path");
-        if !table.get(key).is_some_and(Item::is_table_like) {
-            child_table(table, key);
-            respace(Some(&mut *item));
-        }
-        item = item
-            .as_table_like_mut()
-            .and_then(|table| table.get_mut(key))
-            .expect("a table on the path");
-    }
-    item.as_table_like_mut().expect("a table on the path")
-}
-
-fn sort_numeric(item: Option<&mut Item>) {
-    match item {
-        Some(Item::Table(table)) => {
-            table.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()))
-        }
-        Some(Item::Value(Value::InlineTable(table))) => {
-            table.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()))
-        }
-        _ => {}
-    }
 }
 
 /// Another spelling of the entry's key, as `"3"` for `0x03`, is renamed to
@@ -1648,7 +1602,9 @@ pub(super) fn set_uds_entry(
     };
     path.extend(["uds".into(), table.as_str().into()]);
     let entries = match entry {
-        Some(_) => table_like_create(doc, &path),
+        Some(_) => navigate_create(doc, &path, false)
+            .as_table_like_mut()
+            .expect("a table"),
         None => match item_at_mut(doc, &path).and_then(Item::as_table_like_mut) {
             Some(entries) => entries,
             None => return Ok(()),
@@ -1694,9 +1650,7 @@ pub(super) fn set_uds_entry(
         respace(parent);
         return Ok(());
     }
-    let mut entries = item_at_mut(doc, &path);
-    sort_numeric(entries.as_deref_mut());
-    respace(entries);
+    sort_numerically(item_at_mut(doc, &path));
     Ok(())
 }
 
@@ -1706,7 +1660,9 @@ pub(super) fn set_table<'a>(
     record: Record,
 ) {
     let path: Vec<String> = path.into_iter().map(String::from).collect();
-    write_record(navigate_create(doc.as_table_mut(), &path), record);
+    edit_table(navigate_create(doc, &path, true), |t| {
+        write_record(t, record)
+    });
 }
 
 #[cfg(test)]

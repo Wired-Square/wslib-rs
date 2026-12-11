@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.6.0
+
+- Takes wslib-bits 0.1.3, whose `hex::format_bytes` writes a UDS frame's
+  `request` and `response`.
+- Fix: every frame op keeps an inline frame table (`vin = { … }`) inline,
+  with the keys it does not model and its inline signals. `SetFrame`,
+  `UpsertFrame`, `SetTable`, `UpsertArrayItem` and `UpsertSignal` replaced
+  it with a standard table, losing those, and `AddFrame` did so rather than
+  refuse the key; `SetMux` and `SetTunnel` refused it as missing;
+  `RemoveArrayItem`, `DeleteAtPath` and `RenameKey`'s `set_value` did
+  nothing under it. A table the ops create is still a standard one.
+  `SetFrame` and `UpsertFrame` sort the CAN frames only when they add or
+  rename one, and `DeleteAtPath` sorts its parent only when it removes a key.
+- `SignalInput` and `ChecksumInput` read camelCase, and the snake_case they
+  read before. Their `endianness` is also read as `byteOrder` or
+  `byte_order`.
+- `summary::FrameRow` gains a UDS frame's `udsResponsePrefix`
+  (`Frame::uds_response_prefix`), `udsSessions` and `udsSecurity`, each left
+  out when absent.
+- `EditOp::SetTunnel`'s `tunnel` is optional: absent, it removes the frame's
+  tunnel, and does nothing when there is none. The frame stays, with a header
+  of its own where the tunnel's implied it.
+
 ## 0.5.0
 
 - `TunnelProtocol::IsoTp`, written `protocol = "iso_tp"`, on the CAN frame of

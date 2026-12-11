@@ -198,10 +198,13 @@ pub enum EditOp {
     SetModbusConfig {
         config: ModbusConfigFields,
     },
-    /// Create or update the `tunnel` of an existing `[frame.can.<key>]`.
+    /// Create or update the `tunnel` of an existing `[frame.can.<key>]`, or
+    /// remove it when `tunnel` is absent.
     SetTunnel {
         key: String,
-        tunnel: TunnelFields,
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        tunnel: Option<TunnelFields>,
     },
     /// `[meta.uds]`'s own keys; its tables are kept.
     SetUdsConfig {
@@ -380,15 +383,16 @@ fn apply_op(doc: &mut DocumentMut, op: &EditOp) -> Result<(), String> {
                     path.last().map_or("", |s| s)
                 ));
             }
-            let tbl = navigate_create(doc.as_table_mut(), path);
-            if *replace_contents {
-                for k in keys_of(tbl) {
-                    tbl.remove(&k);
+            edit_table(navigate_create(doc, path, true), |tbl| {
+                if *replace_contents {
+                    for k in key_list(tbl) {
+                        tbl.remove(&k);
+                    }
                 }
-            }
-            apply_object(tbl, value, managed_keys);
+                apply_object(tbl, value, managed_keys);
+            });
             if *sort_parent_numeric && !path.is_empty() {
-                sort_table_numeric(doc, &path[..path.len() - 1]);
+                sort_numerically(item_at_mut(doc, &path[..path.len() - 1]));
             }
         }
         EditOp::UpsertFrame {
@@ -442,13 +446,12 @@ fn apply_op(doc: &mut DocumentMut, op: &EditOp) -> Result<(), String> {
             path,
             sort_parent_numeric,
         } => {
-            if let Some((last, parent)) = path.split_last() {
-                if let Some(tbl) = navigate_existing_mut(doc, parent) {
-                    tbl.remove(norm(last));
-                }
-                if *sort_parent_numeric {
-                    sort_table_numeric(doc, parent);
-                }
+            if let Some((last, parent)) = path.split_last()
+                && let Some(tbl) = item_at_mut(doc, parent).filter(|t| t.is_table_like())
+                && edit_table(tbl, |tbl| tbl.remove(norm(last))).is_some()
+                && *sort_parent_numeric
+            {
+                sort_numerically(item_at_mut(doc, parent));
             }
         }
         EditOp::UpsertSignal {
@@ -476,7 +479,7 @@ fn apply_op(doc: &mut DocumentMut, op: &EditOp) -> Result<(), String> {
         EditOp::SetModbusConfig { config } => {
             typed::set_table(doc, ["meta", "modbus"], config.record())
         }
-        EditOp::SetTunnel { key, tunnel } => typed::set_tunnel(doc, key, tunnel)?,
+        EditOp::SetTunnel { key, tunnel } => typed::set_tunnel(doc, key, tunnel.as_ref())?,
         EditOp::SetUdsConfig { config } => typed::set_table(doc, ["meta", "uds"], config.record()),
         EditOp::SetUdsEntry {
             node,
@@ -501,33 +504,32 @@ fn op_upsert_frame(
     let newk = norm(key).to_string();
     let section_path = [String::from("frame"), proto.clone()];
 
-    if let Some(old) = rename_from {
-        let oldk = norm(old);
-        if oldk != newk {
-            let section = navigate_create(doc.as_table_mut(), &section_path);
-            if let Some(item) = section.remove(oldk) {
+    let renamed = rename_from.map(norm).filter(|old| *old != newk);
+    if let Some(old) = renamed {
+        edit_table(navigate_create(doc, &section_path, true), |section| {
+            if let Some(item) = section.remove(old) {
                 section.insert(&newk, item);
             }
-        }
+        });
     }
 
     let frame_path = [section_path[0].clone(), proto.clone(), newk.clone()];
     let was_new = !table_exists(doc, &frame_path);
-    let ftbl = navigate_create(doc.as_table_mut(), &frame_path);
-    apply_object(ftbl, value, managed_keys);
-
-    if was_new && !initial_signals.is_empty() && !ftbl.contains_key("signals") {
-        let mut aot = ArrayOfTables::new();
-        for sig in initial_signals {
-            let mut t = Table::new();
-            apply_object(&mut t, sig, &[]);
-            aot.push(t);
+    edit_table(navigate_create(doc, &frame_path, true), |ftbl| {
+        apply_object(ftbl, value, managed_keys);
+        if was_new && !initial_signals.is_empty() && !ftbl.contains_key("signals") {
+            let mut aot = ArrayOfTables::new();
+            for sig in initial_signals {
+                let mut t = Table::new();
+                apply_object(&mut t, sig, &[]);
+                aot.push(t);
+            }
+            ftbl.insert("signals", Item::ArrayOfTables(aot));
         }
-        ftbl.insert("signals", Item::ArrayOfTables(aot));
-    }
+    });
 
-    if proto == "can" {
-        sort_table_numeric(doc, &section_path);
+    if proto == "can" && (was_new || renamed.is_some()) {
+        sort_numerically(item_at_mut(doc, &section_path));
     }
     Ok(())
 }
@@ -543,23 +545,23 @@ fn op_upsert_array_item(
         .split_last()
         .ok_or_else(|| "empty array_path".to_string())?;
     let arr_key = norm(arr_key_raw).to_string();
-    let owner = navigate_create(doc.as_table_mut(), owner_path);
-    if !owner.contains_key(&arr_key) {
-        owner.insert(&arr_key, Item::ArrayOfTables(ArrayOfTables::new()));
-    }
-    match owner.get_mut(&arr_key) {
-        Some(Item::ArrayOfTables(aot)) => upsert_aot(aot, value, index, sort_keys),
-        Some(Item::Value(Value::Array(arr))) => upsert_inline(arr, value, index, sort_keys),
-        Some(slot) => {
-            // Present but not an array (e.g. an empty placeholder) — replace it.
-            let mut aot = ArrayOfTables::new();
-            let mut t = Table::new();
-            apply_object(&mut t, value, &[]);
-            aot.push(t);
-            *slot = Item::ArrayOfTables(aot);
+    edit_table(navigate_create(doc, owner_path, true), |owner| {
+        if !owner.contains_key(&arr_key) {
+            owner.insert(&arr_key, Item::ArrayOfTables(ArrayOfTables::new()));
         }
-        None => unreachable!("just inserted"),
-    }
+        match owner.get_mut(&arr_key) {
+            Some(Item::ArrayOfTables(aot)) => upsert_aot(aot, value, index, sort_keys),
+            Some(Item::Value(Value::Array(arr))) => upsert_inline(arr, value, index, sort_keys),
+            _ => {
+                // Present but not an array (e.g. an empty placeholder) — replace it.
+                let mut aot = ArrayOfTables::new();
+                let mut t = Table::new();
+                apply_object(&mut t, value, &[]);
+                aot.push(t);
+                owner.insert(&arr_key, Item::ArrayOfTables(aot));
+            }
+        }
+    });
     Ok(())
 }
 
@@ -576,7 +578,7 @@ fn upsert_aot(
     let mut tables: Vec<Table> = aot.iter().cloned().collect();
     match index {
         Some(i) if i < tables.len() => {
-            let existing = keys_of(&tables[i]);
+            let existing = key_list(&tables[i]);
             apply_object(&mut tables[i], value, &existing);
             let t = tables.remove(i);
             let pos = sorted_pos(&tables, &t, sort_keys);
@@ -623,27 +625,29 @@ fn op_remove_array_item(
         return;
     };
     let arr_key = norm(arr_key_raw).to_string();
-    let Some(owner) = navigate_existing_mut(doc, owner_path) else {
+    let Some(owner) = item_at_mut(doc, owner_path).filter(|o| o.is_table_like()) else {
         return;
     };
-    let empty = match owner.get_mut(&arr_key) {
-        Some(Item::ArrayOfTables(aot)) => {
-            if index < aot.len() {
-                aot.remove(index);
+    edit_table(owner, |owner| {
+        let empty = match owner.get_mut(&arr_key) {
+            Some(Item::ArrayOfTables(aot)) => {
+                if index < aot.len() {
+                    aot.remove(index);
+                }
+                aot.is_empty()
             }
-            aot.is_empty()
-        }
-        Some(Item::Value(Value::Array(arr))) => {
-            if index < arr.len() {
-                arr.remove(index);
+            Some(Item::Value(Value::Array(arr))) => {
+                if index < arr.len() {
+                    arr.remove(index);
+                }
+                arr.is_empty()
             }
-            arr.is_empty()
+            _ => false,
+        };
+        if remove_if_empty && empty {
+            owner.remove(&arr_key);
         }
-        _ => false,
-    };
-    if remove_if_empty && empty {
-        owner.remove(&arr_key);
-    }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -660,8 +664,7 @@ fn op_rename_key(
 ) -> Result<(), String> {
     let oldk = norm(old).to_string();
     let newk = norm(new).to_string();
-    {
-        let parent = navigate_create(doc.as_table_mut(), parent_path);
+    edit_table(navigate_create(doc, parent_path, true), |parent| {
         if !parent.contains_key(&oldk) {
             return Err(format!("'{old}' not found"));
         }
@@ -674,16 +677,17 @@ fn op_rename_key(
             }
         }
         if let Some(sv) = set_value
-            && let Some(child) = parent.get_mut(&newk).and_then(Item::as_table_mut)
+            && let Some(child) = parent.get_mut(&newk).filter(|c| c.is_table_like())
         {
-            apply_object(child, sv, managed_keys);
+            edit_table(child, |child| apply_object(child, sv, managed_keys));
         }
-    }
+        Ok(())
+    })?;
     if update_transmitter_refs && oldk != newk {
         update_transmitter_references(doc, old, new);
     }
     if sort_numeric {
-        sort_table_numeric(doc, parent_path);
+        sort_numerically(item_at_mut(doc, parent_path));
     }
     Ok(())
 }
@@ -735,7 +739,7 @@ fn rewrite_ref(tbl: &mut dyn TableLike, field: &str, old: &str, new: &str) {
 /// Set every key in `value` on `tbl`; remove `managed_keys` that are absent from
 /// `value`. Unchanged scalars are left in place so their inline `#` comments
 /// survive.
-fn apply_object(tbl: &mut Table, value: &JsonMap, managed_keys: &[String]) {
+fn apply_object(tbl: &mut dyn TableLike, value: &JsonMap, managed_keys: &[String]) {
     for k in managed_keys {
         if !value.contains_key(k) {
             tbl.remove(k);
@@ -746,19 +750,20 @@ fn apply_object(tbl: &mut Table, value: &JsonMap, managed_keys: &[String]) {
     }
 }
 
-fn set_key(tbl: &mut Table, key: &str, json: &Json) {
+fn set_key(tbl: &mut dyn TableLike, key: &str, json: &Json) {
     if let Some(notes) = (key == "notes").then(|| note_texts(json)).flatten() {
         return typed::write_field(tbl, key, typed::notes(notes));
     }
     match json {
         Json::Object(obj) => {
-            let existing = tbl
-                .get(key)
-                .and_then(Item::as_table)
-                .map(keys_of)
-                .unwrap_or_default();
-            let child = get_or_create_table(tbl, key, false);
-            apply_object(child, obj, &existing);
+            if !tbl.get(key).is_some_and(Item::is_table_like) {
+                tbl.insert(key, Item::Table(Table::new()));
+            }
+            let child = tbl.get_mut(key).expect("a table at the key");
+            edit_table(child, |child| {
+                let existing = key_list(child);
+                apply_object(child, obj, &existing);
+            });
         }
         Json::Array(items) => {
             tbl.insert(key, json_array_item(items));
@@ -778,7 +783,7 @@ fn note_texts(json: &Json) -> Option<Vec<&str>> {
     }
 }
 
-fn set_scalar(tbl: &mut Table, key: &str, json: &Json) {
+fn set_scalar(tbl: &mut dyn TableLike, key: &str, json: &Json) {
     if tbl.get(key).map(|it| scalar_eq(it, json)).unwrap_or(false) {
         return; // unchanged — keep the existing key + its inline comment
     }
@@ -905,50 +910,67 @@ fn norm(seg: &str) -> &str {
     }
 }
 
-fn keys_of(t: &Table) -> Vec<String> {
-    t.iter().map(|(k, _)| k.to_string()).collect()
+fn key_list(table: &dyn TableLike) -> Vec<String> {
+    table.iter().map(|(k, _)| k.to_string()).collect()
 }
 
-fn navigate_create<'a>(mut cur: &'a mut Table, path: &[String]) -> &'a mut Table {
+/// The table at `path`, standard or inline. One missing is made a standard
+/// table, implicit unless it is the leaf and `header` is set.
+fn navigate_create<'a>(doc: &'a mut DocumentMut, path: &[String], header: bool) -> &'a mut Item {
+    let mut item = doc.as_item_mut();
     for (i, seg) in path.iter().enumerate() {
         let key = norm(seg);
-        let last = i + 1 == path.len();
-        if !cur.get(key).map(Item::is_table).unwrap_or(false) {
-            let mut t = Table::new();
-            t.set_implicit(!last); // intermediates implied by the leaf header
-            cur.insert(key, Item::Table(t));
+        let table = item.as_table_like_mut().expect("a table on the path");
+        if !table.get(key).is_some_and(Item::is_table_like) {
+            let mut child = Table::new();
+            child.set_implicit(!header || i + 1 < path.len());
+            table.insert(key, Item::Table(child));
+            respace(Some(&mut *item));
         }
-        cur = cur.get_mut(key).unwrap().as_table_mut().unwrap();
+        item = item
+            .as_table_like_mut()
+            .and_then(|table| table.get_mut(key))
+            .expect("a table on the path");
     }
-    cur
+    item
 }
 
-fn navigate_existing_mut<'a>(doc: &'a mut DocumentMut, path: &[String]) -> Option<&'a mut Table> {
-    let mut cur = doc.as_table_mut();
-    for seg in path {
-        cur = cur.get_mut(norm(seg))?.as_table_mut()?;
+/// `edit` on the table `item` holds; an inline one whose keys change is respaced.
+fn edit_table<R>(item: &mut Item, edit: impl FnOnce(&mut dyn TableLike) -> R) -> R {
+    let table = item.as_table_like_mut().expect("a table");
+    let keys = key_list(table);
+    let out = edit(table);
+    if key_list(table) != keys {
+        respace(Some(item));
     }
-    Some(cur)
+    out
+}
+
+/// Once an inline table's keys change, only its last value keeps the space
+/// before `}`.
+fn respace(item: Option<&mut Item>) {
+    let Some(Item::Value(Value::InlineTable(table))) = item else {
+        return;
+    };
+    let last = table.len().saturating_sub(1);
+    for (at, (_, value)) in table.iter_mut().enumerate() {
+        let decor = value.decor_mut();
+        if decor
+            .suffix()
+            .and_then(|s| s.as_str())
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            decor.set_suffix(if at == last { " " } else { "" });
+        }
+    }
 }
 
 fn table_exists(doc: &DocumentMut, path: &[String]) -> bool {
-    let mut cur = doc.as_table();
-    for seg in path {
-        match cur.get(norm(seg)).and_then(Item::as_table) {
-            Some(t) => cur = t,
-            None => return false,
-        }
-    }
-    true
-}
-
-fn get_or_create_table<'a>(parent: &'a mut Table, key: &str, implicit: bool) -> &'a mut Table {
-    if !parent.get(key).map(Item::is_table).unwrap_or(false) {
-        let mut t = Table::new();
-        t.set_implicit(implicit);
-        parent.insert(key, Item::Table(t));
-    }
-    parent.get_mut(key).unwrap().as_table_mut().unwrap()
+    path.iter()
+        .try_fold(doc.as_item(), |item, seg| {
+            item.as_table_like()?.get(norm(seg))
+        })
+        .is_some_and(Item::is_table_like)
 }
 
 /// The item at `path`, through standard and inline tables alike. Unlike
@@ -959,10 +981,20 @@ fn item_at_mut<'a>(doc: &'a mut DocumentMut, path: &[String]) -> Option<&'a mut 
     })
 }
 
-fn sort_table_numeric(doc: &mut DocumentMut, path: &[String]) {
-    if let Some(tbl) = navigate_existing_mut(doc, path) {
-        tbl.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()));
+fn sort_numerically(item: Option<&mut Item>) {
+    let Some(item) = item else {
+        return;
+    };
+    match item {
+        Item::Table(table) => {
+            table.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()))
+        }
+        Item::Value(Value::InlineTable(table)) => {
+            table.sort_values_by(|k1, _, k2, _| numeric_key_compare(k1.get(), k2.get()))
+        }
+        _ => return,
     }
+    respace(Some(item));
 }
 
 fn numeric_key_compare(a: &str, b: &str) -> Ordering {

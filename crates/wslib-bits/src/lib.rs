@@ -210,11 +210,7 @@ pub fn format_hex(value: f64, bit_length: u32, endian: Endianness) -> String {
     if endian == Endianness::Big {
         bytes.reverse();
     }
-    bytes
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<Vec<_>>()
-        .join(" ")
+    hex::format_bytes(&bytes, " ", hex::Case::Upper)
 }
 
 /// The bytes a text field spans as a string, NULs dropped.

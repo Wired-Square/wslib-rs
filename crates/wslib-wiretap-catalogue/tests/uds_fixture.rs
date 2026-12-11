@@ -91,7 +91,7 @@ fn what_it_holds(c: &Catalogue) -> Vec<EditOp> {
         if let Some(t) = &f.tunnel {
             ops.push(EditOp::SetTunnel {
                 key: f.key.clone(),
-                tunnel: TunnelFields {
+                tunnel: Some(TunnelFields {
                     protocol: t.protocol,
                     device_address: t.device_address,
                     vendor_functions: t.vendor_functions.clone(),
@@ -104,7 +104,7 @@ fn what_it_holds(c: &Catalogue) -> Vec<EditOp> {
                     carries: t.carries,
                     node: t.node.clone(),
                     notes: t.notes.clone(),
-                },
+                }),
             });
         }
         if f.protocol == Protocol::Uds {

@@ -1132,7 +1132,14 @@ length = 8
 fn tunnel(fields: TunnelFields) -> EditOp {
     EditOp::SetTunnel {
         key: "0x602".into(),
-        tunnel: fields,
+        tunnel: Some(fields),
+    }
+}
+
+fn no_tunnel() -> EditOp {
+    EditOp::SetTunnel {
+        key: "0x602".into(),
+        tunnel: None,
     }
 }
 
@@ -1866,5 +1873,200 @@ fn a_uds_entry_the_table_cannot_hold_is_refused() {
     assert_eq!(
         on(None, UdsTableName::Session, 3, None),
         Ok(ECU.to_string())
+    );
+}
+
+const INLINE_FRAMES: &str = r#"[meta]
+name = "x"
+
+[node.BMS]
+
+[frame.can]
+0x100 = { length = 8, vendor_key = "kept", signals = [{ name = "a", start_bit = 0, bit_length = 8 }] }
+
+[frame.uds]
+vin = { node = "BMS", request = "22 F1 90", length = 17, vendor_key = "kept", signals = [{ name = "VIN", start_bit = 0, bit_length = 136, format = "ascii" }] }
+"#;
+
+fn vin() -> FrameFields {
+    FrameFields {
+        node: Some("BMS".into()),
+        length: Some(17),
+        ..request("22 F1 90")
+    }
+}
+
+#[test]
+fn saving_an_inline_uds_frame_keeps_its_other_keys_and_signals() {
+    assert_clean(INLINE_FRAMES);
+    assert_eq!(edit(INLINE_FRAMES, uds_frame("vin", vin())), INLINE_FRAMES);
+    let edited = edit(
+        INLINE_FRAMES,
+        uds_frame(
+            "vin",
+            FrameFields {
+                security: Some(1),
+                ..vin()
+            },
+        ),
+    );
+    assert_eq!(
+        edited,
+        INLINE_FRAMES.replace(
+            "format = \"ascii\" }] }",
+            "format = \"ascii\" }], security = 0x01 }"
+        )
+    );
+    let c = assert_clean(&edited);
+    assert_eq!(
+        c.frame_by_key(Protocol::Uds, "vin").unwrap().signals.len(),
+        1
+    );
+}
+
+#[test]
+fn saving_an_inline_can_frame_keeps_its_other_keys_and_signals() {
+    let in_section = "[frame]\ncan = { 0x100 = { length = 8, vendor_key = \"kept\" } }\n";
+    for authored in [INLINE_FRAMES, in_section] {
+        assert_eq!(edit(authored, can_frame("0x100", 8)), authored);
+        assert_eq!(
+            edit(authored, can_frame("0x100", 4)),
+            authored.replace("{ length = 8", "{ length = 4")
+        );
+    }
+}
+
+#[test]
+fn the_generic_ops_edit_an_inline_frame_in_place() {
+    let ops: Vec<EditOp> = serde_json::from_value(json!([
+        {
+            "op": "UpsertFrame", "protocol": "can", "key": "0x100",
+            "value": { "length": 4 }, "managedKeys": ["vendor_key"]
+        },
+        {
+            "op": "UpsertArrayItem", "arrayPath": ["frame", "can", "0x100", "signals"],
+            "value": { "name": "b", "start_bit": 8, "bit_length": 8 }, "sortKeys": ["start_bit"]
+        },
+        { "op": "SetTable", "path": ["frame", "can", "0x100", "mux"], "value": { "name": "m" } },
+        {
+            "op": "RenameKey", "parentPath": ["frame", "can"], "old": "0x100", "new": "0x101",
+            "setValue": { "bus": 1 }
+        }
+    ]))
+    .unwrap();
+    assert_eq!(
+        apply_edits(INLINE_FRAMES, &ops).unwrap(),
+        INLINE_FRAMES.replace(
+            "0x100 = { length = 8, vendor_key = \"kept\", signals = [{ name = \"a\", start_bit = 0, bit_length = 8 }] }",
+            "0x101 = { length = 4, signals = [{ name = \"a\", start_bit = 0, bit_length = 8 }, { bit_length = 8, name = \"b\", start_bit = 8 }], mux = { name = \"m\" }, bus = 1 }"
+        )
+    );
+}
+
+#[test]
+fn adding_a_frame_over_an_inline_one_is_refused() {
+    assert_eq!(
+        said(apply_edit(
+            INLINE_FRAMES,
+            EditOp::AddFrame {
+                protocol: Protocol::Uds,
+                key: "vin".into(),
+                frame: vin()
+            }
+        )),
+        Err("frame 'vin' already exists".to_string())
+    );
+}
+
+#[test]
+fn a_signal_is_added_to_an_inline_frame_in_place() {
+    let edited = edit(
+        INLINE_FRAMES,
+        put(&["frame", "can", "0x100"], sig("b", 8, 8)),
+    );
+    assert_eq!(
+        edited,
+        INLINE_FRAMES.replace(
+            "bit_length = 8 }] }",
+            "bit_length = 8 }, { name = \"b\", start_bit = 8, bit_length = 8 }] }"
+        )
+    );
+}
+
+#[test]
+fn a_signal_is_removed_from_an_inline_frame() {
+    let edited = edit(
+        INLINE_FRAMES,
+        EditOp::RemoveArrayItem {
+            array_path: path(&["frame", "can", "0x100", "signals"]),
+            index: 0,
+            remove_if_empty: true,
+        },
+    );
+    assert_eq!(
+        edited,
+        INLINE_FRAMES.replace(
+            ", signals = [{ name = \"a\", start_bit = 0, bit_length = 8 }] }",
+            " }"
+        )
+    );
+}
+
+#[test]
+fn a_mux_is_set_on_an_inline_frame() {
+    let edited = edit(INLINE_FRAMES, mux(&["frame", "can", "0x100"], "m", 8, 8));
+    assert_eq!(
+        edited,
+        INLINE_FRAMES.replace(
+            "bit_length = 8 }] }",
+            "bit_length = 8 }], mux = { name = \"m\", start_bit = 8, bit_length = 8 } }"
+        )
+    );
+}
+
+#[test]
+fn a_key_is_deleted_from_an_inline_frame() {
+    let edited = edit(
+        INLINE_FRAMES,
+        EditOp::DeleteAtPath {
+            path: path(&["frame", "uds", "vin", "vendor_key"]),
+            sort_parent_numeric: false,
+        },
+    );
+    assert_eq!(
+        edited,
+        INLINE_FRAMES.replace("length = 17, vendor_key = \"kept\",", "length = 17,")
+    );
+}
+
+#[test]
+fn a_tunnel_is_set_on_and_removed_from_an_inline_frame() {
+    let authored = "[meta]\nname = \"x\"\n[frame.can]\n0x602 = { length = 8 }\n";
+    let edited = edit(authored, tunnel(isotp()));
+    assert_eq!(
+        edited,
+        "[meta]\nname = \"x\"\n[frame.can]\n0x602 = { length = 8, tunnel = { protocol = \"iso_tp\", peer = \"0x612\" } }\n"
+    );
+    assert_eq!(edit(&edited, no_tunnel()), authored);
+}
+
+#[test]
+fn an_absent_tunnel_removes_the_frames_tunnel_and_keeps_the_frame() {
+    let with_tunnel = edit(ECU, tunnel(isotp()));
+    let unset = serde_json::from_value(json!({ "op": "SetTunnel", "key": "0x602" })).unwrap();
+    assert_eq!(edit(&with_tunnel, unset), ECU);
+    assert_eq!(edit(ECU, no_tunnel()), ECU);
+
+    let implied = "[meta]\nname = \"x\"\n\n[frame.can.0x602.tunnel]\nprotocol = \"iso_tp\"\npeer = \"0x612\"\n";
+    let removed = edit(implied, no_tunnel());
+    assert_eq!(removed, "[meta]\nname = \"x\"\n\n[frame.can.0x602]\n");
+    assert_eq!(assert_clean(&removed).frames[0].key, "0x602");
+}
+
+#[test]
+fn removing_a_tunnel_needs_its_frame() {
+    assert_eq!(
+        said(apply_edit("[meta]\nname = \"d\"\n", no_tunnel())),
+        Err("frame '0x602' does not exist".to_string())
     );
 }

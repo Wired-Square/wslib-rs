@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+- `hex::format_bytes`: bytes as hex, with a separator and `hex::Case`, so
+  `deadbeef` or `DE AD BE EF`.
+
 ## 0.1.2
 
 - `format_decimal` is deprecated for wslib-quantity's

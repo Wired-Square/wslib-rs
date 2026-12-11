@@ -760,12 +760,16 @@ pub fn validate_meta_fields(m: &MetaInput) -> Vec<ValidationError> {
 
 #[derive(Debug, Default, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(optional_fields = nullable))]
+#[serde(rename_all = "camelCase")]
 pub struct SignalInput {
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     #[serde(default)]
     pub name: String,
+    #[serde(alias = "start_bit")]
     pub start_bit: Option<i64>,
+    #[serde(alias = "bit_length")]
     pub bit_length: Option<i64>,
+    #[serde(alias = "byteOrder", alias = "byte_order")]
     pub endianness: Option<String>,
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -837,6 +841,7 @@ fn default_frame_length() -> i64 {
 
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(optional_fields = nullable))]
+#[serde(rename_all = "camelCase")]
 pub struct ChecksumInput {
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     #[serde(default)]
@@ -844,13 +849,18 @@ pub struct ChecksumInput {
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     #[serde(default)]
     pub algorithm: String,
+    #[serde(alias = "start_byte")]
     pub start_byte: Option<i64>,
+    #[serde(alias = "byte_length")]
     pub byte_length: Option<i64>,
+    #[serde(alias = "byteOrder", alias = "byte_order")]
     pub endianness: Option<String>,
+    #[serde(alias = "calc_start_byte")]
     pub calc_start_byte: Option<i64>,
+    #[serde(alias = "calc_end_byte")]
     pub calc_end_byte: Option<i64>,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
-    #[serde(default = "default_frame_length")]
+    #[serde(default = "default_frame_length", alias = "frame_length")]
     pub frame_length: i64,
 }
 
@@ -1781,6 +1791,44 @@ length = 4
         }))
         .unwrap();
         assert!(validate_checksum_fields(&ok).is_empty());
+    }
+
+    #[test]
+    fn signal_and_checksum_inputs_read_camel_case_and_snake_case() {
+        for json in [
+            serde_json::json!({ "startBit": 8, "bitLength": 16, "byteOrder": "little" }),
+            serde_json::json!({ "start_bit": 8, "bit_length": 16, "endianness": "little" }),
+            serde_json::json!({ "start_bit": 8, "bit_length": 16, "byte_order": "little" }),
+        ] {
+            let s: SignalInput = serde_json::from_value(json).unwrap();
+            assert_eq!(
+                (s.start_bit, s.bit_length, s.endianness.as_deref()),
+                (Some(8), Some(16), Some("little"))
+            );
+        }
+        for json in [
+            serde_json::json!({
+                "startByte": -1, "byteLength": 2, "byteOrder": "big",
+                "calcStartByte": 1, "calcEndByte": 6, "frameLength": 8
+            }),
+            serde_json::json!({
+                "start_byte": -1, "byte_length": 2, "endianness": "big",
+                "calc_start_byte": 1, "calc_end_byte": 6, "frame_length": 8
+            }),
+        ] {
+            let c: ChecksumInput = serde_json::from_value(json).unwrap();
+            assert_eq!(
+                (
+                    c.start_byte,
+                    c.byte_length,
+                    c.endianness.as_deref(),
+                    c.calc_start_byte,
+                    c.calc_end_byte,
+                    c.frame_length
+                ),
+                (Some(-1), Some(2), Some("big"), Some(1), Some(6), 8)
+            );
+        }
     }
 
     #[test]

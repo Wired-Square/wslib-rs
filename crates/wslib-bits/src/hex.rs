@@ -1,7 +1,30 @@
 //! One reading of a hex byte string, for every field that takes one: a framing
 //! delimiter, a vendor-code list, a CSV data cell, bytes handed in by a tool.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
+
+/// The case of the digits [`format_bytes`] writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Case {
+    Upper,
+    Lower,
+}
+
+/// Bytes as two hex digits each, `separator` between them: `deadbeef` or `DE AD BE EF`.
+pub fn format_bytes(bytes: &[u8], separator: &str, case: Case) -> String {
+    let mut out = String::with_capacity(bytes.len() * (2 + separator.len()));
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 {
+            out.push_str(separator);
+        }
+        match case {
+            Case::Upper => write!(out, "{b:02X}"),
+            Case::Lower => write!(out, "{b:02x}"),
+        }
+        .expect("writing to a String cannot fail");
+    }
+    out
+}
 
 /// A token that isn't hex bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +128,26 @@ mod tests {
     fn lenient_drops_a_bad_token_whole() {
         assert_eq!(parse_bytes_lenient("20 6g 65 0x"), vec![0x20, 0x65]);
         assert_eq!(parse_bytes_lenient("CAFEF00"), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn bytes_format_plain_lower_or_spaced_upper() {
+        let bytes = [0xDE, 0xAD, 0x0B, 0xEF];
+        assert_eq!(format_bytes(&bytes, "", Case::Lower), "dead0bef");
+        assert_eq!(format_bytes(&bytes, " ", Case::Upper), "DE AD 0B EF");
+        assert_eq!(format_bytes(&[0x05], ", ", Case::Upper), "05");
+        assert_eq!(format_bytes(&[], " ", Case::Upper), "");
+    }
+
+    #[test]
+    fn formatted_bytes_parse_back() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        for (separator, case) in [("", Case::Lower), (" ", Case::Upper), (",", Case::Lower)] {
+            assert_eq!(
+                parse_bytes(&format_bytes(&bytes, separator, case)),
+                Ok(bytes.clone())
+            );
+        }
     }
 
     #[test]

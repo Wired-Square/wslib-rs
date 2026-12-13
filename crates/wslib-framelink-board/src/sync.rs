@@ -631,6 +631,7 @@ mod tests {
         assert_eq!(iface_type_to_toml(types::IFACE_CAN), "can");
         assert_eq!(iface_type_to_toml(types::IFACE_CANFD), "canfd");
         assert_eq!(iface_type_to_toml(types::IFACE_RS485), "rs485");
+        assert_eq!(iface_type_to_toml(types::IFACE_HOST), "host");
         assert_eq!(iface_type_to_toml(0xFF), "unknown");
     }
 

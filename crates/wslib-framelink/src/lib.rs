@@ -28,13 +28,11 @@ pub use client::FramingStats;
 #[cfg(feature = "can")]
 pub use client::can_link_config;
 pub use device::{Device, DeviceBuilder, DeviceId, Transport};
-pub use error::{Error, UnlockFailure};
+pub use error::{Error, TransmitStopped, UnlockFailure};
 pub use identify::{DEFAULT_TX_QUEUE_DEPTH, DeviceIdentity};
 pub use peer::{Peer, PeerParseError};
 pub use probe::{Probe, probe, probe_version};
-pub use session::{
-    FileProgress, FileUploadOutcome, FrameLinkSession, SessionConfig, TransmitStats,
-};
+pub use session::{FileProgress, FileUploadOutcome, FrameLinkSession, SessionConfig};
 pub use wslib_can_bus::{BusConfig, CanBus, CanMode};
 pub use wslib_framelink_protocol::can_id::{
     DeviceId as CanDeviceId, DeviceIdError as CanDeviceIdError,

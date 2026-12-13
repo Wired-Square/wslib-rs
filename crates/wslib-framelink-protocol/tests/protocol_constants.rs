@@ -1,15 +1,16 @@
 //! The protocol's constants and golden vectors, pinned: the firmware's
-//! `framelink.h`, `capabilities.h`, `device_signal.h` and `frame_def.h` carry
-//! the same values, and changing one here is a wire change.
+//! `framelink.h`, `capabilities.h`, `device_signal.h`, `frame_def.h` and
+//! `generator.h` carry the same values, and changing one here is a wire
+//! change.
 
 use wslib_framelink_protocol::types::*;
 use wslib_framelink_protocol::{
-    Error, PROTOCOL_VERSION, RULE_FORMAT, SCHEMA_VERSION_MAX, can_id, frame, frame_def,
+    Error, PROTOCOL_VERSION, RULE_FORMAT, SCHEMA_VERSION_MAX, can_id, frame, frame_def, generator,
 };
 
 #[test]
 fn format_versions_are_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 4);
+    assert_eq!(PROTOCOL_VERSION, 5);
     assert_eq!(RULE_FORMAT, 2);
     assert_eq!(SCHEMA_VERSION_MAX, 1);
 }
@@ -19,7 +20,7 @@ fn a_frame_matches_its_golden_vector() {
     let wire = frame::build_frame(MSG_PING, FLAG_ACK_REQ, 42, b"hi");
     assert_eq!(
         wire,
-        [0x00, 0x05, 0x41, 0x01, 0x2A, 0x02, 0x03, b'h', b'i', 0x00]
+        [0x00, 0x05, 0x51, 0x01, 0x2A, 0x02, 0x03, b'h', b'i', 0x00]
     );
     let parsed = frame::parse_frame(&wire[1..wire.len() - 1]).unwrap();
     assert_eq!(
@@ -35,10 +36,10 @@ fn a_corrupt_block_fails_cobs_before_the_version_is_read() {
         frame::parse_frame(&[0x05, 0x31]).unwrap_err(),
         Error::CobsDecode
     );
-    let v3 = wslib_framing::cobs::stuff(&[0x30, MSG_PING, 0, 0, 0]);
+    let v4 = wslib_framing::cobs::stuff(&[0x40, MSG_PING, 0, 0, 0]);
     assert_eq!(
-        frame::parse_frame(&v3).unwrap_err(),
-        Error::UnsupportedVersion(3)
+        frame::parse_frame(&v4).unwrap_err(),
+        Error::UnsupportedVersion(4)
     );
 }
 
@@ -68,11 +69,38 @@ fn signal_target_types_are_pinned() {
 
 #[test]
 fn interface_types_are_pinned() {
-    assert_eq!(IFACE_CAN, 0x01);
-    assert_eq!(IFACE_CANFD, 0x02);
-    assert_eq!(IFACE_RS485, 0x03);
-    assert_eq!(IFACE_RS232, 0x04);
-    assert_eq!(IFACE_LIN, 0x05);
+    assert_eq!(IFACE_HOST, 0x01);
+    assert_eq!(IFACE_CAN, 0x02);
+    assert_eq!(IFACE_CANFD, 0x03);
+    assert_eq!(IFACE_RS485, 0x04);
+    assert_eq!(IFACE_RS232, 0x05);
+    assert_eq!(IFACE_LIN, 0x06);
+}
+
+#[test]
+fn the_host_interface_is_named() {
+    assert_eq!(interface_name(IFACE_HOST), "Host");
+    assert_eq!(interface_slug(IFACE_HOST), "host");
+}
+
+#[test]
+fn every_named_interface_type_has_a_slug_that_names_it_back() {
+    for &(iface_type, name) in INTERFACE_NAMES {
+        assert_eq!(
+            interface_from_slug(interface_slug(iface_type)),
+            Some(iface_type),
+            "{name}"
+        );
+    }
+    assert_eq!(interface_from_slug(interface_slug(0xFF)), None);
+}
+
+#[test]
+fn generator_triggers_are_pinned() {
+    assert_eq!(generator::TRIGGER_PERIODIC, 0x00);
+    assert_eq!(generator::TRIGGER_ON_CHANGE, 0x01);
+    assert_eq!(generator::TRIGGER_ONE_SHOT, 0x02);
+    assert_eq!(generator::TRIGGER_ON_WRITE, 0x03);
 }
 
 #[test]

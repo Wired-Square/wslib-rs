@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.12
+
+- Renders for wslib-appliance-server 0.2.3.
+
 ## 0.2.11
 
 - Renders for wslib-appliance-server 0.2.2.

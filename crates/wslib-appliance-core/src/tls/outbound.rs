@@ -18,7 +18,7 @@ use wslib_appliance_store::{Store, StoreError};
 use wslib_appliance_types::trust::Peer;
 use wslib_appliance_types::{TrustedCa, TrustedCert};
 use wslib_crypto::Fingerprint;
-use wslib_tls::{ProbeError, Trust};
+use wslib_tls::{Presented, ProbeError, Trust, Verdict};
 
 pub(crate) use wslib_tls::normalise_host;
 
@@ -104,24 +104,46 @@ impl Outbound {
     /// Connect to `target` (an `https://` URL or a host, port optional) and
     /// describe the certificate it presents, trusting nothing.
     pub(crate) async fn inspect(&self, target: &str) -> Result<Peer, TlsError> {
-        let presented = self.trusting.inspect(target).await.map_err(unreachable)?;
-        let (host, port) = (presented.host, presented.port);
-        let certificate = match inspect::read(&presented.end_entity) {
-            Ok(read) => inspect::view(&read),
-            Err(e) => {
-                return Err(TlsError::Unreadable {
-                    host,
-                    port,
-                    source: Box::new(e),
-                });
-            }
-        };
-        Ok(Peer {
-            certificate,
-            host,
-            port,
+        described(self.trusting.inspect(target).await.map_err(unreachable)?)
+    }
+
+    /// Connect to `target` (an `https://` URL or a host, port optional),
+    /// describe the certificate it presents, and say what
+    /// [`client_config`](Self::client_config) makes of it, in one dial.
+    pub async fn judge(&self, target: &str) -> Result<Judged, TlsError> {
+        let judged = self.trusting.judge(target).await.map_err(unreachable)?;
+        Ok(Judged {
+            peer: described(judged.presented)?,
+            verdict: judged.verdict,
         })
     }
+}
+
+/// What [`Outbound::judge`] found.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Judged {
+    pub peer: Peer,
+    pub verdict: Verdict,
+}
+
+fn described(presented: Presented) -> Result<Peer, TlsError> {
+    let (host, port) = (presented.host, presented.port);
+    let certificate = match inspect::read(&presented.end_entity) {
+        Ok(read) => inspect::view(&read),
+        Err(e) => {
+            return Err(TlsError::Unreadable {
+                host,
+                port,
+                source: Box::new(e),
+            });
+        }
+    };
+    Ok(Peer {
+        certificate,
+        host,
+        port,
+    })
 }
 
 fn unreachable(e: ProbeError) -> TlsError {
@@ -568,6 +590,53 @@ mod tests {
         assert!(
             store.trusted_certs().await.expect("pins").is_empty(),
             "looking is not trusting"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_judgement_describes_a_pinned_host_and_finds_it_pinned() {
+        let store = store().await;
+        let pair = self_signed();
+        let peer = TlsPeer::presenting(&pair).await;
+        let sha256 = inspect_pem(&pair.0).expect("readable").sha256;
+        store
+            .pin_cert(&pin("127.0.0.1", &sha256))
+            .await
+            .expect("pin");
+
+        let judged = outbound(&store, &[])
+            .await
+            .judge(&peer.target())
+            .await
+            .expect("readable");
+        assert_eq!(judged.verdict, Verdict::Pinned);
+        assert_eq!(judged.peer.host, "127.0.0.1");
+        assert_eq!(judged.peer.port, peer.addr.port());
+        assert_eq!(judged.peer.certificate.sha256, sha256);
+    }
+
+    #[tokio::test]
+    async fn a_judgement_describes_an_unpinned_self_signed_host_and_refuses_it() {
+        let store = store().await;
+        let pair = self_signed();
+        let peer = TlsPeer::presenting(&pair).await;
+        let unrelated = Authority::new("OS Root");
+
+        let judged = outbound(&store, &[&unrelated])
+            .await
+            .judge(&peer.target())
+            .await
+            .expect("readable");
+        assert_eq!(
+            judged.verdict,
+            Verdict::Refused(wslib_tls::Cause::Certificate(
+                rustls::CertificateError::UnknownIssuer
+            ))
+        );
+        assert!(judged.peer.certificate.self_signed);
+        assert_eq!(
+            judged.peer.certificate.sha256,
+            inspect_pem(&pair.0).expect("readable").sha256
         );
     }
 

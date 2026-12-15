@@ -29,7 +29,8 @@ use wslib_tls::{Location, Serving, ServingError};
 use crate::control::ServeError;
 
 pub(crate) use inspect::{normalise_pem, read_authority};
-pub use outbound::Outbound;
+pub use outbound::{Judged, Outbound};
+pub use wslib_tls::{Cause, Rejection, Verdict};
 
 /// Covered beyond the box's own names, for a port-forwarded or local browser.
 const ALWAYS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];

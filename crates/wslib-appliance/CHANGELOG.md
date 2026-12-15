@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+
+- On wslib-appliance-core 0.2.3, and the backup, https, server and service
+  crates that take it.
+
 ## 0.2.2
 
 - On wslib-appliance-core 0.2.2, and the backup, https, server and service

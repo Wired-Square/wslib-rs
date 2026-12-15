@@ -8662,7 +8662,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-crypto-x509"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "const-oid 0.9.6",
  "rcgen",

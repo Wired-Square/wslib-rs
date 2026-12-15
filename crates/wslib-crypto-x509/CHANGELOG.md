@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2
+
+- `mint_valid`: `mint`'s certificate with the validity the caller chooses.
+  `Error::Validity` refuses one that does not end after it begins.
+
 ## 0.2.1
 
 - `mint` takes its serial from `Signer::serial`, so it mints with a

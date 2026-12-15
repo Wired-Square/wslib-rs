@@ -89,6 +89,8 @@ signature::verify(&inspect(&leaf)?.spki, &algorithm_identifier, message, signed,
   before Safari's 825-day cap applies;
   `CA:FALSE`, digital signature and server authentication, each stated;
   a random serial and key identifier from `wslib-crypto`.
+  `mint_valid(signer, names, not_before, not_after)` is the same
+  certificate with the validity the caller chooses.
 
 ## What isn't
 

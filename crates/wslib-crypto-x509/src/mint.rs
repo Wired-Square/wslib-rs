@@ -2,6 +2,8 @@ use rcgen::{
     CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyIdMethod,
     KeyUsagePurpose, SanType, SerialNumber,
 };
+use std::time::SystemTime;
+
 use rustls_pki_types::CertificateDer;
 use wslib_crypto::Signer;
 
@@ -14,6 +16,24 @@ use crate::{Error, SubjectAltName};
 /// applies; `CA:FALSE`, digital signatures and server authentication, each
 /// stated.
 pub fn mint(signer: &Signer, names: &[SubjectAltName]) -> Result<CertificateDer<'static>, Error> {
+    mint_valid(
+        signer,
+        names,
+        rcgen::date_time_ymd(1975, 1, 1).into(),
+        rcgen::date_time_ymd(4096, 1, 1).into(),
+    )
+}
+
+/// [`mint`]'s certificate, valid from `not_before` to `not_after`, which must be later.
+pub fn mint_valid(
+    signer: &Signer,
+    names: &[SubjectAltName],
+    not_before: SystemTime,
+    not_after: SystemTime,
+) -> Result<CertificateDer<'static>, Error> {
+    if not_after <= not_before {
+        return Err(Error::Validity);
+    }
     let first = names.first().ok_or(Error::NoNames)?;
     let mut params = CertificateParams::default();
     params.subject_alt_names = names.iter().map(san).collect::<Result<_, _>>()?;
@@ -21,8 +41,8 @@ pub fn mint(signer: &Signer, names: &[SubjectAltName]) -> Result<CertificateDer<
     params
         .distinguished_name
         .push(DnType::CommonName, first.to_string());
-    params.not_before = rcgen::date_time_ymd(1975, 1, 1);
-    params.not_after = rcgen::date_time_ymd(4096, 1, 1);
+    params.not_before = not_before.into();
+    params.not_after = not_after.into();
     params.is_ca = IsCa::ExplicitNoCa;
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
@@ -118,6 +138,27 @@ mod tests {
         assert_eq!(view.sans, names);
         assert!(view.self_signed);
         assert_eq!(view.spki, external.spki());
+    }
+
+    #[test]
+    fn a_certificate_minted_with_chosen_dates_carries_them() {
+        let not_before = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let not_after = not_before + Duration::from_secs(365 * 86_400);
+        let signer = signer(KeyAlgorithm::EcP256);
+        let names = ["widget-01.local".parse().unwrap()];
+        let view = inspect(&mint_valid(&signer, &names, not_before, not_after).expect("mints"))
+            .expect("reads");
+        assert_eq!((view.not_before, view.not_after), (not_before, not_after));
+        assert_eq!(view.subject, "CN=widget-01.local");
+        assert!(!view.ca);
+    }
+
+    #[test]
+    fn a_certificate_that_ends_before_it_begins_is_refused() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let names = ["localhost".parse().unwrap()];
+        let refused = mint_valid(&signer(KeyAlgorithm::EcP256), &names, now, now);
+        assert!(matches!(refused, Err(Error::Validity)), "{refused:?}");
     }
 
     #[test]

@@ -206,7 +206,7 @@ pub enum Error {
     NoScheme(KeyAlgorithm),
     /// The provider gives no public key, and the key is not a PKCS#8 one this crate can read it from.
     NoPublicKey,
-    /// The provider's random number generator failed.
+    /// The random number generator failed: the provider's, or the OS's for an external signer's serial.
     Random,
     /// No process-default provider is installed.
     NoProvider,
@@ -229,7 +229,7 @@ impl fmt::Display for Error {
             Self::NoPublicKey => {
                 f.write_str("neither the crypto provider nor the key gives its public key")
             }
-            Self::Random => f.write_str("the crypto provider's random number generator failed"),
+            Self::Random => f.write_str("the random number generator failed"),
             Self::NoProvider => f.write_str("no default crypto provider is installed"),
             Self::UnknownAlgorithm(s) => write!(
                 f,

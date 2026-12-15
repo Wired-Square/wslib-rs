@@ -2,7 +2,7 @@ use std::sync::{Arc, OnceLock};
 
 use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyIdMethod, SerialNumber};
 use rustls_pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-use wslib_crypto::{KeyAlgorithm, Signer, random_serial};
+use wslib_crypto::{KeyAlgorithm, Signer};
 
 use crate::pem;
 
@@ -46,9 +46,7 @@ pub fn certificate_by(signer: &Signer, build: impl FnOnce(&mut CertificateParams
     params.is_ca = IsCa::ExplicitNoCa;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.key_identifier_method = KeyIdMethod::PreSpecified(signer.key_identifier().to_vec());
-    params.serial_number = Some(SerialNumber::from_slice(
-        &random_serial(signer.provider()).unwrap(),
-    ));
+    params.serial_number = Some(SerialNumber::from_slice(&signer.serial().unwrap()));
     build(&mut params);
     pem::encode(
         pem::CERTIFICATE,

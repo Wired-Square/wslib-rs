@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1
+
+- `Signer::external(spki, sign)`: a key held elsewhere, signing through a
+  callback. An ECDSA signature comes back as P1363 `r‖s` and is converted
+  to DER; an RSA one is used as it is. `provider()` panics on such a
+  signer.
+- `Signer::serial()`: a serial from the signer's provider, or from the OS
+  for an external key.
+- `Error::Random` says "the random number generator failed".
+
 ## 0.2.0
 
 - `Error::Generate` and `Error::Malformed` carry the `rsa`, `pkcs8` or

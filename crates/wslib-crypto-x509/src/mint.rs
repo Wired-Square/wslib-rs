@@ -3,7 +3,7 @@ use rcgen::{
     KeyUsagePurpose, SanType, SerialNumber,
 };
 use rustls_pki_types::CertificateDer;
-use wslib_crypto::{Signer, random_serial};
+use wslib_crypto::Signer;
 
 use crate::{Error, SubjectAltName};
 
@@ -26,7 +26,7 @@ pub fn mint(signer: &Signer, names: &[SubjectAltName]) -> Result<CertificateDer<
     params.is_ca = IsCa::ExplicitNoCa;
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    let serial = random_serial(signer.provider()).map_err(Error::mint)?;
+    let serial = signer.serial().map_err(Error::mint)?;
     params.serial_number = Some(SerialNumber::from_slice(&serial));
     params.key_identifier_method = KeyIdMethod::PreSpecified(signer.key_identifier().to_vec());
     let certificate = params.self_signed(signer).map_err(Error::mint)?;
@@ -105,6 +105,19 @@ mod tests {
         let names = ["localhost".parse().unwrap()];
         let serial = || inspect(&mint(&signer, &names).unwrap()).unwrap().serial;
         assert_ne!(serial(), serial());
+    }
+
+    #[test]
+    fn an_external_key_mints_the_same_profile() {
+        let held = signer(KeyAlgorithm::Rsa2048);
+        let spki = held.spki().to_vec();
+        let external =
+            Signer::external(spki, move |message| rcgen::SigningKey::sign(&held, message)).unwrap();
+        let names = ["widget-01.local".parse().unwrap()];
+        let view = inspect(&mint(&external, &names).expect("mints")).expect("reads");
+        assert_eq!(view.sans, names);
+        assert!(view.self_signed);
+        assert_eq!(view.spki, external.spki());
     }
 
     #[test]

@@ -19,7 +19,10 @@ pub fn random_default<const N: usize>() -> Result<[u8; N], Error> {
 
 /// A certificate serial number from the provider's randomness: 16 bytes, positive, with no leading zero byte.
 pub fn random_serial(provider: &CryptoProvider) -> Result<[u8; 16], Error> {
-    let mut serial = random::<16>(provider)?;
-    serial[0] = serial[0] & 0x7f | 0x40;
-    Ok(serial)
+    random::<16>(provider).map(serial_of)
+}
+
+pub(crate) fn serial_of(mut bytes: [u8; 16]) -> [u8; 16] {
+    bytes[0] = bytes[0] & 0x7f | 0x40;
+    bytes
 }

@@ -8618,7 +8618,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-crypto"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "p256",
  "p384",
@@ -8662,7 +8662,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-crypto-x509"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "const-oid 0.9.6",
  "rcgen",

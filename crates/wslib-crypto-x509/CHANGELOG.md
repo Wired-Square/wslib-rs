@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- `mint` takes its serial from `Signer::serial`, so it mints with a
+  `Signer::external` key. Needs wslib-crypto 0.2.1.
+
 ## 0.2.0
 
 - `Error::Decode`: base64, DER or a certificate the decoder refuses, its

@@ -1,6 +1,6 @@
 [package]
 name = "wslib-crypto"
-version = "0.2.0"
+version = "0.2.1"
 description = "Keys for X.509 through a rustls CryptoProvider: P-256, P-384 and RSA generation to PKCS#8, an rcgen signer, key identifiers, serials, random bytes and SHA-256 fingerprints."
 readme = "README.md"
 edition.workspace = true
@@ -25,3 +25,5 @@ sha2 = "0.10.9"
 
 [dev-dependencies]
 rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "ring", "std"] }
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa"] }

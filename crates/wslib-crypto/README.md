@@ -36,6 +36,13 @@ let signer = Signer::new(provider, &key.into())?;
   provider's; when the provider gives none, it is computed from a PKCS#8
   key of the four algorithms, and any other key is refused with
   `Error::NoPublicKey`.
+- **`Signer::external(spki, sign)`**: a key held elsewhere, such as a
+  non-exportable OS key, a TPM or an HSM. `sign` hashes and signs the
+  message and returns the raw signature: P1363 `r‖s` for ECDSA, converted
+  to DER here, or PKCS#1 v1.5 for RSA. No provider is needed;
+  `provider()` panics on such a signer.
+- **`Signer::serial()`**: a serial as `random_serial` makes it, from the
+  signer's provider or, for an external key, the OS.
 - **`key_matches(provider, &key, spki)`**: whether a private key is the
   other half of a certificate's SubjectPublicKeyInfo, as the provider sees it.
 - **`key_identifier(spki)`**: RFC 7093 method 1, the first 20 bytes of the

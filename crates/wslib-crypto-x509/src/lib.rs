@@ -28,7 +28,7 @@ pub use inspect::{
     AttributeValue, CertificateView, ExtendedKeyUsage, KeyDescription, KeyUsage, NameAttribute,
     inspect, inspect_pem, name_attributes, rfc_4514,
 };
-pub use mint::mint;
+pub use mint::{mint, mint_valid};
 pub use names::SubjectAltName;
 
 #[derive(Debug)]
@@ -67,6 +67,7 @@ pub enum Error {
         reason: &'static str,
     },
     NoNames,
+    Validity,
     /// The certificate could not be made or signed: rcgen's or wslib-crypto's error.
     Mint(Box<dyn std::error::Error + Send + Sync>),
 }
@@ -96,6 +97,7 @@ impl fmt::Display for Error {
             Self::Decode(_) => f.write_str("does not decode"),
             Self::Name { name, reason } => write!(f, "{name:?} is not a usable name: {reason}"),
             Self::NoNames => f.write_str("a certificate needs at least one name"),
+            Self::Validity => f.write_str("a certificate must end after it begins"),
             Self::Mint(_) => f.write_str("making the certificate failed"),
         }
     }

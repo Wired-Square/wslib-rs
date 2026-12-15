@@ -6,8 +6,8 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::client::{Resumption, WantsClientCert, WebPkiServerVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::{
-    CertificateError, ClientConfig, ConfigBuilder, DigitallySignedStruct, RootCertStore,
-    SignatureScheme,
+    CertificateError, ClientConfig, ConfigBuilder, DigitallySignedStruct, OtherError,
+    RootCertStore, SignatureScheme,
 };
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use tokio::sync::watch;
@@ -15,7 +15,7 @@ use wslib_crypto::Fingerprint;
 
 use crate::os::{OsRoots, ReadOs};
 use crate::trust::Pin;
-use crate::{KeyFingerprint, Rejection, Trust, normalise_host};
+use crate::{Cause, KeyFingerprint, Rejection, Trust, Verdict, cause, normalise_host};
 
 pub(crate) const OS_WAIT: Duration = Duration::from_secs(30);
 
@@ -144,7 +144,7 @@ impl Outbound {
         server_name: &ServerName<'_>,
         ocsp_response: &[u8],
         now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
+    ) -> Result<Vouched, rustls::Error> {
         let host = normalise_host(&server_name.to_str());
         let mut reading = self.reading();
         if let Some(answer) = reading.pinned(&host, end_entity) {
@@ -170,6 +170,24 @@ impl Outbound {
             .verifier(os, &self.provider)
             .ok_or(Rejection::NoAuthority { host })?
             .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+            .map(|_| Vouched::ByAuthority)
+    }
+}
+
+enum Vouched {
+    ByPin,
+    ByAuthority,
+}
+
+fn verdict(decided: &Result<Vouched, rustls::Error>) -> Verdict {
+    match decided {
+        Ok(Vouched::ByPin) => Verdict::Pinned,
+        Ok(Vouched::ByAuthority) => Verdict::Trusted,
+        Err(refused) => Verdict::Refused(cause(refused).unwrap_or_else(|| {
+            Cause::Certificate(CertificateError::Other(OtherError(Arc::new(
+                refused.clone(),
+            ))))
+        })),
     }
 }
 
@@ -198,10 +216,10 @@ impl Reading {
         &self,
         host: &str,
         end_entity: &CertificateDer<'_>,
-    ) -> Option<Result<ServerCertVerified, rustls::Error>> {
+    ) -> Option<Result<Vouched, rustls::Error>> {
         Some(match *self.trust.pins.get(host)? {
             Pin::Certificate(pinned) => match Fingerprint::of(end_entity) {
-                presented if presented == pinned => Ok(ServerCertVerified::assertion()),
+                presented if presented == pinned => Ok(Vouched::ByPin),
                 presented => Err(Rejection::PinMismatch {
                     host: host.to_string(),
                     presented,
@@ -210,7 +228,7 @@ impl Reading {
                 .into()),
             },
             Pin::Key(pinned) => match KeyFingerprint::of(end_entity) {
-                Ok(presented) if presented == pinned => Ok(ServerCertVerified::assertion()),
+                Ok(presented) if presented == pinned => Ok(Vouched::ByPin),
                 Ok(presented) => Err(Rejection::KeyPinMismatch {
                     host: host.to_string(),
                     presented,
@@ -252,11 +270,29 @@ impl Reading {
 pub(crate) enum Judge {
     Trusting(Arc<Outbound>),
     /// Keeps the chain it was shown and accepts it: the look before a pin.
-    Recording(Recorder),
+    Recording(Recorder<()>),
+    /// Keeps the chain it was shown and how `Trusting` decided on it.
+    Judging(Arc<Outbound>, Recorder<Verdict>),
 }
 
-pub(crate) type Recorder =
-    Arc<Mutex<Option<(CertificateDer<'static>, Vec<CertificateDer<'static>>)>>>;
+pub(crate) type Recorder<T> =
+    Arc<Mutex<Option<(CertificateDer<'static>, Vec<CertificateDer<'static>>, T)>>>;
+
+fn record<T>(
+    seen: &Recorder<T>,
+    end_entity: &CertificateDer<'_>,
+    intermediates: &[CertificateDer<'_>],
+    decided: T,
+) {
+    *seen.lock().unwrap_or_else(PoisonError::into_inner) = Some((
+        end_entity.clone().into_owned(),
+        intermediates
+            .iter()
+            .map(|der| der.clone().into_owned())
+            .collect(),
+        decided,
+    ));
+}
 
 #[derive(Debug)]
 struct Verifier {
@@ -273,21 +309,22 @@ impl ServerCertVerifier for Verifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        match &self.judge {
+        let decided = match &self.judge {
             Judge::Trusting(outbound) => {
                 outbound.verify(end_entity, intermediates, server_name, ocsp_response, now)
             }
             Judge::Recording(seen) => {
-                *seen.lock().unwrap_or_else(PoisonError::into_inner) = Some((
-                    end_entity.clone().into_owned(),
-                    intermediates
-                        .iter()
-                        .map(|der| der.clone().into_owned())
-                        .collect(),
-                ));
-                Ok(ServerCertVerified::assertion())
+                record(seen, end_entity, intermediates, ());
+                return Ok(ServerCertVerified::assertion());
             }
-        }
+            Judge::Judging(outbound, seen) => {
+                let decided =
+                    outbound.verify(end_entity, intermediates, server_name, ocsp_response, now);
+                record(seen, end_entity, intermediates, verdict(&decided));
+                decided
+            }
+        };
+        decided.map(|_| ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -747,6 +784,162 @@ mod tests {
         }
     }
 
+    async fn judged(outbound: &Arc<Outbound>, peer: &TlsPeer) -> Verdict {
+        outbound
+            .judge(&peer.target())
+            .await
+            .expect("a certificate")
+            .verdict
+    }
+
+    #[tokio::test]
+    async fn a_judgement_of_a_pinned_host_is_pinned_and_carries_the_chain() {
+        for (name, provider) in providers() {
+            let pair = self_signed(provider.clone(), &["127.0.0.1"]);
+            let peer = TlsPeer::presenting(provider.clone(), &pair).await;
+            let mut trust = Trust::default();
+            trust.pin("127.0.0.1", Fingerprint::of(&pair.chain[0]));
+
+            let judged = outbound(&provider, trust, vec![])
+                .judge(&peer.target())
+                .await
+                .expect(name);
+            assert_eq!(judged.verdict, Verdict::Pinned, "{name}");
+            assert_eq!(judged.presented.host, "127.0.0.1");
+            assert_eq!(judged.presented.end_entity, pair.chain[0]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_judgement_of_what_an_installed_authority_signed_is_trusted() {
+        for (name, provider) in providers() {
+            let ca = Authority::new(provider.clone(), "Widget Root");
+            let peer = TlsPeer::presenting(provider.clone(), &ca.sign(&["127.0.0.1"])).await;
+            let mut trust = Trust::os_roots();
+            trust.anchor(&ca.certificate).expect("an authority");
+
+            let outbound = outbound(&provider, trust, unrelated_os(&provider));
+            assert_eq!(judged(&outbound, &peer).await, Verdict::Trusted, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_judgement_of_a_host_nothing_vouches_for_refuses_it_as_unknown() {
+        for (name, provider) in providers() {
+            let peer = TlsPeer::presenting(
+                provider.clone(),
+                &self_signed(provider.clone(), &["127.0.0.1"]),
+            )
+            .await;
+            let outbound = outbound(&provider, Trust::os_roots(), unrelated_os(&provider));
+            assert_eq!(
+                judged(&outbound, &peer).await,
+                Verdict::Refused(Cause::Certificate(CertificateError::UnknownIssuer)),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_judgement_with_no_root_and_no_authority_refuses_for_want_of_one() {
+        for (name, provider) in providers() {
+            let peer = TlsPeer::presenting(
+                provider.clone(),
+                &self_signed(provider.clone(), &["127.0.0.1"]),
+            )
+            .await;
+            let outbound = outbound(&provider, Trust::os_roots(), vec![]);
+            assert_eq!(
+                judged(&outbound, &peer).await,
+                Verdict::Refused(Cause::Rejected(Rejection::NoAuthority {
+                    host: "127.0.0.1".into()
+                })),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_judgement_of_a_host_presenting_something_other_than_its_pin_refuses_with_both() {
+        for (name, provider) in providers() {
+            let pair = self_signed(provider.clone(), &["127.0.0.1"]);
+            let peer = TlsPeer::presenting(provider.clone(), &pair).await;
+            let pinned = Fingerprint::of(b"another certificate");
+            let mut trust = Trust::default();
+            trust.pin("127.0.0.1", pinned);
+
+            let outbound = outbound(&provider, trust, vec![]);
+            assert_eq!(
+                judged(&outbound, &peer).await,
+                Verdict::Refused(Cause::Rejected(Rejection::PinMismatch {
+                    host: "127.0.0.1".into(),
+                    presented: Fingerprint::of(&pair.chain[0]),
+                    pinned,
+                })),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_judgement_of_a_certificate_over_another_key_than_the_pin_refuses_with_both() {
+        for (name, provider) in providers() {
+            let pinned = KeyFingerprint::of(&minted_over(&provider, &generated()).chain[0])
+                .expect("readable");
+            let other = minted_over(&provider, &generated());
+            let peer = TlsPeer::presenting(provider.clone(), &other).await;
+            let mut trust = Trust::default();
+            trust.pin_key("127.0.0.1", pinned);
+
+            let outbound = outbound(&provider, trust, vec![]);
+            assert_eq!(
+                judged(&outbound, &peer).await,
+                Verdict::Refused(Cause::Rejected(Rejection::KeyPinMismatch {
+                    host: "127.0.0.1".into(),
+                    presented: KeyFingerprint::of(&other.chain[0]).expect("readable"),
+                    pinned,
+                })),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_judgement_of_a_name_the_authority_did_not_sign_refuses_it() {
+        for (name, provider) in providers() {
+            let ca = Authority::new(provider.clone(), "Widget Root");
+            let peer = TlsPeer::presenting(provider.clone(), &ca.sign(&["widget-02.local"])).await;
+            let mut trust = Trust::default();
+            trust.anchor(&ca.certificate).expect("an authority");
+
+            let outbound = outbound(&provider, trust, vec![]);
+            assert!(
+                matches!(
+                    judged(&outbound, &peer).await,
+                    Verdict::Refused(Cause::Certificate(
+                        CertificateError::NotValidForName
+                            | CertificateError::NotValidForNameContext { .. }
+                    ))
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_judgement_is_the_verifiers_though_the_server_then_refuses_the_client() {
+        for (name, provider) in providers() {
+            let clients = Authority::new(provider.clone(), "Client Root");
+            let served = self_signed(provider.clone(), &["127.0.0.1"]);
+            let peer = asking_for_a_client_certificate(&provider, &served, &clients).await;
+            let mut trust = Trust::default();
+            trust.pin("127.0.0.1", Fingerprint::of(&served.chain[0]));
+
+            let outbound = outbound(&provider, trust, vec![]);
+            assert_eq!(judged(&outbound, &peer).await, Verdict::Pinned, "{name}");
+        }
+    }
+
     #[tokio::test]
     async fn a_look_reports_the_fingerprint_of_the_key_presented() {
         for (name, provider) in providers() {
@@ -764,26 +957,35 @@ mod tests {
         }
     }
 
+    /// A peer serving `served` that refuses a client without a certificate `clients` signed.
+    async fn asking_for_a_client_certificate(
+        provider: &Arc<CryptoProvider>,
+        served: &Pair,
+        clients: &Authority,
+    ) -> TlsPeer {
+        let mut roots = RootCertStore::empty();
+        roots.add(clients.certificate.clone()).expect("a root");
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots),
+            provider.clone(),
+        )
+        .build()
+        .expect("a verifier");
+        let config = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .expect("TLS 1.2 or 1.3")
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(served.chain.clone(), served.key.clone_key())
+            .expect("a pair");
+        TlsPeer::serving(Arc::new(config)).await
+    }
+
     #[tokio::test]
     async fn a_client_presents_its_certificate_to_a_server_that_asks() {
         for (name, provider) in providers() {
             let clients = Authority::new(provider.clone(), "Client Root");
-            let mut roots = RootCertStore::empty();
-            roots.add(clients.certificate.clone()).expect("a root");
-            let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
-                Arc::new(roots),
-                provider.clone(),
-            )
-            .build()
-            .expect("a verifier");
             let served = self_signed(provider.clone(), &["127.0.0.1"]);
-            let config = rustls::ServerConfig::builder_with_provider(provider.clone())
-                .with_safe_default_protocol_versions()
-                .expect("TLS 1.2 or 1.3")
-                .with_client_cert_verifier(verifier)
-                .with_single_cert(served.chain.clone(), served.key.clone_key())
-                .expect("a pair");
-            let peer = TlsPeer::serving(Arc::new(config)).await;
+            let peer = asking_for_a_client_certificate(&provider, &served, &clients).await;
             let mut trust = Trust::default();
             trust.pin("127.0.0.1", Fingerprint::of(&served.chain[0]));
             let outbound = outbound(&provider, trust, vec![]);

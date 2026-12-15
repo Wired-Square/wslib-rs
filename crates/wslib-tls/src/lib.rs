@@ -39,7 +39,7 @@ pub mod testing;
 mod trust;
 
 pub use outbound::Outbound;
-pub use probe::{Presented, ProbeError};
+pub use probe::{Judged, Presented, ProbeError, Verdict};
 pub use rejection::{Cause, Rejection, cause};
 pub use serving::{Installed, Location, Serving, ServingError, ServingPair};
 pub use trust::{AnchorError, KeyFingerprint, Trust, normalise_host};

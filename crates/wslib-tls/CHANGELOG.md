@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- `Outbound::judge(target)`: `inspect`'s look and, from the same dial, the
+  `Verdict` `client_config`'s verifier reaches on that chain.
+
 ## 0.3.0
 
 - On wslib-file-atomic 0.2, wslib-crypto 0.2 and wslib-crypto-x509 0.2,

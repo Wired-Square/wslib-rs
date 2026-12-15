@@ -1,6 +1,6 @@
 [package]
 name = "wslib-appliance-xtask"
-version = "0.2.11"
+version = "0.2.12"
 description = "Renders a product's packaging scaffolding from appliance.toml, stands in for a console in development, and signs app archives."
 readme = "README.md"
 edition.workspace = true

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- `tls::Outbound::judge(target)`: the `Peer` a host presents and, from the
+  same dial, the `Verdict` `client_config` reaches on it, with wslib-tls
+  0.3.1's `Verdict`, `Cause` and `Rejection` re-exported under `tls`.
+
 ## 0.2.2
 
 - `testing::group_of` reads the group name with wslib-host's `group_name`.

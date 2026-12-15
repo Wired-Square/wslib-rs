@@ -8,7 +8,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use crate::outbound::{Judge, Recorder};
-use crate::{KeyFingerprint, Outbound, normalise_host};
+use crate::{Cause, KeyFingerprint, Outbound, normalise_host};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -23,6 +23,26 @@ pub struct Presented {
     pub intermediates: Vec<CertificateDer<'static>>,
     /// Of `end_entity`, for [`Trust::pin_key`](crate::Trust::pin_key); `None` when it cannot be read.
     pub key_fingerprint: Option<KeyFingerprint>,
+}
+
+/// What [`Outbound::judge`] found.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Judged {
+    pub presented: Presented,
+    pub verdict: Verdict,
+}
+
+/// How [`Outbound`]'s verifier decided on a presented chain.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Verdict {
+    /// A pin matched.
+    Pinned,
+    /// A root or an installed authority vouched for it.
+    Trusted,
+    /// As [`cause`](crate::cause) finds it in the handshake's error.
+    Refused(Cause),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -57,12 +77,34 @@ impl Outbound {
     /// certificate and then refuses the client has still shown it. Offers ALPN
     /// `h2` and `http/1.1`, as a browser would.
     pub async fn inspect(&self, target: &str) -> Result<Presented, ProbeError> {
+        let (presented, ()) = self.present(target, Judge::Recording).await?;
+        Ok(presented)
+    }
+
+    /// [`inspect`](Self::inspect)'s look, with the verdict
+    /// [`client_config`](Self::client_config) reaches on that chain, in one dial.
+    ///
+    /// The verdict is the verifier's, not the handshake's: a server that
+    /// refuses the client after its certificate was accepted is still
+    /// [`Pinned`](Verdict::Pinned) or [`Trusted`](Verdict::Trusted).
+    pub async fn judge(self: &Arc<Self>, target: &str) -> Result<Judged, ProbeError> {
+        let (presented, verdict) = self
+            .present(target, |seen| Judge::Judging(self.clone(), seen))
+            .await?;
+        Ok(Judged { presented, verdict })
+    }
+
+    async fn present<T>(
+        &self,
+        target: &str,
+        judge: impl FnOnce(Recorder<T>) -> Judge,
+    ) -> Result<(Presented, T), ProbeError> {
         let (host, port) = parse_target(target)?;
         let name = ServerName::try_from(host.clone())
             .map_err(|_| ProbeError::NotAServerName { host: host.clone() })?;
 
         let seen = Recorder::default();
-        let mut config = self.config(Judge::Recording(seen.clone()));
+        let mut config = self.config(judge(seen.clone()));
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         let connector = TlsConnector::from(Arc::new(config));
         let attempt = async {
@@ -71,15 +113,18 @@ impl Outbound {
         };
         let outcome = tokio::time::timeout(PROBE_TIMEOUT, attempt).await;
 
-        let chain = seen.lock().unwrap_or_else(PoisonError::into_inner).take();
-        match (chain, outcome) {
-            (Some((end_entity, intermediates)), _) => Ok(Presented {
-                host,
-                port,
-                key_fingerprint: KeyFingerprint::of(&end_entity).ok(),
-                end_entity,
-                intermediates,
-            }),
+        let recorded = seen.lock().unwrap_or_else(PoisonError::into_inner).take();
+        match (recorded, outcome) {
+            (Some((end_entity, intermediates, decided)), _) => Ok((
+                Presented {
+                    host,
+                    port,
+                    key_fingerprint: KeyFingerprint::of(&end_entity).ok(),
+                    end_entity,
+                    intermediates,
+                },
+                decided,
+            )),
             (None, Err(_)) => Err(ProbeError::TimedOut { host, port }),
             (None, Ok(Err(source))) => Err(ProbeError::Failed { host, port, source }),
             (None, Ok(Ok(_))) => Err(ProbeError::NoCertificate { host, port }),

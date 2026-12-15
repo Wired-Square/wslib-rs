@@ -75,6 +75,9 @@ let view = wslib_crypto_x509::inspect(&presented.end_entity)?;
   (443 by default); connects within 5 s, trusting nothing, and returns the
   presented chain and its `key_fingerprint`. Offers ALPN `h2` and `http/1.1`. `ProbeError` says
   which part failed.
+- **`Outbound::judge(target)`**: `inspect`'s look in the same dial, with the
+  `Verdict` the verifier reached on that chain: `Pinned`, `Trusted`, or
+  `Refused` with the `Cause` a `client_config` handshake would fail with.
 - **`testing`** (feature): an `Authority` that signs servers and
   `sign_client`s, a `self_signed` pair
   and a loopback `TlsPeer` answering 204, each on the provider passed in;

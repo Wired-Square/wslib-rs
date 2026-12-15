@@ -71,6 +71,9 @@ while let Some(Ok(())) = stop.run_until_cancelled(trust.changed()).await {
   An unpinned dial before that read lands waits for it, at most 30 s.
 - A static musl binary never resolves `.local`: dial an mDNS host by
   address.
+- `app.outbound.judge(target)` dials once and returns the `Peer` a host
+  presents with the `tls::Verdict` that verifier reaches on it: `Pinned`,
+  `Trusted` or `Refused`, for showing before a destination is saved.
 
 On a backend with its own TLS listener, `app.tls` is the serving pair:
 `replaceable()` says, before a transaction, whether `install_pem` would

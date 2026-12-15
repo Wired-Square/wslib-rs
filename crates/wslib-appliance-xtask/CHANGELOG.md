@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.11
+
+- Renders for wslib-appliance-server 0.2.2.
+
 ## 0.2.10
 
 - Errors are written with wslib-error's `Chain`. A cause that the layer above

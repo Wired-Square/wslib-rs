@@ -36,8 +36,9 @@ logs nothing itself.
   registry's `ProductName` still calls Windows 10.
 - **`peer_credentials(socket)`** (Unix) is a Unix socket peer's effective
   uid and gid at `connect()`, and its pid on Linux and macOS.
-  **`account_name(uid)`** looks the uid up in the passwd database; it blocks,
-  as a directory service may answer it.
+  **`account_name(uid)`** looks the uid up in the passwd database, and
+  **`group_name(gid)`** the gid in the group database. Both are safe on any
+  thread, and both block, as a directory service may answer them.
 - **`Sid`** (Windows) is an account's SID by name or from its text, with the
   `Account` it names. `current_user`, `process_user(pid)` and
   `pipe_client_user(pipe)` read a process token's user, `owner(handle)` a

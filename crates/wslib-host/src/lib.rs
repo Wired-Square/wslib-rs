@@ -5,8 +5,9 @@
 //! every other reader is `None` off Linux.
 //!
 //! Beside them, who an account is: on Unix a socket peer's
-//! `PeerCredentials` and a uid's `account_name`, and on Windows the `Sid`
-//! of an account, a service, a process, a pipe's client or an object's owner.
+//! `PeerCredentials`, a uid's `account_name` and a gid's `group_name`, and
+//! on Windows the `Sid` of an account, a service, a process, a pipe's client
+//! or an object's owner.
 
 use std::path::Path;
 use std::time::Duration;
@@ -23,7 +24,7 @@ mod windows;
 mod windows_account;
 
 #[cfg(unix)]
-pub use unix_account::{PeerCredentials, account_name, peer_credentials};
+pub use unix_account::{PeerCredentials, account_name, group_name, peer_credentials};
 #[cfg(windows)]
 pub use windows_account::{
     Account, Sid, current_user, owner, pipe_client_user, process_user, service_account,

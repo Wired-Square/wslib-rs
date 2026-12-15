@@ -202,9 +202,15 @@ fn windows_has_no_machine_id() {
 mod unix_account {
     use std::os::unix::net::UnixStream;
 
-    use crate::{account_name, peer_credentials};
+    use crate::{account_name, group_name, peer_credentials};
 
     const NAMELESS_UID: u32 = 2_147_483_647;
+    const NAMELESS_GID: u32 = 2_147_483_647;
+
+    fn id(flag: &str) -> String {
+        let id = std::process::Command::new("id").arg(flag).output().unwrap();
+        String::from_utf8(id.stdout).unwrap().trim().to_owned()
+    }
 
     #[test]
     fn a_socket_peer_is_this_process_as_it_runs() {
@@ -218,15 +224,39 @@ mod unix_account {
 
     #[test]
     fn a_uid_is_named_as_id_names_it_and_one_with_no_entry_is_none() {
-        let id = std::process::Command::new("id")
-            .arg("-un")
-            .output()
-            .unwrap();
-        let name = String::from_utf8(id.stdout).unwrap();
         // SAFETY: `geteuid` reads this process's own credentials and cannot fail.
         let uid = unsafe { libc::geteuid() };
-        assert_eq!(account_name(uid).unwrap().as_deref(), Some(name.trim()));
+        assert_eq!(account_name(uid).unwrap(), Some(id("-un")));
         assert_eq!(account_name(NAMELESS_UID).unwrap(), None);
+    }
+
+    #[test]
+    fn a_gid_is_named_as_id_names_it_and_one_with_no_entry_is_none() {
+        // SAFETY: `getegid` reads this process's own credentials and cannot fail.
+        let gid = unsafe { libc::getegid() };
+        assert_eq!(group_name(gid).unwrap(), Some(id("-gn")));
+        assert_eq!(group_name(NAMELESS_GID).unwrap(), None);
+    }
+
+    #[test]
+    fn group_lookups_on_many_threads_each_read_their_own_entry() {
+        // SAFETY: `getegid` reads this process's own credentials and cannot fail.
+        let ours = unsafe { libc::getegid() };
+        let expected = [
+            (ours, group_name(ours).unwrap()),
+            (0, group_name(0).unwrap()),
+        ];
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let expected = &expected;
+                scope.spawn(move || {
+                    for round in 0..500 {
+                        let (gid, name) = &expected[(thread + round) % 2];
+                        assert_eq!(&group_name(*gid).unwrap(), name);
+                    }
+                });
+            }
+        });
     }
 }
 

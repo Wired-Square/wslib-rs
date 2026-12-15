@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2
+
+- `testing::group_of` reads the group name with wslib-host's `group_name`.
+  Before, it called `getgrgid`, whose shared buffer a lookup on another test
+  thread could overwrite mid-read, so a test sometimes saw a fragment of
+  `/etc/group` as the name. The `testing` feature no longer pulls in libc.
+
 ## 0.2.1
 
 - Response bodies and journal lines that write an error's causes use

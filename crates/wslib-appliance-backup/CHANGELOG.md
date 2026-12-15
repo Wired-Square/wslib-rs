@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2
+
+- On wslib-appliance-core 0.2.2.
+
 ## 0.3.1
 
 - On wslib-appliance-core 0.2.1.

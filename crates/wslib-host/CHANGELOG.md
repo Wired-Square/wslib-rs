@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6
+
+- `group_name(gid)` (Unix): the name of a gid in the group database, or
+  `None` if it has no entry. It uses `getgrgid_r`, so concurrent lookups on
+  other threads cannot change what it reads.
+
 ## 0.1.5
 
 - An account name that isn't UTF-8 (`account_name`) or UTF-16

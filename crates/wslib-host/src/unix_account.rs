@@ -96,54 +96,76 @@ fn positive(pid: libc::pid_t) -> Option<u32> {
 /// The name of the account `uid`, from the passwd database; `None` for a uid
 /// with no entry. Blocking: the database may be a directory service.
 pub fn account_name(uid: u32) -> io::Result<Option<String>> {
+    // SAFETY: `reentrant_lookup` passes live locals and the buffer's own length.
+    reentrant_lookup(
+        |entry, buffer, len, found| unsafe { libc::getpwuid_r(uid, entry, buffer, len, found) },
+        |entry: &libc::passwd| entry.pw_name,
+        "account",
+    )
+}
+
+/// The name of the group `gid`, from the group database; `None` for a gid
+/// with no entry. Blocking: the database may be a directory service.
+pub fn group_name(gid: u32) -> io::Result<Option<String>> {
+    // SAFETY: `reentrant_lookup` passes live locals and the buffer's own length.
+    reentrant_lookup(
+        |entry, buffer, len, found| unsafe { libc::getgrgid_r(gid, entry, buffer, len, found) },
+        |entry: &libc::group| entry.gr_name,
+        "group",
+    )
+}
+
+fn reentrant_lookup<E>(
+    lookup: impl Fn(*mut E, *mut libc::c_char, libc::size_t, *mut *mut E) -> libc::c_int,
+    name_of: impl FnOnce(&E) -> *const libc::c_char,
+    what: &'static str,
+) -> io::Result<Option<String>> {
     const LARGEST: usize = 1 << 20;
     let mut buffer: Vec<libc::c_char> = vec![0; 1024];
     loop {
-        let mut entry = MaybeUninit::<libc::passwd>::uninit();
+        let mut entry = MaybeUninit::<E>::uninit();
         let mut found = std::ptr::null_mut();
-        // SAFETY: each pointer is to a live local, and `buffer.len()` is the
-        // length of the buffer passed.
-        let status = unsafe {
-            libc::getpwuid_r(
-                uid,
-                entry.as_mut_ptr(),
-                buffer.as_mut_ptr(),
-                buffer.len(),
-                &mut found,
-            )
-        };
+        let status = lookup(
+            entry.as_mut_ptr(),
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut found,
+        );
         match status {
             libc::ERANGE if buffer.len() < LARGEST => buffer.resize(buffer.len() * 2, 0),
             0 | libc::ENOENT | libc::ESRCH if found.is_null() => return Ok(None),
             0 => {
                 // SAFETY: on success `found` is `entry`, filled in, and its
-                // `pw_name` is a NUL-terminated string inside `buffer`.
-                let name = unsafe { CStr::from_ptr((*found).pw_name) };
-                return decoded(name).map(Some);
+                // name is a NUL-terminated string inside `buffer`.
+                let name = unsafe { CStr::from_ptr(name_of(&*found)) };
+                return decoded(name, what).map(Some);
             }
             error => return Err(io::Error::from_raw_os_error(error)),
         }
     }
 }
 
-fn decoded(name: &CStr) -> io::Result<String> {
+fn decoded(name: &CStr, what: &'static str) -> io::Result<String> {
     name.to_str()
         .map(str::to_owned)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, NotUtf8(e)))
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, NotUtf8 { what, error }))
 }
 
 #[derive(Debug)]
-struct NotUtf8(Utf8Error);
+struct NotUtf8 {
+    what: &'static str,
+    error: Utf8Error,
+}
 
 impl fmt::Display for NotUtf8 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the account name is not UTF-8")
+        write!(f, "the {} name is not UTF-8", self.what)
     }
 }
 
 impl std::error::Error for NotUtf8 {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.0)
+        Some(&self.error)
     }
 }
 
@@ -153,7 +175,7 @@ mod tests {
 
     #[test]
     fn a_name_that_is_not_utf8_keeps_the_decoders_error() {
-        let error = decoded(c"caf\xe9").unwrap_err();
+        let error = decoded(c"caf\xe9", "account").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(error.to_string(), "the account name is not UTF-8");
         let source = std::error::Error::source(&error).unwrap();

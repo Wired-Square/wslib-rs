@@ -281,13 +281,9 @@ pub fn assert_sentences<'a>(warnings: impl IntoIterator<Item = &'a str>) {
 pub fn group_of(path: &std::path::Path) -> String {
     use std::os::unix::fs::MetadataExt;
     let gid = std::fs::metadata(path).expect("metadata").gid();
-    // SAFETY: the name is copied out before anything else can look a group up.
-    let entry = unsafe { libc::getgrgid(gid) };
-    assert!(!entry.is_null(), "gid {gid} has a name");
-    unsafe { std::ffi::CStr::from_ptr((*entry).gr_name) }
-        .to_str()
-        .expect("a UTF-8 group name")
-        .to_owned()
+    wslib_host::group_name(gid)
+        .expect("the group database answers")
+        .unwrap_or_else(|| panic!("gid {gid} has a name"))
 }
 
 #[cfg(test)]

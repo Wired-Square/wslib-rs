@@ -19,7 +19,8 @@
   an erase page are refused before anything is written.
 - `dfu::memory_layout`: a DfuSe alt setting's name as the device reports it,
   base address and page sizes, as a `dfu::DfuseLayout`, whose `size()` is
-  their total. A plain DFU device is refused.
+  their total and `memory_name()` the name before its first '/', such as
+  `@Internal Flash`. A plain DFU device is refused.
 - `dfu`: a single image to a DfuSe device (`flash`, `flash_alt`,
   `detach_and_flash`) is written as a one-segment `flash_segments` is:
   checked against the device's flash first, each page it touches erased

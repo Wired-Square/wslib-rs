@@ -249,6 +249,11 @@ impl DfuseLayout {
     pub fn size(&self) -> u64 {
         self.pages.iter().copied().map(u64::from).sum()
     }
+
+    /// The memory's name: the alt name before its first '/', trimmed, e.g. `@Internal Flash`.
+    pub fn memory_name(&self) -> &str {
+        self.name.split('/').next().unwrap_or_default().trim()
+    }
 }
 
 /// Reads the memory layout a DfuSe device reports for alt setting `alt`.
@@ -790,6 +795,7 @@ mod tests {
             (FLASH, transport::f407_pages().as_slice())
         );
         assert_eq!(layout.size(), 1024 * 1024);
+        assert_eq!(layout.memory_name(), "@Internal Flash");
     }
 
     #[test]

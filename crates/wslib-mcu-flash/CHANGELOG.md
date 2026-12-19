@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3
+
+- `dfu::flash_segments`: several images written to a DfuSe device in one
+  DFU session, leaving DFU once at the end, to the lowest address. A plain
+  DFU device, a segment outside flash, and segments that overlap or share
+  an erase page are refused before anything is written.
+
 ## 0.4.2
 
 - `dfu`: DFU_GETSTATUS is read in exactly six bytes and DFU_GETSTATE in one,

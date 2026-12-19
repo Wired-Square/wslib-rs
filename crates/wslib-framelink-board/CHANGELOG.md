@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.5
+
+- `mcu-flash` takes wslib-mcu-flash 0.1 to 0.5; `UsbAccess` is the same in
+  each.
+
 ## 0.3.4
 
 - `Error::Toml` and `Error::TomlDocument` say "TOML parse failed", and

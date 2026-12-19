@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- `monitor` takes wslib-mcu-flash 0.3 to 0.5; `PortIdentity` is the same in
+  each.
+
 ## 0.4.0
 
 - `Monitors::pause` returns a `Paused` guard that ends the pause when

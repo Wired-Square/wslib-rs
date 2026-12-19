@@ -1,15 +1,22 @@
 # Changelog
 
-## 0.4.3
+## 0.5.0
 
-- `dfu::flash_segments`: several images written to a DfuSe device in one
-  DFU session, leaving DFU once at the end, to the lowest address. A plain
-  DFU device, a segment outside flash, and segments that overlap or share
-  an erase page are refused before anything is written.
 - `dfu::DfuDeviceInfo::mode`, a `dfu::DfuMode`: whether `list_devices` found
   the device's DFU interface in runtime or DFU mode. A struct literal of
   `DfuDeviceInfo` needs the new field. A device whose DFU interface has
   neither protocol is no longer listed.
+- `dfu`: the immediate `source()` of a failed download's `FlashError::Failed`
+  is now a `dfu::DownloadFailure`, and the USB or DFU error is that one's
+  `source()`. A caller that downcast the immediate source to the USB error
+  looks one level deeper. `DownloadFailure` holds the last request sent, the
+  last image block and the bytes the device accepted, the transfer size, and
+  the device's state (`dfu::DfuState`) read once afterwards with DFU_GETSTATE,
+  plus its status (`dfu::DfuStatus`) when that state is dfuERROR.
+- `dfu::flash_segments`: several images written to a DfuSe device in one
+  DFU session, leaving DFU once at the end, to the lowest address. A plain
+  DFU device, a segment outside flash, and segments that overlap or share
+  an erase page are refused before anything is written.
 - `dfu::memory_layout`: a DfuSe alt setting's name as the device reports it,
   base address and page sizes, as a `dfu::DfuseLayout`, whose `size()` is
   their total. A plain DFU device is refused.
@@ -20,9 +27,6 @@
 - `dfu`: `flash`, `flash_alt`, `flash_segments` and `memory_layout` refuse
   a device whose DFU interface is in runtime mode up front, saying it is
   not in DFU mode.
-
-## 0.4.2
-
 - `dfu`: DFU_GETSTATUS is read in exactly six bytes and DFU_GETSTATE in one,
   so a download to a device that stalls any other length (Zephyr's
   `usbd_dfu`) works.
@@ -30,13 +34,6 @@
   attempt, honouring its poll timeout for up to ten seconds, and aborts one
   left in dfuDNLOAD-IDLE or dfuUPLOAD-IDLE, as dfu-util does, so a retry
   after a cancel or failure starts from dfuIDLE.
-- `dfu`: the immediate `source()` of a failed download's `FlashError::Failed`
-  is now a `dfu::DownloadFailure`, and the USB or DFU error is that one's
-  `source()`. A caller that downcast the immediate source to the USB error
-  looks one level deeper. `DownloadFailure` holds the last request sent, the
-  last image block and the bytes the device accepted, the transfer size, and
-  the device's state (`dfu::DfuState`) read once afterwards with DFU_GETSTATE,
-  plus its status (`dfu::DfuStatus`) when that state is dfuERROR.
 - `dfu` depends on dfu-core 0.7 directly, the version dfu-nusb 0.1 uses.
 
 ## 0.4.1

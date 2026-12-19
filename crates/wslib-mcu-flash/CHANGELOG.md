@@ -6,6 +6,20 @@
   DFU session, leaving DFU once at the end, to the lowest address. A plain
   DFU device, a segment outside flash, and segments that overlap or share
   an erase page are refused before anything is written.
+- `dfu::DfuDeviceInfo::mode`, a `dfu::DfuMode`: whether `list_devices` found
+  the device's DFU interface in runtime or DFU mode. A struct literal of
+  `DfuDeviceInfo` needs the new field. A device whose DFU interface has
+  neither protocol is no longer listed.
+- `dfu::memory_layout`: a DfuSe alt setting's name as the device reports it,
+  base address and page sizes, as a `dfu::DfuseLayout`, whose `size()` is
+  their total. A plain DFU device is refused.
+- `dfu`: a single image to a DfuSe device (`flash`, `flash_alt`,
+  `detach_and_flash`) is written as a one-segment `flash_segments` is:
+  checked against the device's flash first, each page it touches erased
+  once, then leaving DFU to its address. No address means the flash base.
+- `dfu`: `flash`, `flash_alt`, `flash_segments` and `memory_layout` refuse
+  a device whose DFU interface is in runtime mode up front, saying it is
+  not in DFU mode.
 
 ## 0.4.2
 

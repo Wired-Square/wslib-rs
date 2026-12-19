@@ -1,13 +1,14 @@
 use std::cell::Cell;
 use std::error::Error;
 use std::fmt;
-use std::ops::Range;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use dfu_core::functional_descriptor::FunctionalDescriptor;
 use dfu_core::memory_layout::mem;
 use dfu_core::{DfuIo, DfuProtocol, DfuSansIo, State, download, get_status};
+
+use super::Plan;
 
 const CLASS_INTERFACE: u8 = 0x21;
 const DIRECTION_MASK: u8 = 0x80;
@@ -310,9 +311,8 @@ impl<IO: DfuIo> ExactLength<IO> {
 
     fn note(&self, request_type: u8, request: u8) -> Option<DfuRequest> {
         let request = DfuRequest::from_setup(request_type, request);
-        let mut reached = self.reached.get();
-        reached.request = request;
-        self.reached.set(reached);
+        self.reached
+            .update(|reached| Reached { request, ..reached });
         request
     }
 
@@ -348,7 +348,7 @@ impl<IO: DfuIo<Read = usize, Write = usize>> ExactLength<IO> {
                 poll_high,
                 POLL_TIMEOUT_HIGH_BYTE,
             ]))),
-            state,
+            state: State::from(state),
         })
     }
 
@@ -370,8 +370,8 @@ impl<IO: DfuIo<Read = usize, Write = usize>> ExactLength<IO> {
         let started = Instant::now();
         loop {
             let reply = self.get_status()?;
-            match DfuState::from(reply.state) {
-                DfuState::DfuDnloadIdle | DfuState::DfuUploadIdle => {
+            match reply.state {
+                State::DfuDnloadIdle | State::DfuUploadIdle => {
                     self.write_control(
                         CLASS_INTERFACE,
                         DfuRequest::Abort as u8,
@@ -380,15 +380,15 @@ impl<IO: DfuIo<Read = usize, Write = usize>> ExactLength<IO> {
                     )?;
                     return Ok(());
                 }
-                DfuState::DfuDnloadSync
-                | DfuState::DfuDnbusy
-                | DfuState::DfuManifestSync
-                | DfuState::DfuManifest => {
+                State::DfuDnloadSync
+                | State::DfuDnbusy
+                | State::DfuManifestSync
+                | State::DfuManifest => {
                     let waited = started.elapsed();
                     if waited >= limit {
                         return Err(dfu_core::Error::InvalidState {
-                            got: dfu_core::State::from(reply.state),
-                            expected: dfu_core::State::DfuIdle,
+                            got: reply.state,
+                            expected: State::DfuIdle,
                         }
                         .into());
                     }
@@ -403,7 +403,7 @@ impl<IO: DfuIo<Read = usize, Write = usize>> ExactLength<IO> {
 struct StatusReply {
     status: DfuStatus,
     poll_timeout: Duration,
-    state: u8,
+    state: State,
 }
 
 impl<IO> ExactLength<IO>
@@ -456,17 +456,19 @@ impl<IO: DfuIo<Read = usize, Write = usize>> DfuIo for ExactLength<IO> {
         let image = self.note(request_type, request) == Some(DfuRequest::Dnload)
             && self.carries_image(value, buffer);
         if image {
-            let mut reached = self.reached.get();
-            reached.block = Some(value);
-            self.reached.set(reached);
+            self.reached.update(|reached| Reached {
+                block: Some(value),
+                ..reached
+            });
         }
         let written = self
             .inner
             .write_control(request_type, request, value, buffer)?;
         if image {
-            let mut reached = self.reached.get();
-            reached.offset += written as u64;
-            self.reached.set(reached);
+            self.reached.update(|reached| Reached {
+                offset: reached.offset + written as u64,
+                ..reached
+            });
         }
         Ok(written)
     }
@@ -486,89 +488,52 @@ impl<IO: DfuIo<Read = usize, Write = usize>> DfuIo for ExactLength<IO> {
 
 pub(super) fn download<IO>(
     io: &ExactLength<IO>,
-    image: &[u8],
-    address: Option<u32>,
+    plan: &Plan,
     settle_limit: Duration,
     mut on_chunk: impl FnMut(usize),
 ) -> Result<(), IO::Error>
 where
     IO: DfuIo<Read = usize, Write = usize, Reset = ()>,
 {
-    io.abort_unfinished(settle_limit)?;
-    let mut dfu = DfuSansIo::new(*io.functional_descriptor());
-    if let Some(address) = address {
-        dfu.set_address(address);
-    }
-    write_image(io, &dfu, io.protocol(), image, End::Manifest, &mut on_chunk)
-}
-
-/// Writes each `(address, image)` to a DfuSe device, then leaves DFU once
-/// to the lowest address.
-pub(super) fn download_segments<IO>(
-    io: &ExactLength<IO>,
-    segments: &[(u32, &[u8])],
-    settle_limit: Duration,
-    mut on_chunk: impl FnMut(usize),
-) -> Result<(), IO::Error>
-where
-    IO: DfuIo<Read = usize, Write = usize, Reset = ()>,
-{
-    let DfuProtocol::Dfuse {
-        address: base,
-        memory_layout,
-    } = io.protocol()
-    else {
-        return Err(dfu_core::Error::UnknownProtocol.into());
-    };
     let dfu = DfuSansIo::new(*io.functional_descriptor());
-    for &(address, image) in segments {
-        io.abort_unfinished(settle_limit)?;
-        let protocol = DfuProtocol::Dfuse {
-            address,
-            memory_layout: layout_from(*base, memory_layout.as_ref(), address),
-        };
-        write_image(io, &dfu, &protocol, image, End::Stay, &mut on_chunk)?;
+    match plan {
+        Plan::Dfu(image) => {
+            io.abort_unfinished(settle_limit)?;
+            write_image(io, &dfu, &DfuProtocol::<&mem>::Dfu, image, &mut on_chunk)
+        }
+        Plan::Dfuse(segments) => {
+            for segment in segments {
+                io.abort_unfinished(settle_limit)?;
+                let protocol = DfuProtocol::Dfuse {
+                    address: segment.address,
+                    memory_layout: segment.layout.as_slice(),
+                };
+                write_image(io, &dfu, &protocol, segment.image, &mut on_chunk)?;
+            }
+            segments
+                .iter()
+                .map(|segment| segment.address)
+                .min()
+                .map_or(Ok(()), |lowest| leave(io, lowest))
+        }
     }
-    segments
-        .iter()
-        .map(|&(address, _)| address)
-        .min()
-        .map_or(Ok(()), |lowest| leave(io, lowest))
 }
 
-/// Each page of a DfuSe memory layout as the addresses it spans.
-pub(super) fn pages(base: u32, layout: &[u32]) -> impl Iterator<Item = Range<u64>> + '_ {
-    layout.iter().scan(u64::from(base), |start, &size| {
-        let page = *start..*start + u64::from(size);
-        *start = page.end;
-        Some(page)
-    })
-}
-
-/// The layout as seen from `address`, its first page cut short there, so
-/// dfu-core erases each page the image touches exactly once.
-fn layout_from(base: u32, layout: &[u32], address: u32) -> Vec<u32> {
-    let address = u64::from(address);
-    pages(base, layout)
-        .filter(|page| page.end > address)
-        .map(|page| (page.end - page.start.max(address)) as u32)
+#[cfg(test)]
+pub(super) fn f407_pages() -> Vec<u32> {
+    [(4, 16 * 1024), (1, 64 * 1024), (7, 128 * 1024)]
+        .into_iter()
+        .flat_map(|(count, size)| std::iter::repeat_n(size, count))
         .collect()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum End {
-    Manifest,
-    Stay,
-}
-
-/// dfu-core's `DfuSync::download` loop over a slice; `End::Stay` stops before
-/// the zero-length DFU_DNLOAD, which on a DfuSe device leaves DFU.
+/// dfu-core's `DfuSync::download` loop over a slice. On a DfuSe device it stops before the
+/// zero-length DFU_DNLOAD, which leaves DFU.
 fn write_image<IO, L>(
     io: &IO,
     dfu: &DfuSansIo,
     protocol: &DfuProtocol<L>,
     image: &[u8],
-    end: End,
     on_chunk: &mut impl FnMut(usize),
 ) -> Result<(), IO::Error>
 where
@@ -603,7 +568,7 @@ where
             }
             download::Step::DownloadChunk(cmd) => {
                 let rest = &image[sent..];
-                if rest.is_empty() && end == End::Stay {
+                if rest.is_empty() && matches!(protocol, DfuProtocol::Dfuse { .. }) {
                     return Ok(());
                 }
                 let (wait, control) = cmd.download(rest)?;
@@ -668,6 +633,7 @@ mod tests {
     use dfu_core::{State, Status};
     use nusb::transfer::TransferError;
 
+    use super::super::{Flash, check_segments, plan_image};
     use super::*;
 
     const TRANSFER_SIZE: u16 = 64;
@@ -701,7 +667,6 @@ mod tests {
     const DFUSE_COMMAND: u16 = 0;
     const SET_ADDRESS: u8 = 0x21;
     const ERASE: u8 = 0x41;
-    const F407_LAYOUT: [(usize, MemoryPage); 3] = [(4, 16 * 1024), (1, 64 * 1024), (7, 128 * 1024)];
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Direction {
@@ -782,13 +747,10 @@ mod tests {
         }
 
         fn st_rom() -> Self {
-            let pages = F407_LAYOUT
-                .iter()
-                .flat_map(|&(count, size)| std::iter::repeat_n(size, count));
             Self {
                 protocol: DfuProtocol::Dfuse {
                     address: FLASH_BASE,
-                    memory_layout: MemoryLayout::from(pages.collect::<Vec<_>>()),
+                    memory_layout: MemoryLayout::from(f407_pages()),
                 },
                 vanishes_on_leave: true,
                 ..Self::zephyr()
@@ -1070,9 +1032,19 @@ mod tests {
             .collect()
     }
 
+    fn download_image(
+        io: &ExactLength<&FakeDevice>,
+        address: Option<u32>,
+        settle_limit: Duration,
+    ) -> Result<(), dfu_nusb::Error> {
+        let image = image();
+        let plan = plan_image(io.protocol(), address, &image).unwrap();
+        download(io, &plan, settle_limit, |_| {})
+    }
+
     fn fails(device: &FakeDevice, address: Option<u32>) -> DownloadFailure {
         let io = ExactLength::new(device);
-        let outcome = download(&io, &image(), address, SETTLE, |_| {});
+        let outcome = download_image(&io, address, SETTLE);
         io.failure(outcome.expect_err("download should fail"))
     }
 
@@ -1090,7 +1062,7 @@ mod tests {
     #[test]
     fn download_reads_every_status_in_exactly_six_bytes() {
         for device in [FakeDevice::zephyr(), FakeDevice::zephyr().busy()] {
-            let outcome = download(&ExactLength::new(&device), &image(), None, SETTLE, |_| {});
+            let outcome = download_image(&ExactLength::new(&device), None, SETTLE);
             outcome.unwrap();
 
             let lengths = device.lengths_of(GETSTATUS);
@@ -1160,7 +1132,7 @@ mod tests {
     fn the_read_after_a_failure_leaves_a_sync_state_alone() {
         let device = FakeDevice::zephyr().losing_status_in(State::DfuDnloadSync);
         let io = ExactLength::new(&device);
-        let outcome = download(&io, &image(), None, SETTLE, |_| {});
+        let outcome = download_image(&io, None, SETTLE);
         let status_reads = device.lengths_of(GETSTATUS).len();
         let failure = io.failure(outcome.unwrap_err());
 
@@ -1203,7 +1175,7 @@ mod tests {
             (State::DfuError, 0),
         ] {
             let device = FakeDevice::zephyr().left_in(left_in);
-            let outcome = download(&ExactLength::new(&device), &image(), None, SETTLE, |_| {});
+            let outcome = download_image(&ExactLength::new(&device), None, SETTLE);
 
             assert!(outcome.is_ok(), "{left_in:?}: {outcome:?}");
             assert_eq!(*device.image.borrow(), image(), "{left_in:?}");
@@ -1250,7 +1222,7 @@ mod tests {
     fn a_busy_device_left_unfinished_is_waited_for_then_downloaded() {
         for (left_in, aborts) in [(State::DfuDnloadSync, 1), (State::DfuManifestSync, 0)] {
             let device = FakeDevice::zephyr().busy().left_in(left_in);
-            let outcome = download(&ExactLength::new(&device), &image(), None, SETTLE, |_| {});
+            let outcome = download_image(&ExactLength::new(&device), None, SETTLE);
 
             assert!(outcome.is_ok(), "{left_in:?}: {outcome:?}");
             assert_eq!(*device.image.borrow(), image(), "{left_in:?}");
@@ -1277,7 +1249,7 @@ mod tests {
     fn a_device_still_busy_at_the_limit_fails_the_download() {
         let device = FakeDevice::zephyr().busy().left_in(State::DfuDnloadSync);
         let io = ExactLength::new(&device);
-        let outcome = download(&io, &image(), None, Duration::ZERO, |_| {});
+        let outcome = download_image(&io, None, Duration::ZERO);
         let failure = io.failure(outcome.unwrap_err());
 
         assert_eq!(device.state.get(), State::DfuDnbusy);
@@ -1353,13 +1325,37 @@ mod tests {
 
     fn write_segments(device: &FakeDevice, on_chunk: impl FnMut(usize)) {
         let (low, high) = (image(), app_image());
-        download_segments(
-            &ExactLength::new(device),
-            &[(APP, &high), (ACROSS_PAGES, &low)],
-            SETTLE,
-            on_chunk,
-        )
-        .unwrap();
+        let io = ExactLength::new(device);
+        let flash = Flash::of(io.protocol()).unwrap();
+        let segments = check_segments(flash, &[(APP, &high), (ACROSS_PAGES, &low)]).unwrap();
+        download(&io, &Plan::Dfuse(segments), SETTLE, on_chunk).unwrap();
+    }
+
+    fn assert_leaves_once_to(device: &FakeDevice, address: u32) {
+        let dnloads = device.dnloads.borrow();
+        let [.., set_address, leave] = dnloads.as_slice() else {
+            panic!("{dnloads:?}")
+        };
+        assert_eq!(
+            dnloads.iter().filter(|(_, data)| data.is_empty()).count(),
+            1
+        );
+        assert_eq!(*leave, (DFUSE_LEAVE_BLOCK, vec![]));
+        assert_eq!(
+            set_address.1,
+            [&[SET_ADDRESS][..], &address.to_le_bytes()].concat()
+        );
+    }
+
+    #[test]
+    fn a_single_dfuse_image_erases_each_page_once_and_leaves_to_its_address() {
+        let device = FakeDevice::st_rom();
+        download_image(&ExactLength::new(&device), Some(ACROSS_PAGES), SETTLE).unwrap();
+
+        let expected: BTreeMap<u32, u8> = (ACROSS_PAGES..).zip(image()).collect();
+        assert_eq!(device.memory(), expected);
+        assert_eq!(device.commands(ERASE), [ACROSS_PAGES, NEXT_PAGE]);
+        assert_leaves_once_to(&device, ACROSS_PAGES);
     }
 
     #[test]
@@ -1381,20 +1377,7 @@ mod tests {
     fn segments_leave_dfu_once_at_the_end_to_the_lowest_address() {
         let device = FakeDevice::st_rom().busy();
         write_segments(&device, |_| {});
-
-        let dnloads = device.dnloads.borrow();
-        let empty: Vec<usize> = (0..dnloads.len())
-            .filter(|&i| dnloads[i].1.is_empty())
-            .collect();
-        let [.., set_address, leave] = dnloads.as_slice() else {
-            panic!("{dnloads:?}")
-        };
-        assert_eq!(empty, [dnloads.len() - 1]);
-        assert_eq!(*leave, (DFUSE_LEAVE_BLOCK, vec![]));
-        assert_eq!(
-            set_address.1,
-            [&[SET_ADDRESS][..], &ACROSS_PAGES.to_le_bytes()].concat()
-        );
+        assert_leaves_once_to(&device, ACROSS_PAGES);
     }
 
     #[test]

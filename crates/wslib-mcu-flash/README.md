@@ -49,7 +49,7 @@ Behind features:
 | `esptool` | `tool::EsptoolFlasher` — `esptool write-flash` / `erase-flash` as a child process | `tokio`, `async-trait` |
 | `dfu-util` | `tool::DfuUtilFlasher` — `dfu-util -S <serial> -a <alt> -D <image>`, then a wait for the ttys to return | `tokio`, `async-trait` |
 | `espflash` | `esp` — the Espressif serial bootloader in process: `detect_chip`, `flash`, `flash_images`, `read_flash`, `erase` | `espflash`, `serialport` |
-| `dfu` | `dfu` — USB DFU 1.1 / DfuSe in process: `list_devices`, `flash`, `flash_alt`, and `detach_and_flash` from a running application's DFU runtime interface | `dfu-nusb`, `dfu-core`, `nusb` 0.1 |
+| `dfu` | `dfu` — USB DFU 1.1 / DfuSe in process: `list_devices`, `flash`, `flash_alt`, `flash_segments` (several images in one DfuSe session), `memory_layout` (a DfuSe alt setting's base and pages), and `detach_and_flash` from a running application's DFU runtime interface | `dfu-nusb`, `dfu-core`, `nusb` 0.1 |
 | `stm32-uart` | `stm32_uart` — ST AN3155 over a USB-UART with RTS/DTR bootloader entry: `detect_chip`, `flash`, `read_flash`, `erase`; `detect` when `espflash` is on too | `serialport` |
 | `mcumgr` | `mcumgr` — an MCUboot image over SMP on a `wslib_mcumgr::Session`: `flash`, then test or confirm and reset; `wslib_mcumgr` re-exported. `mcumgr-udp` and `mcumgr-ble` add its transports | `wslib-mcumgr` |
 | `serde` | `Serialize` / `Deserialize` on the stage, family, port, identity and chip-info types | `serde` |
@@ -59,7 +59,7 @@ Behind features:
 From the `wired-square` registry (see the workspace README for its setup):
 
 ```toml
-wslib-mcu-flash = { version = "0.4", registry = "wired-square", features = ["ports", "esptool"] }
+wslib-mcu-flash = { version = "0.5", registry = "wired-square", features = ["ports", "esptool"] }
 ```
 
 On Linux, `ports`, and so `espflash` and `stm32-uart`, needs `libudev-dev`

@@ -46,3 +46,8 @@ ciborium = { version = "0.2.2", default-features = false, features = ["std"] }
 serde = { version = "1.0.228", features = ["derive"] }
 tempfile = "3.10.1"
 tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread", "time"] }
+wslib-error = { path = "../wslib-error", version = "0.1", registry = "wired-square" }
+
+[[example]]
+name = "dfu_segments"
+required-features = ["dfu"]

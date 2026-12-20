@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.0
+
+- Breaking: `DeviceType::WiredSwitch` is `WiredTouch`, named "WiredTouch".
+  Its byte is still 0x01.
+- The WiredTouch has a profile: 3 touch pads, 0x12 in hundredths of a degree,
+  and no alarm inputs, outputs, reader ports or heartbeat.
+- Breaking: `Profile` gains `touch_pads` and `relay_boards`, so a struct
+  literal must name them.
+- `Report::Touch` is a 0xE0 press or hold, with its `TouchKind`.
+  `Report::TouchSensitivity` and `Report::TouchWindow` are the two 0xA0
+  settings, and `Request` reads and sets each. All are typed only with a
+  profile that has touch pads.
+- `EncodeError::OutOfRange` refuses to set a sensitivity not strictly between
+  0 and 1, or a window below 2 ms. The device checks neither.
+- Breaking: `Report` gains variants. `Report::Light` (0x15, raw counts) and
+  `Report::Co2` (0x18, ppm) decode with any profile, and were
+  `Report::Other`.
+- `WireF32` is an `f32` that compares by its bits, so `Report` and `Request`
+  stay `Eq`.
+- Breaking: on a WiredTouch 0x16 and 0x17 address relay boards, so they are
+  `Report::Other`, and an output request or report is
+  `EncodeError::NoLayout`.
+- A WiredTouch's 0x13 is pascals × 256 and its 0x14 %RH × 1024.
+
 ## 0.2.0
 
 - `Profile::output_kind` says what each output is: an `OutputKind`

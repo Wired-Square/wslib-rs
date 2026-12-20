@@ -9,7 +9,7 @@ use crate::{command, take};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum DeviceType {
-    WiredSwitch = 0x01,
+    WiredTouch = 0x01,
     WiredIo = 0x02,
     WiredReflow = 0x03,
     WiredReader = 0x04,
@@ -18,7 +18,7 @@ pub enum DeviceType {
 impl DeviceType {
     pub const fn from_wire(byte: u8) -> Option<Self> {
         match byte {
-            0x01 => Some(Self::WiredSwitch),
+            0x01 => Some(Self::WiredTouch),
             0x02 => Some(Self::WiredIo),
             0x03 => Some(Self::WiredReflow),
             0x04 => Some(Self::WiredReader),
@@ -28,7 +28,7 @@ impl DeviceType {
 
     pub const fn name(self) -> &'static str {
         match self {
-            Self::WiredSwitch => "WiredSwitch",
+            Self::WiredTouch => "WiredTouch",
             Self::WiredIo => "WiredIO",
             Self::WiredReflow => "WiredReflow",
             Self::WiredReader => "WiredReader",
@@ -40,23 +40,21 @@ impl DeviceType {
         match self {
             Self::WiredReader => WIRED_READER,
             Self::WiredIo => WIRED_IO,
-            Self::WiredSwitch | Self::WiredReflow => Profile::default(),
+            Self::WiredTouch => WIRED_TOUCH,
+            Self::WiredReflow => Profile::default(),
         }
     }
 
     /// [`Self::profile`] with the layouts keyed by firmware version filled in.
     pub fn profile_at(self, firmware: FirmwareVersion) -> Profile {
-        let temperature = match self {
-            Self::WiredReader => WIRED_READER_TEMPERATURE
+        let mut profile = self.profile();
+        if self == Self::WiredReader {
+            profile.temperature = WIRED_READER_TEMPERATURE
                 .iter()
                 .find(|(from, _)| *from <= firmware)
-                .and_then(|(_, unit)| *unit),
-            _ => None,
-        };
-        Profile {
-            temperature,
-            ..self.profile()
+                .and_then(|(_, unit)| *unit);
         }
+        profile
     }
 }
 
@@ -72,7 +70,11 @@ pub struct Profile {
     pub load_switches: u32,
     /// Bit n set for each output n that is an [`OutputKind::LowSideSwitch`].
     pub low_side_switches: u32,
+    /// Whether 0x16 and 0x17 address I2C relay boards, not outputs, and so stay untyped.
+    pub relay_boards: bool,
     pub reader_ports: u8,
+    /// How many touch pads the device has; 0xA0 and 0xE0 are typed only for a device with some.
+    pub touch_pads: u8,
     pub alarm: Option<AlarmLayout>,
     /// Whether the device sends 0x01.
     pub heartbeat: bool,
@@ -92,6 +94,15 @@ impl Profile {
             OutputKind::Gpio
         };
         (self.outputs & bit != 0).then_some(kind)
+    }
+
+    pub(crate) fn has_layout(&self, command: u8) -> bool {
+        match command {
+            command::OUTPUT | command::OUTPUTS => !self.relay_boards,
+            command::CURRENT => self.load_switches != 0,
+            command::TOUCH_SETTINGS | command::TOUCH => self.touch_pads != 0,
+            _ => true,
+        }
     }
 
     pub(crate) fn alarm(&self, command: u8) -> Result<&AlarmLayout, EncodeError> {
@@ -160,12 +171,27 @@ pub enum TemperatureUnit {
     CentiCelsius,
 }
 
+const WIRED_TOUCH: Profile = Profile {
+    alarm_inputs: 0,
+    outputs: 0,
+    load_switches: 0,
+    low_side_switches: 0,
+    relay_boards: true,
+    reader_ports: 0,
+    touch_pads: 3,
+    alarm: None,
+    heartbeat: false,
+    temperature: Some(TemperatureUnit::CentiCelsius),
+};
+
 const WIRED_READER: Profile = Profile {
     alarm_inputs: 3,
     outputs: 0b11_0111,
     load_switches: 0b11,
     low_side_switches: 0,
+    relay_boards: false,
     reader_ports: 1,
+    touch_pads: 0,
     alarm: Some(AlarmLayout {
         unit: AlarmUnit::Millivolts,
         first_voltage_channel: 1,
@@ -200,7 +226,9 @@ const WIRED_IO: Profile = Profile {
     outputs: (1 << 21) - 1,
     load_switches: 0,
     low_side_switches: (1 << 21) - 1,
+    relay_boards: false,
     reader_ports: 0,
+    touch_pads: 0,
     alarm: Some(AlarmLayout {
         unit: AlarmUnit::Raw,
         first_voltage_channel: 0,
@@ -316,7 +344,7 @@ mod tests {
     #[test]
     fn device_type_bytes_and_names() {
         for (byte, name) in [
-            (1, "WiredSwitch"),
+            (1, "WiredTouch"),
             (2, "WiredIO"),
             (3, "WiredReflow"),
             (4, "WiredReader"),
@@ -373,7 +401,15 @@ mod tests {
             (io.alarm_inputs, io.outputs.count_ones(), io.reader_ports),
             (16, 21, 0)
         );
-        assert_eq!(DeviceType::WiredSwitch.profile(), Profile::default());
+        let touch = DeviceType::WiredTouch.profile();
+        assert_eq!(
+            (touch.alarm_inputs, touch.outputs, touch.reader_ports),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            [touch, reader, io].map(|profile| profile.touch_pads),
+            [3, 0, 0]
+        );
         assert_eq!(DeviceType::WiredReflow.profile(), Profile::default());
     }
 

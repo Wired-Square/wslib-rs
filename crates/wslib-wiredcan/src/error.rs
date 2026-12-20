@@ -23,6 +23,8 @@ pub enum EncodeError {
         "WiredCAN command {command:#04x} names input {input}, which this device type does not have"
     )]
     NoSuchInput { command: u8, input: u8 },
+    #[error("WiredCAN command {command:#04x} carries a value the device must not be sent")]
+    OutOfRange { command: u8 },
     #[error("the frame's id does not fit")]
     Id(#[source] IdError),
 }

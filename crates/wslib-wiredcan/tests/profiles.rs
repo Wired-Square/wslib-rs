@@ -3,7 +3,7 @@
 use wslib_wiredcan::{
     AlarmChannel, AlarmInputState, AlarmThresholds, BlePower, BuildStamp, Capabilities,
     CapabilityFlags, DecodeError, DeviceType, EncodeError, FirmwareVersion, IdError, Level,
-    Profile, Report, Request, Temperature, Thresholds, Voltage, command,
+    Profile, Report, Request, Temperature, Thresholds, TouchKind, Voltage, WireF32, command,
 };
 
 use AlarmInputState::{ContactClosed, ContactOpen, OpenCircuit, ShortCircuit};
@@ -14,6 +14,10 @@ fn reader() -> Profile {
 
 fn io() -> Profile {
     DeviceType::WiredIo.profile()
+}
+
+fn touch() -> Profile {
+    DeviceType::WiredTouch.profile()
 }
 
 fn round_trips(report: Report, profile: &Profile) {
@@ -38,11 +42,10 @@ fn common_reports() -> Vec<Report> {
         Report::Presence { present: true },
         Report::Pressure(101_325),
         Report::Humidity(51_200),
-        Report::Output {
-            output: 4,
-            on: true,
+        Report::Light { counts: 0xF_FFFF },
+        Report::Co2 {
+            ppm: WireF32::from(412.5),
         },
-        Report::Outputs { bitmap: 0x1F_FFFF },
         Report::AlarmState([channel; 16]),
         Report::Armed { bitmap: 0xA5A5 },
         Report::ArmChannel {
@@ -82,6 +85,35 @@ fn common_reports() -> Vec<Report> {
     ]
 }
 
+fn output_reports() -> [Report; 2] {
+    [
+        Report::Output {
+            output: 4,
+            on: true,
+        },
+        Report::Outputs { bitmap: 0x1F_FFFF },
+    ]
+}
+
+#[test]
+fn every_report_round_trips_on_the_wired_touch() {
+    for report in common_reports().into_iter().chain([
+        Report::Temperature(Temperature::CentiCelsius(-4000)),
+        Report::Touch {
+            pad: 2,
+            kind: TouchKind::Hold,
+            since_window_ms: u16::MAX,
+            status: 0x0380,
+        },
+        Report::TouchSensitivity {
+            sensitivity: WireF32::from(0.5),
+        },
+        Report::TouchWindow { window_ms: 0xBEEF },
+    ]) {
+        round_trips(report, &touch());
+    }
+}
+
 #[test]
 fn every_report_round_trips_on_the_wired_reader() {
     let mv = AlarmThresholds::Millivolts(Thresholds {
@@ -89,7 +121,7 @@ fn every_report_round_trips_on_the_wired_reader() {
         contact: 2,
         open: 65535,
     });
-    for report in common_reports().into_iter().chain([
+    for report in common_reports().into_iter().chain(output_reports()).chain([
         Report::Temperature(Temperature::CentiCelsius(-4000)),
         Report::Voltage(Voltage::Supply { millivolts: 13_744 }),
         Report::Voltage(Voltage::Input {
@@ -118,7 +150,7 @@ fn every_report_round_trips_on_the_wired_io() {
         open: 255,
     });
     let targets = (0..16).map(AlarmInputState::from_bits).collect();
-    for report in common_reports().into_iter().chain([
+    for report in common_reports().into_iter().chain(output_reports()).chain([
         Report::Heartbeat {
             die_celsius: i8::MIN,
             vref_mv: 0,
@@ -140,18 +172,14 @@ fn every_report_round_trips_on_the_wired_io() {
 
 #[test]
 fn type_independent_frames_decode_without_a_profile() {
-    for report in common_reports() {
+    for report in common_reports().into_iter().chain(output_reports()) {
         round_trips(report, &Profile::default());
     }
 }
 
 #[test]
 fn per_type_frames_stay_other_without_their_layout() {
-    for profile in [
-        Profile::default(),
-        DeviceType::WiredSwitch.profile(),
-        DeviceType::WiredReflow.profile(),
-    ] {
+    for profile in [Profile::default(), DeviceType::WiredReflow.profile()] {
         for (command, data) in [
             (0x01, vec![0xFB, 0x04, 0xBA, 0x0B, 0xC4]),
             (0x12, vec![0x00, 0x00, 0x0D, 0xAC]),
@@ -159,6 +187,8 @@ fn per_type_frames_stay_other_without_their_layout() {
             (0x36, vec![0x02, 0x02, 0x40, 0x03, 0x50, 0x04, 0xB0]),
             (0x37, vec![0x1B, 0x00, 0x00, 0x00]),
             (0x38, vec![0x01, 0x00, 0x00, 0x00, 0x64]),
+            (0xA0, vec![0x02, 0x00, 0x64]),
+            (0xE0, vec![0x00, 0x01, 0x00, 0x65, 0x00, 0x00]),
         ] {
             assert_eq!(
                 Report::decode(command, &data, &profile),
@@ -208,8 +238,10 @@ fn a_typed_frame_too_short_is_an_error_naming_the_command_and_both_lengths() {
         (0x01, &[0xFB, 0x04][..], 5, io()),
         (0x05, &[][..], 1, Profile::default()),
         (0x12, &[0x00][..], 4, reader()),
+        (0x15, &[0x00, 0x00][..], 4, Profile::default()),
         (0x16, &[0x01][..], 2, Profile::default()),
         (0x17, &[0x37][..], 4, Profile::default()),
+        (0x18, &[0x43, 0xCE][..], 4, Profile::default()),
         (0x32, &[0x01, 0x00, 0x00, 0x03][..], 5, reader()),
         (0x33, &[0x6D, 0x00][..], 8, Profile::default()),
         (0x34, &[0x07][..], 2, Profile::default()),
@@ -219,9 +251,13 @@ fn a_typed_frame_too_short_is_an_error_naming_the_command_and_both_lengths() {
         (0x37, &[0x01][..], 2, Profile::default()),
         (0x38, &[0x01, 0x00][..], 5, reader()),
         (0x41, &[26, 0x6E, 0xB2, 0x7B][..], 8, Profile::default()),
+        (0xA0, &[][..], 1, touch()),
+        (0xA0, &[0x01][..], 5, touch()),
+        (0xA0, &[0x02, 0x00][..], 3, touch()),
         (0xA3, &[0x01][..], 3, Profile::default()),
         (0xA4, &[][..], 1, Profile::default()),
         (0xA5, &[0x07][..], 3, Profile::default()),
+        (0xE0, &[0x00, 0x01, 0x00, 0x65, 0x00][..], 6, touch()),
         (0xF0, &[][..], 1, Profile::default()),
         (0xFA, &[0x00, 0x01][..], 4, Profile::default()),
         (0xFB, &[0x17][..], 5, Profile::default()),
@@ -286,6 +322,15 @@ fn a_per_type_frame_without_a_layout_is_refused() {
     assert_eq!(
         current.encode(&unknown),
         Err(EncodeError::NoLayout { command: 0x38 })
+    );
+    assert_eq!(
+        Request::TouchWindow.frame(1, &unknown),
+        Err(EncodeError::NoLayout { command: 0xA0 })
+    );
+    let window = Report::TouchWindow { window_ms: 100 };
+    assert_eq!(
+        window.encode(&unknown),
+        Err(EncodeError::NoLayout { command: 0xA0 })
     );
 }
 

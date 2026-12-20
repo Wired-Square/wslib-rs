@@ -2,8 +2,12 @@ use crate::alarm::{AlarmInputState, AlarmThresholds};
 use crate::command as c;
 use crate::device::Profile;
 use crate::error::EncodeError;
+use crate::float::WireF32;
 use crate::id::CanId;
-use crate::report::{BlePower, targets_payload, thresholds_payload};
+use crate::report::{
+    BlePower, TOUCH_SENSITIVITY, TOUCH_WINDOW, sensitivity_payload, targets_payload,
+    thresholds_payload, window_payload,
+};
 
 /// A frame from a host to a device. The payload's length decides what a device does with it, so each form has its own variant.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +57,17 @@ pub enum Request {
     /// From input 0; inputs past the end are set to short circuit.
     SetTargets(Vec<AlarmInputState>),
     FaultReset,
+    TouchSensitivity,
+    /// Persists, and re-measures every pad's baseline, so no pad may be touched meanwhile. Nearer 1 is more sensitive;
+    /// refused unless strictly between 0 and 1.
+    SetTouchSensitivity {
+        sensitivity: WireF32,
+    },
+    TouchWindow,
+    /// Persists. Refused at 0.
+    SetTouchWindow {
+        window_ms: u16,
+    },
     BlePower,
     SetBlePower(BlePower),
     BleOnBoot,
@@ -93,6 +108,9 @@ impl Request {
         }
         .encode()
         .map_err(EncodeError::Id)?;
+        if !profile.has_layout(command) {
+            return Err(EncodeError::NoLayout { command });
+        }
         let data = match self {
             Self::SetOutput { output: index, on }
             | Self::SetArmChannel {
@@ -116,6 +134,18 @@ impl Request {
             }
             Self::SetTarget { input, target } => vec![*input, *target as u8],
             Self::SetTargets(targets) => targets_payload(profile, targets)?,
+            Self::TouchSensitivity => vec![TOUCH_SENSITIVITY],
+            Self::SetTouchSensitivity { sensitivity } => {
+                if !(sensitivity.get() > 0.0 && sensitivity.get() < 1.0) {
+                    return Err(EncodeError::OutOfRange { command });
+                }
+                sensitivity_payload(*sensitivity)
+            }
+            Self::TouchWindow => vec![TOUCH_WINDOW],
+            Self::SetTouchWindow { window_ms: 0 } => {
+                return Err(EncodeError::OutOfRange { command });
+            }
+            Self::SetTouchWindow { window_ms } => window_payload(*window_ms),
             Self::SetBlePower(power) => power.encode().to_vec(),
             Self::SetBleOnBoot { enabled } => vec![u8::from(*enabled)],
             Self::SetReportInterval { input, interval_s } => vec![*input, 0, *interval_s],
@@ -137,6 +167,10 @@ impl Request {
             Self::Thresholds { .. } | Self::SetThresholds { .. } => c::THRESHOLDS,
             Self::SetTarget { .. } | Self::Targets | Self::SetTargets(_) => c::INPUT_TARGET,
             Self::FaultReset => c::FAULT_RESET,
+            Self::TouchSensitivity
+            | Self::SetTouchSensitivity { .. }
+            | Self::TouchWindow
+            | Self::SetTouchWindow { .. } => c::TOUCH_SETTINGS,
             Self::BlePower | Self::SetBlePower(_) => c::BLE_POWER,
             Self::BleOnBoot | Self::SetBleOnBoot { .. } => c::BLE_ON_BOOT,
             Self::ReportInterval { .. } | Self::SetReportInterval { .. } => c::REPORT_INTERVAL,

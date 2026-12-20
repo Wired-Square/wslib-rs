@@ -4,10 +4,14 @@ use crate::alarm::{AlarmChannel, AlarmInputState, AlarmThresholds, AlarmUnit, Le
 use crate::command as c;
 use crate::device::{AlarmLayout, Capabilities, FirmwareVersion, Profile, TemperatureUnit};
 use crate::error::{DecodeError, EncodeError};
+use crate::float::WireF32;
 use crate::take;
 
 /// The inputs a 0x33 alarm state report carries, two to a byte; a device with fewer leaves the rest zero.
 pub const ALARM_STATE_INPUTS: usize = 16;
+
+pub(crate) const TOUCH_SENSITIVITY: u8 = 0x01;
+pub(crate) const TOUCH_WINDOW: u8 = 0x02;
 
 /// A frame from a device, typed where its layout is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,10 +27,17 @@ pub enum Report {
         present: bool,
     },
     Temperature(Temperature),
-    /// A BME280's reading, in a unit no firmware states.
+    /// A BME280's reading: pascals × 256 from a WiredTouch, in an unverified unit from any other type.
     Pressure(u32),
-    /// A BME280's reading, in a unit no firmware states.
+    /// A BME280's reading: %RH × 1024 from a WiredTouch, in an unverified unit from any other type.
     Humidity(u32),
+    /// Ambient light in the sensor's raw counts, not lux.
+    Light {
+        counts: u32,
+    },
+    Co2 {
+        ppm: WireF32,
+    },
     Output {
         output: u8,
         on: bool,
@@ -67,6 +78,23 @@ pub enum Report {
         bit_count: u8,
         data: u32,
     },
+    /// A touch pad's press or hold. Nothing reports a pad first being touched, or a hold ending.
+    Touch {
+        pad: u8,
+        kind: TouchKind,
+        /// Time since the device last evaluated its pads, not how long the pad was touched.
+        since_window_ms: u16,
+        /// The touch sensors active now, bit n for the chip's Tn: pads 0, 1 and 2 are T7, T9 and T8.
+        status: u16,
+    },
+    /// The stored sensitivity, which the device does not check: it can be one [`Request`](crate::Request) refuses.
+    TouchSensitivity {
+        sensitivity: WireF32,
+    },
+    /// The stored press window, which the device does not check.
+    TouchWindow {
+        window_ms: u16,
+    },
     BlePower(BlePower),
     BleOnBoot {
         enabled: bool,
@@ -97,6 +125,7 @@ impl Report {
     /// A frame whose layout differs by device type decodes only with a profile that knows it, and is [`Report::Other`] without.
     pub fn decode(command: u8, data: &[u8], profile: &Profile) -> Result<Self, DecodeError> {
         let typed = match command {
+            _ if !profile.has_layout(command) => None,
             c::CAPABILITIES => Some(Self::Capabilities(Capabilities::decode(data)?)),
             c::HEARTBEAT if profile.heartbeat => {
                 let [die, r0, r1, b0, b1] = take(command, data)?;
@@ -121,6 +150,12 @@ impl Report {
             },
             c::PRESSURE => Some(Self::Pressure(u32::from_be_bytes(take(command, data)?))),
             c::HUMIDITY => Some(Self::Humidity(u32::from_be_bytes(take(command, data)?))),
+            c::LIGHT => Some(Self::Light {
+                counts: u32::from_be_bytes(take(command, data)?),
+            }),
+            c::CO2 => Some(Self::Co2 {
+                ppm: WireF32::from_be_bytes(take(command, data)?),
+            }),
             c::OUTPUT => {
                 let [output, on] = take(command, data)?;
                 Some(Self::Output {
@@ -177,7 +212,7 @@ impl Report {
                 }
                 None => None,
             },
-            c::CURRENT if profile.load_switches != 0 => {
+            c::CURRENT => {
                 let [output, value @ ..] = take::<5>(command, data)?;
                 Some(Self::Current {
                     output,
@@ -192,6 +227,30 @@ impl Report {
                     data: u32::from_le_bytes([b0, b1, b2, b3]),
                 })
             }
+            c::TOUCH => {
+                let [pad, kind, t0, t1, s0, s1] = take(command, data)?;
+                Some(Self::Touch {
+                    pad,
+                    kind: TouchKind::from_wire(kind),
+                    since_window_ms: u16::from_be_bytes([t0, t1]),
+                    status: u16::from_be_bytes([s0, s1]),
+                })
+            }
+            c::TOUCH_SETTINGS => match take(command, data)? {
+                [TOUCH_SENSITIVITY] => {
+                    let [_, value @ ..] = take::<5>(command, data)?;
+                    Some(Self::TouchSensitivity {
+                        sensitivity: WireF32::from_be_bytes(value),
+                    })
+                }
+                [TOUCH_WINDOW] => {
+                    let [_, value @ ..] = take::<3>(command, data)?;
+                    Some(Self::TouchWindow {
+                        window_ms: u16::from_be_bytes(value),
+                    })
+                }
+                _ => None,
+            },
             c::BLE_POWER => {
                 let [advertising, connection, fallback] = take(command, data)?;
                 Some(Self::BlePower(BlePower {
@@ -241,6 +300,9 @@ impl Report {
     /// The command and payload a device sends for this report.
     pub fn encode(&self, profile: &Profile) -> Result<(u8, Vec<u8>), EncodeError> {
         let command = self.command();
+        if !matches!(self, Self::Other { .. }) && !profile.has_layout(command) {
+            return Err(EncodeError::NoLayout { command });
+        }
         let data = match self {
             Self::Capabilities(caps) => caps.encode().to_vec(),
             Self::Heartbeat {
@@ -255,7 +317,10 @@ impl Report {
             .concat(),
             Self::Presence { present: on } | Self::BleOnBoot { enabled: on } => vec![u8::from(*on)],
             Self::Temperature(temperature) => temperature.value().to_be_bytes().to_vec(),
-            Self::Pressure(value) | Self::Humidity(value) => value.to_be_bytes().to_vec(),
+            Self::Pressure(value) | Self::Humidity(value) | Self::Light { counts: value } => {
+                value.to_be_bytes().to_vec()
+            }
+            Self::Co2 { ppm } => ppm.to_be_bytes().to_vec(),
             Self::Output { output: index, on }
             | Self::ArmChannel {
                 input: index,
@@ -278,9 +343,6 @@ impl Report {
             }
             Self::InputState { input, state } => vec![*input, *state as u8],
             Self::Targets(targets) => targets_payload(profile, targets)?,
-            Self::Current { .. } if profile.load_switches == 0 => {
-                return Err(EncodeError::NoLayout { command });
-            }
             Self::Current { output, milliamps } => channel_value(*output, *milliamps),
             Self::FaultReset => vec![],
             Self::CardRead { bit_count, data } => {
@@ -289,6 +351,19 @@ impl Report {
                 payload.resize(8, 0);
                 payload
             }
+            Self::Touch {
+                pad,
+                kind,
+                since_window_ms,
+                status,
+            } => [
+                [*pad, kind.to_wire()],
+                since_window_ms.to_be_bytes(),
+                status.to_be_bytes(),
+            ]
+            .concat(),
+            Self::TouchSensitivity { sensitivity } => sensitivity_payload(*sensitivity),
+            Self::TouchWindow { window_ms } => window_payload(*window_ms),
             Self::BlePower(power) => power.encode().to_vec(),
             Self::ReportInterval { input, interval_s } => vec![*input, 0, *interval_s],
             Self::OtaStatus { status } => vec![*status],
@@ -310,6 +385,8 @@ impl Report {
             Self::Temperature(_) => c::TEMPERATURE,
             Self::Pressure(_) => c::PRESSURE,
             Self::Humidity(_) => c::HUMIDITY,
+            Self::Light { .. } => c::LIGHT,
+            Self::Co2 { .. } => c::CO2,
             Self::Output { .. } => c::OUTPUT,
             Self::Outputs { .. } => c::OUTPUTS,
             Self::Voltage(_) => c::VOLTAGE,
@@ -321,6 +398,8 @@ impl Report {
             Self::Current { .. } => c::CURRENT,
             Self::FaultReset => c::FAULT_RESET,
             Self::CardRead { .. } => c::CARD_READ,
+            Self::Touch { .. } => c::TOUCH,
+            Self::TouchSensitivity { .. } | Self::TouchWindow { .. } => c::TOUCH_SETTINGS,
             Self::BlePower(_) => c::BLE_POWER,
             Self::BleOnBoot { .. } => c::BLE_ON_BOOT,
             Self::ReportInterval { .. } => c::REPORT_INTERVAL,
@@ -403,6 +482,39 @@ impl Temperature {
     }
 }
 
+/// What a 0xE0 touch event reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TouchKind {
+    /// Sent on release.
+    ShortPress,
+    /// Sent on release.
+    LongPress,
+    /// Repeats while the pad is held.
+    Hold,
+    /// A type byte no firmware names.
+    Other(u8),
+}
+
+impl TouchKind {
+    fn from_wire(byte: u8) -> Self {
+        match byte {
+            1 => Self::ShortPress,
+            2 => Self::LongPress,
+            3 => Self::Hold,
+            other => Self::Other(other),
+        }
+    }
+
+    fn to_wire(self) -> u8 {
+        match self {
+            Self::ShortPress => 1,
+            Self::LongPress => 2,
+            Self::Hold => 3,
+            Self::Other(byte) => byte,
+        }
+    }
+}
+
 /// BLE transmit power levels, in a unit no firmware states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlePower {
@@ -433,6 +545,14 @@ fn nibble_shift(input: usize) -> u8 {
 
 fn channel_value(channel: u8, value: i32) -> Vec<u8> {
     [[channel].as_slice(), &value.to_be_bytes()].concat()
+}
+
+pub(crate) fn sensitivity_payload(sensitivity: WireF32) -> Vec<u8> {
+    [[TOUCH_SENSITIVITY].as_slice(), &sensitivity.to_be_bytes()].concat()
+}
+
+pub(crate) fn window_payload(window_ms: u16) -> Vec<u8> {
+    [[TOUCH_WINDOW].as_slice(), &window_ms.to_be_bytes()].concat()
 }
 
 fn decode_thresholds(unit: AlarmUnit, data: &[u8]) -> Result<Report, DecodeError> {

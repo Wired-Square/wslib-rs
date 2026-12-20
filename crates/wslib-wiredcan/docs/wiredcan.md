@@ -1,6 +1,6 @@
 # WiredCAN: the wire facts this crate relies on
 
-No other written spec of WiredCAN exists. This one is taken from two
+No other written spec of WiredCAN exists. This one is taken from three
 firmwares, which are ground truth:
 
 - **WR**: WiredReader-firmware `3fd20c7`, version 0.1.36, device type 4.
@@ -9,22 +9,26 @@ firmwares, which are ground truth:
 - **IO**: WiredIO `beaf862`, version 1.0.2, device type 2.
   `src/wio_wiredcan.c`, `src/wio_alarms.c`, `src/wio_health.h` and the
   dispatcher test `tests/core/src/test_wiredcan.c`.
+- **WT**: the WiredTouch's CANSwitch firmware `e76dbe3`, version 0.1.19,
+  device type 1. `main/main.c` and `components/bmp280`. It has no dispatcher
+  test, and its light and CO2 sensor drivers are submodules not read here.
 
 Each fact names its source and the test that pins it. A test name is
 `module::name` for a unit test in `src/`, or `file::name` under `tests/`. The
 two firmware test files are rewritten as `wired_reader.rs` and `wired_io.rs`:
 every request builds the bytes the firmware test sends, and every reply
-decodes to the value it means and encodes back to the same bytes. Anything
-marked **unverified** is not in either firmware.
+decodes to the value it means and encodes back to the same bytes.
+`wired_touch.rs` does the same with frames read from WT's source. Anything
+marked **unverified** is not in any of the three.
 
 ## Bus
 
-- Classic CAN, 29-bit extended ids only. WR at 50 kbit/s
+- Classic CAN, 29-bit extended ids only. WR and WT at 50 kbit/s
   (`TWAI_TIMING_CONFIG_50KBITS`); IO's bitrate lives in its board
   definition, outside its repo, so is **unverified**.
 - A device's acceptance filter passes only its own address with the host bit
-  set. There is no broadcast. (WR `wiredcan.c`; IO `wio_link.c`.)
-- Remote frames are ignored. (WR, IO dispatchers.)
+  set. There is no broadcast. (WR `wiredcan.c`; IO `wio_link.c`; WT `main/main.c`.)
+- Remote frames are ignored. (WR, IO, WT dispatchers.)
 - On IO, commands 0x40 to 0x7F are reserved for a firmware-update link and
   never reach the WiredCAN dispatcher. (IO README.)
 - **The payload length decides what a request means**, not merely whether it
@@ -40,7 +44,7 @@ marked **unverified** is not in either firmware.
 | 0 to 7 | The command |
 
 `id::bit_28_is_the_host_bit_and_bits_8_to_27_the_address` (WR
-`WR_CAN_HOST_BIT`, `WR_CAN_DEVICE_MASK`; IO the same). An id over 29 bits and
+`WR_CAN_HOST_BIT`, `WR_CAN_DEVICE_MASK`; IO and WT the same). An id over 29 bits and
 an address over 20 bits are refused:
 `id::an_id_with_bits_above_28_is_refused`,
 `id::an_address_over_20_bits_is_refused`,
@@ -49,17 +53,19 @@ masks a driver's wider integer with `CanId::ID_MASK` first:
 `id::the_id_mask_clears_a_drivers_flag_bits_above_28`.
 
 The command is kept as a raw byte so an unknown one survives.
-`command::name` names every code either firmware names, 0x01 included, and no
-other: `command::every_firmware_code_has_a_name_and_no_other_does`.
+`command::name` names every code this crate types, and no other:
+`command::every_typed_code_has_a_name_and_no_other_does`. WT also answers
+0x11 (an LED), 0x30 (a GPIO), 0x31 (its 5 V rail), 0xA1 (which sensors
+report) and 0xA2 (a temperature offset), which stay `Report::Other`.
 
 ## Device types
 
-| Byte | Type | Alarm inputs | Outputs | Reader ports | Source |
-| --- | --- | --- | --- | --- | --- |
-| 0x01 | WiredSwitch | none known | none known | none known | names only |
-| 0x02 | WiredIO | 16 | 21, numbered 0 to 20 | 0 | IO |
-| 0x03 | WiredReflow | none known | none known | none known | names only |
-| 0x04 | WiredReader | 3 | 0, 1, 2, 4, 5 (no 3) | 1 | WR |
+| Byte | Type | Alarm inputs | Outputs | Reader ports | Touch pads | Source |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0x01 | WiredTouch | 0 | 0 | 0 | 3 | WT |
+| 0x02 | WiredIO | 16 | 21, numbered 0 to 20 | 0 | 0 | IO |
+| 0x03 | WiredReflow | none known | none known | none known | none known | names only |
+| 0x04 | WiredReader | 3 | 0, 1, 2, 4, 5 (no 3) | 1 | 0 | WR |
 
 `device::device_type_bytes_and_names`, `device::per_type_counts`.
 
@@ -76,26 +82,28 @@ What each output is, from `Profile::output_kind`:
 `device::every_wired_io_output_is_a_low_side_switch`,
 `device::the_default_profile_has_no_output_to_name`. Another
 byte is an unknown type, kept raw in `Capabilities`:
-`device::an_unknown_type_byte_and_flag_bit_survive_a_round_trip`. Types 0x01
-and 0x03 have no firmware here, so every frame whose layout differs by type is
-**unverified** for them and decodes to `Report::Other`.
+`device::an_unknown_type_byte_and_flag_bit_survive_a_round_trip`. Type 0x03
+has no firmware here, so every frame whose layout differs by type is
+**unverified** for it. It gets `Profile::default()`.
 
 ## Commands
 
 DLC is the payload length. "Any" means the device ignores the payload.
 Multi-byte values are big-endian unless marked LE. Inputs and outputs are
-0-based unless stated.
+0-based unless stated. "Both" is WR and IO, and "all" adds WT.
 
 | Code | Name | Host sends | Device sends | Types |
 | --- | --- | --- | --- | --- |
-| 0x00 | Capabilities | any | 7: flags u16, type u8, major u8, minor u8, patch u16. Also at boot | both |
+| 0x00 | Capabilities | any | 7: flags u16, type u8, major u8, minor u8, patch u16. Also at boot | all |
 | 0x01 | Heartbeat | none | 5: die °C i8, Vref mV u16, Vbat mV u16, every 10 s | IO |
-| 0x05 | Presence | 0 | 1: 1 when a BLE connection is open. Also on change | WR |
-| 0x12 | Temperature | none | 4: i32, every 6 s; see below | WR |
-| 0x13 | Pressure | none | 4: u32, unit **unverified** | WR with a BME280 |
-| 0x14 | Humidity | none | 4: u32, unit **unverified** | WR with a BME280 |
+| 0x05 | Presence | 0 | 1: 1 when a BLE connection is open. Also on change | WR, WT |
+| 0x12 | Temperature | none (WR); any (WT) | 4: i32, every 6 s (WR) or about 61 s (WT); see below | WR, WT |
+| 0x13 | Pressure | none (WR); 0 (WT) | 4: u32; see Sensors | WR with a BME280, WT |
+| 0x14 | Humidity | none (WR); 0 (WT) | 4: u32; see Sensors | WR with a BME280, WT with a BME280 |
+| 0x15 | Light | 0 | 4: u32, raw counts, about every 11 s | WT |
 | 0x16 | Output | 2: output, on | 2: output, state | both; see below |
 | 0x17 | Outputs | 4: bitmap u32 LE sets; 0 queries (IO only) | 4: bitmap u32 LE | both |
+| 0x18 | CO2 | 0 | 4: f32, ppm, about every 31 s | WT |
 | 0x32 | Voltage | 1: channel | 5: channel, i32 | both; see below |
 | 0x33 | Alarm state | any | 8: a nibble per input. Also on change | both |
 | 0x34 | Arm bulk | 2: bitmap u16 LE sets; another DLC queries | 2: bitmap u16 LE | both |
@@ -105,30 +113,35 @@ Multi-byte values are big-endian unless marked LE. Inputs and outputs are
 | 0x38 | Current | none | 5: output, i32 mA, every 2 s for each of outputs 0 and 1; see below | WR |
 | 0x40 | Fault reset | any | 0, only if the reset succeeded | WR |
 | 0x41 | Card read | none | 8: bit count, card data u32 LE, three zeros | WR |
-| 0xA3 | BLE power | 3 sets; another DLC queries | 3: advertising, connection, fallback; none while BLE is off | WR |
-| 0xA4 | BLE on boot | 1 sets, persists and restarts; another DLC queries | 1 | WR |
+| 0xA0 | Touch settings | 1: setting queries; 5 or 3 sets and persists; see below | 5 or 3: setting, value | WT |
+| 0xA3 | BLE power | 3 sets; another DLC queries | 3: advertising, connection, fallback; none while BLE is off | WR, WT |
+| 0xA4 | BLE on boot | 1 sets, persists and restarts; another DLC queries | 1 | WR, WT |
 | 0xA5 | Report interval | 3: input, 0, seconds sets, unanswered; 1: input queries | 3: input, 0, seconds | IO |
-| 0xF0 | OTA | 0 starts, unanswered | 1: status, or 5: state, size u32 | WR |
-| 0xF1 to 0xF8 | Actions | 0; never answered | none | WR; IO 0xF2 only |
-| 0xFA | Version | 0 (WR); any (IO) | 4: major, minor, patch u16 | both |
-| 0xFB | Build | 0 (WR); any (IO) | 5: ten digits, one per nibble | both |
+| 0xE0 | Touch | none | 6: pad, type, ms u16, status u16; see below | WT |
+| 0xF0 | OTA | 0 starts, unanswered | 1: status, or 5: state, size u32 | WR, WT |
+| 0xF1 to 0xF8 | Actions | 0; never answered | none | WR, WT; IO 0xF2 only |
+| 0xFA | Version | 0 (WR, WT); any (IO) | 4: major, minor, patch u16 | all |
+| 0xFB | Build | 0 (WR, WT); any (IO) | 5: ten digits, one per nibble. Also at boot (WT) | all |
 
 The actions are 0xF1 OTA rollback, 0xF2 restart, 0xF3 erase every setting
 then restart, 0xF4 Wi-Fi start, 0xF5 Wi-Fi stop, 0xF6 provisioning start then
-restart, 0xF7 provisioning stop, 0xF8 provisioning reset. WR acts only on DLC
-0; IO restarts on 0xF2 at any DLC, saving its settings first. After a restart
+restart, 0xF7 provisioning stop, 0xF8 provisioning reset, which WT ignores. WR
+and WT act only on DLC 0; IO restarts on 0xF2 at any DLC, saving its settings first. After a restart
 the boot frames are the only sign it happened.
 
 Pinned by `wired_reader::*` and `wired_io::*`, one test per command:
 
 - 0x00: `wired_reader::capabilities_are_flags_type_and_version_big_endian`,
-  `wired_io::capabilities_are_0x1880_type_2_version_1_0_2`. A short one is an
+  `wired_io::capabilities_are_0x1880_type_2_version_1_0_2`,
+  `wired_touch::capabilities_are_type_1_version_0_1_19`. A short one is an
   error: `device::short_capabilities_are_an_error`. See below for what each
   type sets.
 - 0x01: `wired_io::the_heartbeat_is_signed_die_celsius_then_vref_and_vbat_big_endian`.
   WR has none: `profiles::the_wired_reader_has_no_heartbeat_and_the_wired_io_no_temperature`.
 - 0x05: `wired_reader::presence_is_one_byte`.
-- 0x13, 0x14: `wired_reader::pressure_and_humidity_are_big_endian_u32`.
+- 0x13, 0x14: `wired_reader::pressure_and_humidity_are_big_endian_u32`,
+  `wired_touch::pressure_is_pascals_times_256_and_humidity_percent_times_1024`.
+- 0x15, 0x18: `wired_touch::light_is_a_big_endian_count_and_co2_a_big_endian_f32`.
 - 0x16: `wired_reader::an_output_is_its_channel_and_the_state_read_back`,
   `wired_io::an_output_set_is_echoed`,
   `wired_io::an_echoed_nonzero_level_reads_as_on_and_re_encodes_as_1`.
@@ -168,7 +181,9 @@ A command this crate does not type is `Report::Other` with its bytes:
 | WiredReader | 0x38A0 | temperature, switch outputs, alarm inputs, ivp, RFID | the 0x38 currents and the supply voltage on 0x32 channel 0 |
 | WiredIO | 0x1880 | switch outputs, alarm inputs, ivp | voltages only: 0x01 Vref and Vbat, 0x32 per input |
 
-(WR `main/main.c`; IO `wio_wiredcan.h`.)
+(WR `main/main.c`; IO `wio_wiredcan.h`.) A WiredTouch's word is not fixed: it
+sets a flag for each part it finds at boot. Its switch outputs flag means an
+I2C relay board answered, not an output on 0x16. (WT `main/main.c`.)
 `wired_reader::a_reader_announces_0x38a0_temperature_switch_outputs_alarm_inputs_ivp_and_rfid`,
 `wired_io::capabilities_are_0x1880_type_2_version_1_0_2`. The WR dispatcher
 test's 0x3AA4 is test data, not what a reader sends. So `CapabilityFlags::IVP`
@@ -206,6 +221,70 @@ whatever it is sent. `AlarmThresholds::check_order` refuses thresholds that
 do not strictly ascend, since a state would then be unreachable:
 `alarm::thresholds_must_strictly_ascend`.
 
+### Touch
+
+WT has three touch pads. Pad 0, 1 and 2 is the chip's touch sensor T7, T9 and
+T8, **in that order**. (WT `touch_pins`.)
+
+0xE0 reports a pad: its index, a type, a u16 in ms and a u16 status.
+
+| Type | Meaning | Sent |
+| --- | --- | --- |
+| 1 | Short press | once, on release |
+| 2 | Long press | once, on release |
+| 3 | Hold | every second window while the pad is held, about every 0.2 s at the default window |
+
+- **Nothing is sent when a pad is first touched, and nothing when a hold
+  ends.** A host sees a hold end only as its repeats stopping. A pad released
+  just as it becomes a hold, before the first repeat, sends nothing at all.
+- The time is since the device last evaluated its pads, so it is a little over
+  one window. It is **not** how long the pad was touched.
+- The status is a bitmap of the touch sensors active at that moment: T7
+  0x0080, T8 0x0100, T9 0x0200. A pad's own bit is clear in its press.
+- A type byte past 3 is kept as `TouchKind::Other`, and the pad byte as it
+  comes.
+
+(WT `touch_pad_read_task`, `send_button_press`.)
+`wired_touch::a_touch_is_its_pad_type_time_since_the_window_and_status_big_endian`,
+`wired_touch::an_unknown_touch_type_and_pad_survive`.
+
+0xA0 carries two settings, each for all the pads, named by byte 0:
+
+| Byte 0 | Setting | Query | Set, and every reply | Default |
+| --- | --- | --- | --- | --- |
+| 0x01 | Sensitivity | 1 byte | 5 bytes: 0x01, f32 | 0.97 |
+| 0x02 | Press window | 1 byte | 3 bytes: 0x02, u16 ms | 100 |
+
+- A pad is touched when its reading falls below its baseline times the
+  sensitivity, so nearer 1 is more sensitive. The baseline is measured at boot
+  and on each sensitivity write, so no pad may be touched then.
+- A set applies at once and is written to flash. **The device checks neither
+  value**, so `Request` refuses a sensitivity that is not strictly between 0
+  and 1, and a window of 0, as `EncodeError::OutOfRange`. A reply decodes
+  whatever is stored.
+- The device reads byte 0 without checking the length, so an empty 0xA0 acts
+  on a stale byte. No `Request` builds one.
+- Another byte 0 is unanswered, and decodes as `Report::Other`.
+
+(WT `twai_read_task`, `touch_pad_set_thresholds`.)
+`wired_touch::touch_sensitivity_is_read_with_one_byte_and_set_with_a_big_endian_f32`,
+`wired_touch::the_touch_window_is_read_with_one_byte_and_set_with_big_endian_milliseconds`,
+`wired_touch::a_sensitivity_not_strictly_between_0_and_1_or_a_window_of_0_is_refused`,
+`wired_touch::a_stored_setting_a_host_could_not_send_still_decodes`,
+`wired_touch::an_unknown_touch_setting_is_other`.
+
+### Sensors
+
+WT's 0x13 is pascals × 256 and its 0x14 %RH × 1024 (WT `bmp280.h`,
+`bmp280_read_fixed`). WR's units for both are **unverified**. WT's 0x15 is the
+light sensor's count as read, not lux. Its 0x18 is the CO2 sensor's reading in
+ppm; the firmware only labels it CO2, so the unit is the sensor's own and
+**unverified**. WT answers a 0x15 or 0x18 query even with no such sensor, or
+before its first reading, with 0.
+
+0x15 and 0x18 have one known layout, so like 0x13 and 0x14 they decode with
+any profile. An f32 is a `WireF32`, which compares by its bits.
+
 ## What differs by device type
 
 These are data in `Profile`, from `DeviceType::profile`, or `profile_at` for
@@ -230,6 +309,21 @@ without its layout is `EncodeError::NoLayout`:
 | 0x17 query | not answered | answered | not pinned: the request is an empty frame either way |
 | 0x38 | outputs 0 and 1, the load switches | never sent | `wired_reader::current_is_an_output_and_big_endian_milliamps`, `wired_io::no_output_measures_current_so_0x38_is_other` |
 
+The WiredTouch has none of the alarm frames, no 0x01 and no 0x38. What differs
+on it:
+
+| Frame | WiredTouch | Test |
+| --- | --- | --- |
+| 0x12 | i32 hundredths of a degree | `wired_touch::temperature_is_hundredths_of_a_degree_at_any_version` |
+| 0x16 | 2 bytes set an I2C relay board: board, levels; the reply is 1 byte, the board | `wired_touch::relay_board_and_raw_adc_frames_are_other`, `wired_touch::an_output_request_is_refused_since_it_would_reach_a_relay_board` |
+| 0x17 | 1 byte queries a relay board; the reply is 4: board, I2C address, present, levels | the same |
+| 0x32 | an empty query; the reply is 2: a raw 12-bit ADC reading, u16 | `wired_touch::relay_board_and_raw_adc_frames_are_other` |
+| 0xA0, 0xE0 | see Touch | `profiles::per_type_frames_stay_other_without_their_layout` |
+
+`Profile::relay_boards` marks the 0x16 and 0x17 difference, so both are
+`Report::Other` and an output request is `EncodeError::NoLayout`. 0xA0 and
+0xE0 are typed only by a profile with touch pads.
+
 A value in another unit than its type's is `EncodeError::UnitMismatch`:
 `profiles::a_value_in_the_wrong_unit_is_refused`. An input past the profile's
 count is `EncodeError::NoSuchInput`: `profiles::an_input_past_the_profile_is_refused`.
@@ -241,6 +335,7 @@ too small), and such a profile leaves a 0x37 map `Report::Other`:
 `profiles::a_target_map_a_profile_cannot_fit_is_other_and_refused_without_panicking`.
 
 Every typed report round-trips on each profile:
+`profiles::every_report_round_trips_on_the_wired_touch`,
 `profiles::every_report_round_trips_on_the_wired_reader`,
 `profiles::every_report_round_trips_on_the_wired_io`.
 
@@ -257,6 +352,9 @@ squashed, so whether 0.1.34 and 0.1.35 send whole degrees or hundredths is
 `wired_reader::temperature_is_whole_degrees_on_0_1_33`. A profile with no
 firmware version (`DeviceType::profile`) leaves 0x12 `Report::Other` too:
 `device::a_profile_without_a_firmware_version_has_no_temperature_unit`.
+
+WT was read at 0.1.19 only. Its profile does not depend on the version, and
+what an older one does differently is **unverified**.
 
 The WR dispatcher test's device reports version 0.1.33 while running the
 0.1.36 codec; its capabilities and version vectors keep 0.1.33 as data.

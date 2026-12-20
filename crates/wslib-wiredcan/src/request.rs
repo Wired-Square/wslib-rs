@@ -64,7 +64,7 @@ pub enum Request {
         sensitivity: WireF32,
     },
     TouchWindow,
-    /// Persists. Refused at 0.
+    /// Persists. Refused below 2, where the device's half-window wait is 0 and its touch task spins while a pad is held.
     SetTouchWindow {
         window_ms: u16,
     },
@@ -142,7 +142,7 @@ impl Request {
                 sensitivity_payload(*sensitivity)
             }
             Self::TouchWindow => vec![TOUCH_WINDOW],
-            Self::SetTouchWindow { window_ms: 0 } => {
+            Self::SetTouchWindow { window_ms: 0..=1 } => {
                 return Err(EncodeError::OutOfRange { command });
             }
             Self::SetTouchWindow { window_ms } => window_payload(*window_ms),

@@ -13,7 +13,7 @@
   settings, and `Request` reads and sets each. All are typed only with a
   profile that has touch pads.
 - `EncodeError::OutOfRange` refuses to set a sensitivity not strictly between
-  0 and 1, or a window of 0. The device checks neither.
+  0 and 1, or a window below 2 ms. The device checks neither.
 - Breaking: `Report` gains variants. `Report::Light` (0x15, raw counts) and
   `Report::Co2` (0x18, ppm) decode with any profile, and were
   `Report::Other`.

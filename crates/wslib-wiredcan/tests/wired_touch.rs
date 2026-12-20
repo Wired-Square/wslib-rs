@@ -125,7 +125,7 @@ fn the_touch_window_is_read_with_one_byte_and_set_with_big_endian_milliseconds()
 }
 
 #[test]
-fn a_sensitivity_not_strictly_between_0_and_1_or_a_window_of_0_is_refused() {
+fn a_sensitivity_not_strictly_between_0_and_1_or_a_window_below_2_ms_is_refused() {
     let refused = Err(EncodeError::OutOfRange { command: 0xA0 });
     for value in [
         0.0,
@@ -142,8 +142,14 @@ fn a_sensitivity_not_strictly_between_0_and_1_or_a_window_of_0_is_refused() {
         };
         assert_eq!(set.frame(ADDRESS, &profile()), refused, "{value}");
     }
-    let set = Request::SetTouchWindow { window_ms: 0 };
-    assert_eq!(set.frame(ADDRESS, &profile()), refused);
+    for window_ms in [0, 1] {
+        let set = Request::SetTouchWindow { window_ms };
+        assert_eq!(set.frame(ADDRESS, &profile()), refused, "{window_ms}");
+    }
+    sends(
+        Request::SetTouchWindow { window_ms: 2 },
+        &[0x02, 0x00, 0x02],
+    );
 }
 
 #[test]

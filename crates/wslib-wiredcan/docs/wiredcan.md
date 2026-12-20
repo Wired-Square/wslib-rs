@@ -260,8 +260,10 @@ T8, **in that order**. (WT `touch_pins`.)
   and on each sensitivity write, so no pad may be touched then.
 - A set applies at once and is written to flash. **The device checks neither
   value**, so `Request` refuses a sensitivity that is not strictly between 0
-  and 1, and a window of 0, as `EncodeError::OutOfRange`. A reply decodes
+  and 1, and a window below 2 ms, as `EncodeError::OutOfRange`. A reply decodes
   whatever is stored.
+- The device waits half a window between checks while a pad is touched. Below
+  2 ms that is 0 ticks, so its touch task spins until the pad is released.
 - The device reads byte 0 without checking the length, so an empty 0xA0 acts
   on a stale byte. No `Request` builds one.
 - Another byte 0 is unanswered, and decodes as `Report::Other`.
@@ -269,7 +271,7 @@ T8, **in that order**. (WT `touch_pins`.)
 (WT `twai_read_task`, `touch_pad_set_thresholds`.)
 `wired_touch::touch_sensitivity_is_read_with_one_byte_and_set_with_a_big_endian_f32`,
 `wired_touch::the_touch_window_is_read_with_one_byte_and_set_with_big_endian_milliseconds`,
-`wired_touch::a_sensitivity_not_strictly_between_0_and_1_or_a_window_of_0_is_refused`,
+`wired_touch::a_sensitivity_not_strictly_between_0_and_1_or_a_window_below_2_ms_is_refused`,
 `wired_touch::a_stored_setting_a_host_could_not_send_still_decodes`,
 `wired_touch::an_unknown_touch_setting_is_other`.
 

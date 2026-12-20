@@ -96,10 +96,10 @@ Multi-byte values are big-endian unless marked LE. Inputs and outputs are
 | --- | --- | --- | --- | --- |
 | 0x00 | Capabilities | any | 7: flags u16, type u8, major u8, minor u8, patch u16. Also at boot | all |
 | 0x01 | Heartbeat | none | 5: die °C i8, Vref mV u16, Vbat mV u16, every 10 s | IO |
-| 0x05 | Presence | 0 | 1: 1 when a BLE connection is open. Also on change | WR, WT |
+| 0x05 | Presence | 0 (WR); none (WT) | 1: 1 when a BLE connection is open. Also on change | WR, WT |
 | 0x12 | Temperature | none (WR); any (WT) | 4: i32, every 6 s (WR) or about 61 s (WT); see below | WR, WT |
 | 0x13 | Pressure | none (WR); 0 (WT) | 4: u32; see Sensors | WR with a BME280, WT |
-| 0x14 | Humidity | none (WR); 0 (WT) | 4: u32; see Sensors | WR with a BME280, WT with a BME280 |
+| 0x14 | Humidity | none (WR); 0 (WT) | 4: u32; see Sensors | WR with a BME280, WT |
 | 0x15 | Light | 0 | 4: u32, raw counts, about every 11 s | WT |
 | 0x16 | Output | 2: output, on | 2: output, state | both; see below |
 | 0x17 | Outputs | 4: bitmap u32 LE sets; 0 queries (IO only) | 4: bitmap u32 LE | both |
@@ -281,6 +281,10 @@ light sensor's count as read, not lux. Its 0x18 is the CO2 sensor's reading in
 ppm; the firmware only labels it CO2, so the unit is the sensor's own and
 **unverified**. WT answers a 0x15 or 0x18 query even with no such sensor, or
 before its first reading, with 0.
+
+A WT with a BMP280, which has no humidity sensor, still sends 0x14, as 0. Only
+the humidity capability flag tells that from a real 0. (WT
+`bmp280_read_fixed`.)
 
 0x15 and 0x18 have one known layout, so like 0x13 and 0x14 they decode with
 any profile. An f32 is a `WireF32`, which compares by its bits.

@@ -29,7 +29,8 @@ pub enum Report {
     Temperature(Temperature),
     /// A BME280's reading: pascals × 256 from a WiredTouch, in an unverified unit from any other type.
     Pressure(u32),
-    /// A BME280's reading: %RH × 1024 from a WiredTouch, in an unverified unit from any other type.
+    /// A BME280's reading: %RH × 1024 from a WiredTouch, in an unverified unit from any other type. A WiredTouch
+    /// without [`CapabilityFlags::HUMIDITY`](crate::CapabilityFlags::HUMIDITY) sends 0.
     Humidity(u32),
     /// Ambient light in the sensor's raw counts, not lux.
     Light {

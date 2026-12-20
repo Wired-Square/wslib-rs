@@ -9,10 +9,11 @@ firmwares, which are ground truth:
 - **IO**: WiredIO `beaf862`, version 1.0.2, device type 2.
   `src/wio_wiredcan.c`, `src/wio_alarms.c`, `src/wio_health.h` and the
   dispatcher test `tests/core/src/test_wiredcan.c`.
-- **WT**: the WiredTouch's CANSwitch firmware `e76dbe3`, version 0.1.19,
-  device type 1. `main/main.c` and `components/bmp280`. It has no dispatcher
-  test, and its light and CO2 sensor drivers are submodules not read here.
-  Boards in the field run 0.1.24 and 0.1.25, whose source has not been found.
+- **WT**: the WiredTouch's CANSwitch firmware `e76dbe3`, version 0.1.19, and
+  `d1d064d`, version 0.1.25, device type 1. `main/main.c` and
+  `components/bmp280`. It has no dispatcher test, and its light and CO2 sensor
+  drivers are submodules not read here. Boards in the field run 0.1.24 and
+  0.1.25.
 
 Each fact names its source and the test that pins it. A test name is
 `module::name` for a unit test in `src/`, or `file::name` under `tests/`. The
@@ -97,7 +98,7 @@ Multi-byte values are big-endian unless marked LE. Inputs and outputs are
 | --- | --- | --- | --- | --- |
 | 0x00 | Capabilities | any | 7: flags u16, type u8, major u8, minor u8, patch u16. Also at boot | all |
 | 0x01 | Heartbeat | none | 5: die °C i8, Vref mV u16, Vbat mV u16, every 10 s | IO |
-| 0x05 | Presence | 0 (WR); none (WT at 0.1.19; later **unverified**) | 1: 1 when a BLE connection is open. Also on change | WR, WT |
+| 0x05 | Presence | 0 (WR, and WT from 0.1.20); none (WT at 0.1.19) | 1: 1 when a BLE connection is open. Also on change | WR, WT |
 | 0x12 | Temperature | none (WR); any (WT) | 4: i32, every 6 s (WR) or about 61 s (WT); see below | WR, WT |
 | 0x13 | Pressure | none (WR); 0 (WT) | 4: u32; see Sensors | WR with a BME280, WT |
 | 0x14 | Humidity | none (WR); 0 (WT) | 4: u32; see Sensors | WR with a BME280, WT |
@@ -360,8 +361,15 @@ squashed, so whether 0.1.34 and 0.1.35 send whole degrees or hundredths is
 firmware version (`DeviceType::profile`) leaves 0x12 `Report::Other` too:
 `device::a_profile_without_a_firmware_version_has_no_temperature_unit`.
 
-WT was read at 0.1.19 only. Its profile does not depend on the version, and
-what any other one does differently is **unverified**, except for these frames
+WT was read at 0.1.19 and 0.1.25. Every frame's layout is the same in both, so
+its profile does not depend on the version. Two behaviours changed between them:
+
+- From 0.1.20 it answers an empty 0x05. At 0.1.19 it sends 0x05 only on change.
+- It restarts when its CAN controller goes bus-off, where 0.1.19 tried to
+  recover.
+
+No commit carries version 0.1.24, so what it does is inferred from the commits
+either side. Anything before 0.1.19 is **unverified**. These frames have been
 seen on a live bus from boards on 0.1.24 and 0.1.25:
 
 - 0x00, and 0x12 to 0x15 at 4 bytes, as this crate decodes them. A length

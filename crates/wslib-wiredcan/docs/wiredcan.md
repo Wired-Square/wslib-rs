@@ -12,6 +12,7 @@ firmwares, which are ground truth:
 - **WT**: the WiredTouch's CANSwitch firmware `e76dbe3`, version 0.1.19,
   device type 1. `main/main.c` and `components/bmp280`. It has no dispatcher
   test, and its light and CO2 sensor drivers are submodules not read here.
+  Boards in the field run 0.1.24 and 0.1.25, whose source has not been found.
 
 Each fact names its source and the test that pins it. A test name is
 `module::name` for a unit test in `src/`, or `file::name` under `tests/`. The
@@ -96,7 +97,7 @@ Multi-byte values are big-endian unless marked LE. Inputs and outputs are
 | --- | --- | --- | --- | --- |
 | 0x00 | Capabilities | any | 7: flags u16, type u8, major u8, minor u8, patch u16. Also at boot | all |
 | 0x01 | Heartbeat | none | 5: die °C i8, Vref mV u16, Vbat mV u16, every 10 s | IO |
-| 0x05 | Presence | 0 (WR); none (WT) | 1: 1 when a BLE connection is open. Also on change | WR, WT |
+| 0x05 | Presence | 0 (WR); none (WT at 0.1.19; later **unverified**) | 1: 1 when a BLE connection is open. Also on change | WR, WT |
 | 0x12 | Temperature | none (WR); any (WT) | 4: i32, every 6 s (WR) or about 61 s (WT); see below | WR, WT |
 | 0x13 | Pressure | none (WR); 0 (WT) | 4: u32; see Sensors | WR with a BME280, WT |
 | 0x14 | Humidity | none (WR); 0 (WT) | 4: u32; see Sensors | WR with a BME280, WT |
@@ -360,7 +361,19 @@ firmware version (`DeviceType::profile`) leaves 0x12 `Report::Other` too:
 `device::a_profile_without_a_firmware_version_has_no_temperature_unit`.
 
 WT was read at 0.1.19 only. Its profile does not depend on the version, and
-what an older one does differently is **unverified**.
+what any other one does differently is **unverified**, except for these frames
+seen on a live bus from boards on 0.1.24 and 0.1.25:
+
+- 0x00, and 0x12 to 0x15 at 4 bytes, as this crate decodes them. A length
+  does not prove a unit.
+- 0x11 at 5 bytes.
+- 0xE0 at 6 bytes: a hold on pad 2 with status 0x0100, which is T8.
+- 0xA0 answering each one-byte query: `01 3F7851EC` (0.97) and `02 0064` (100).
+
+No 0xA0 write, short press, long press or 0x18 has been seen.
+
+IO was read at 1.0.2. Its 0x01 is also 5 bytes on 0.0.3 and 0.0.6, seen on a
+live bus.
 
 The WR dispatcher test's device reports version 0.1.33 while running the
 0.1.36 codec; its capabilities and version vectors keep 0.1.33 as data.

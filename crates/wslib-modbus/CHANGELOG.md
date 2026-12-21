@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- Fix: `validate` checks a frame with both `signals` and the legacy `signal`
+  by its `signals`, the key the manifest reads. A finding's path still says
+  `.signal[i]`.
+
 ## 0.3.0
 
 - A tokio-modbus protocol error is wslib-tcp's `TransportError::Violation`,

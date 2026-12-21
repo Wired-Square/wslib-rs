@@ -5,7 +5,7 @@
 - Fix: a frame with both `signals` and the legacy `signal` is validated, and
   exported to DBC, by its `signals`, the key the parser reads. A finding's
   path still says `.signal[i]`. A Modbus frame's display, scale and layout
-  findings are wslib-modbus's and still go by `signal`.
+  findings follow with wslib-modbus 0.3.1.
 - Fix: a `[meta.serial.checksum]` whose legacy `big_endian` isn't a boolean is
   a finding, unless a byte order overrides it. It reads as little-endian, as
   before.

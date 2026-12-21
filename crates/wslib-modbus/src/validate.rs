@@ -163,14 +163,19 @@ fn function_code(key: &str) -> Option<u8> {
     u8::try_from(code).ok()
 }
 
+/// The entries of `signals`, or of the legacy `signal` where there is none.
+fn signal_entries(frame: &Value) -> &[Value] {
+    frame
+        .get("signals")
+        .or_else(|| frame.get("signal"))
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
 /// A malformed `display` parses as no hint and a non-finite scale decodes as out
 /// of range, so this is where either shows.
 fn validate_signals(prefix: &str, frame: &Value, findings: &mut Vec<Finding>) {
-    let signals = frame
-        .get("signal")
-        .or_else(|| frame.get("signals"))
-        .and_then(Value::as_array);
-    for (idx, signal) in signals.into_iter().flatten().enumerate() {
+    for (idx, signal) in signal_entries(frame).iter().enumerate() {
         let signal_prefix = format!("{prefix}.signal[{idx}]");
         let malformed_display = signal.get("display").is_some_and(|d| {
             serde_json::to_value(d)
@@ -203,11 +208,7 @@ fn validate_layouts(prefix: &str, frame: &Value, findings: &mut Vec<Finding>) {
         .and_then(Value::as_str)
         .and_then(|t| t.parse().ok())
         .unwrap_or_default();
-    let signals = frame
-        .get("signal")
-        .or_else(|| frame.get("signals"))
-        .and_then(Value::as_array);
-    for (idx, signal) in signals.into_iter().flatten().enumerate() {
+    for (idx, signal) in signal_entries(frame).iter().enumerate() {
         let int = |key| signal.get(key).and_then(Value::as_integer);
         let numeric = signal
             .get("format")
@@ -424,6 +425,31 @@ display = ""
                 "frame.modbus.battery.mux.1.signal[0].display",
             ]
         );
+    }
+
+    #[test]
+    fn signals_is_validated_over_the_legacy_signal_as_the_manifest_reads_it() {
+        let catalogue = |signals: &str, signal: &str| {
+            format!(
+                "[meta]\nname = \"x\"\n[frame.modbus.16]\n\
+                 signals = [{signals}]\nsignal = [{signal}]\n"
+            )
+        };
+        let good = r#"{ name = "Good", start_bit = 0, bit_length = 16 }"#;
+        let bad = r#"{ name = "Bad", start_bit = 0, bit_length = 0, display = 1, factor = nan }"#;
+
+        let mut found = validate(&catalogue(bad, good));
+        found.sort_by(|a, b| a.field.cmp(&b.field));
+        assert_eq!(
+            fields(&found),
+            [
+                "frame.modbus.16.signal[0]",
+                "frame.modbus.16.signal[0].display",
+                "frame.modbus.16.signal[0].factor",
+            ]
+        );
+        let legacy_bad = validate(&catalogue(good, bad));
+        assert!(legacy_bad.is_empty(), "{legacy_bad:?}");
     }
 
     fn catalogue_scaled_everywhere(scale: &str) -> String {

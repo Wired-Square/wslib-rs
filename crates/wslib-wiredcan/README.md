@@ -24,8 +24,8 @@ assert_eq!(reply, Report::Voltage(Voltage::Input { input: 0, level: Level::Milli
 
 - A `Profile` comes from the device type (`DeviceType::profile`), or the
   type and firmware version (`DeviceType::profile_at`, which
-  `Capabilities::profile` uses). It carries the input, output, reader and
-  touch pad counts and every layout that differs by type: the 0x32 channel numbering
+  `Capabilities::profile` uses). It carries the input, output, reader,
+  touch pad and LED counts and every layout that differs by type: the 0x32 channel numbering
   and unit, the 0x36 threshold width, the 0x37 target map and the 0x01
   heartbeat. A WiredReader's 0x12 temperature unit depends on its firmware
   version, so only `profile_at` knows it.
@@ -36,6 +36,8 @@ assert_eq!(reply, Report::Voltage(Voltage::Input { input: 0, level: Level::Milli
   when a pad is first touched or when a hold ends. `Request` refuses a touch
   sensitivity or press window the device must not store, since the device
   checks neither.
+- `Request::SetLed` colours one of a WiredTouch's 4 LEDs, until it restarts.
+  LED 3 is its firmware's status LED, so a colour set there does not last.
 - A WiredTouch's 0x16 and 0x17 address relay boards, not outputs
   (`Profile::relay_boards`), so they stay `Report::Other` and an output
   request is refused.
@@ -56,5 +58,5 @@ assert_eq!(reply, Report::Voltage(Voltage::Input { input: 0, level: Level::Milli
   different number.
 
 ```toml
-wslib-wiredcan = { version = "0.3", registry = "wired-square" }
+wslib-wiredcan = { version = "0.4", registry = "wired-square" }
 ```

@@ -2,8 +2,8 @@
 
 use wslib_wiredcan::{
     AlarmChannel, AlarmInputState, AlarmThresholds, BlePower, BuildStamp, Capabilities,
-    CapabilityFlags, DecodeError, DeviceType, EncodeError, FirmwareVersion, IdError, Level,
-    Profile, Report, Request, Temperature, Thresholds, TouchKind, Voltage, WireF32, command,
+    CapabilityFlags, DecodeError, DeviceType, EncodeError, FirmwareVersion, IdError, LedColour,
+    Level, Profile, Report, Request, Temperature, Thresholds, TouchKind, Voltage, WireF32, command,
 };
 
 use AlarmInputState::{ContactClosed, ContactOpen, OpenCircuit, ShortCircuit};
@@ -109,6 +109,15 @@ fn every_report_round_trips_on_the_wired_touch() {
             sensitivity: WireF32::from(0.5),
         },
         Report::TouchWindow { window_ms: 0xBEEF },
+        Report::Led {
+            led: 0xFF,
+            colour: LedColour {
+                red: 1,
+                green: 2,
+                blue: 3,
+                brightness: 0xFF,
+            },
+        },
     ]) {
         round_trips(report, &touch());
     }
@@ -182,6 +191,7 @@ fn per_type_frames_stay_other_without_their_layout() {
     for profile in [Profile::default(), DeviceType::WiredReflow.profile()] {
         for (command, data) in [
             (0x01, vec![0xFB, 0x04, 0xBA, 0x0B, 0xC4]),
+            (0x11, vec![0x00, 0x01, 0x02, 0x03, 0x1F]),
             (0x12, vec![0x00, 0x00, 0x0D, 0xAC]),
             (0x32, vec![0x01, 0x00, 0x00, 0x03, 0x90]),
             (0x36, vec![0x02, 0x02, 0x40, 0x03, 0x50, 0x04, 0xB0]),
@@ -195,6 +205,20 @@ fn per_type_frames_stay_other_without_their_layout() {
                 Ok(Report::Other { command, data })
             );
         }
+    }
+}
+
+#[test]
+fn an_led_frame_is_other_on_a_type_with_no_led_command() {
+    let data = vec![0x00, 0x01, 0x02, 0x03, 0x1F];
+    for profile in [reader(), io()] {
+        assert_eq!(
+            Report::decode(0x11, &data, &profile),
+            Ok(Report::Other {
+                command: 0x11,
+                data: data.clone()
+            })
+        );
     }
 }
 
@@ -237,6 +261,8 @@ fn a_typed_frame_too_short_is_an_error_naming_the_command_and_both_lengths() {
         (0x00, &[0x3A, 0xA4][..], 7, Profile::default()),
         (0x01, &[0xFB, 0x04][..], 5, io()),
         (0x05, &[][..], 1, Profile::default()),
+        (0x11, &[][..], 5, touch()),
+        (0x11, &[0x02][..], 5, touch()),
         (0x12, &[0x00][..], 4, reader()),
         (0x15, &[0x00, 0x00][..], 4, Profile::default()),
         (0x16, &[0x01][..], 2, Profile::default()),
@@ -326,6 +352,10 @@ fn a_per_type_frame_without_a_layout_is_refused() {
     assert_eq!(
         Request::TouchWindow.frame(1, &unknown),
         Err(EncodeError::NoLayout { command: 0xA0 })
+    );
+    assert_eq!(
+        Request::Led { led: 0 }.frame(1, &unknown),
+        Err(EncodeError::NoLayout { command: 0x11 })
     );
     let window = Report::TouchWindow { window_ms: 100 };
     assert_eq!(

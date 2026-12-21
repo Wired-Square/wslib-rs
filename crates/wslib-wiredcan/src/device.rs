@@ -75,6 +75,8 @@ pub struct Profile {
     pub reader_ports: u8,
     /// How many touch pads the device has; 0xA0 and 0xE0 are typed only for a device with some.
     pub touch_pads: u8,
+    /// How many LEDs 0x11 addresses; it is typed only for a device with some. A WiredTouch's firmware overwrites LED 3.
+    pub leds: u8,
     pub alarm: Option<AlarmLayout>,
     /// Whether the device sends 0x01.
     pub heartbeat: bool,
@@ -99,6 +101,7 @@ impl Profile {
     pub(crate) fn has_layout(&self, command: u8) -> bool {
         match command {
             command::OUTPUT | command::OUTPUTS => !self.relay_boards,
+            command::LED => self.leds != 0,
             command::CURRENT => self.load_switches != 0,
             command::TOUCH_SETTINGS | command::TOUCH => self.touch_pads != 0,
             _ => true,
@@ -179,6 +182,7 @@ const WIRED_TOUCH: Profile = Profile {
     relay_boards: true,
     reader_ports: 0,
     touch_pads: 3,
+    leds: 4,
     alarm: None,
     heartbeat: false,
     temperature: Some(TemperatureUnit::CentiCelsius),
@@ -192,6 +196,7 @@ const WIRED_READER: Profile = Profile {
     relay_boards: false,
     reader_ports: 1,
     touch_pads: 0,
+    leds: 0,
     alarm: Some(AlarmLayout {
         unit: AlarmUnit::Millivolts,
         first_voltage_channel: 1,
@@ -229,6 +234,7 @@ const WIRED_IO: Profile = Profile {
     relay_boards: false,
     reader_ports: 0,
     touch_pads: 0,
+    leds: 0,
     alarm: Some(AlarmLayout {
         unit: AlarmUnit::Raw,
         first_voltage_channel: 0,
@@ -407,8 +413,8 @@ mod tests {
             (0, 0, 0)
         );
         assert_eq!(
-            [touch, reader, io].map(|profile| profile.touch_pads),
-            [3, 0, 0]
+            [touch, reader, io].map(|profile| (profile.touch_pads, profile.leds)),
+            [(3, 4), (0, 0), (0, 0)]
         );
         assert_eq!(DeviceType::WiredReflow.profile(), Profile::default());
     }

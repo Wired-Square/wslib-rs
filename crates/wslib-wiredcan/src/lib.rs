@@ -23,7 +23,7 @@ pub use error::{DecodeError, EncodeError};
 pub use float::WireF32;
 pub use id::{ADDRESS_MAX, CanId, IdError};
 pub use report::{
-    ALARM_STATE_INPUTS, BlePower, BuildStamp, Report, Temperature, TouchKind, Voltage,
+    ALARM_STATE_INPUTS, BlePower, BuildStamp, LedColour, Report, Temperature, TouchKind, Voltage,
 };
 pub use request::Request;
 pub use wiegand::Wiegand26;

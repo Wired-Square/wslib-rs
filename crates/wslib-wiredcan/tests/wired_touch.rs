@@ -2,8 +2,8 @@
 //! no dispatcher test.
 
 use wslib_wiredcan::{
-    Capabilities, CapabilityFlags, DeviceType, EncodeError, FirmwareVersion, Profile, Report,
-    Request, Temperature, TouchKind, WireF32,
+    Capabilities, CapabilityFlags, DeviceType, EncodeError, FirmwareVersion, LedColour, Profile,
+    Report, Request, Temperature, TouchKind, WireF32,
 };
 
 const ADDRESS: u32 = 0xD_2F0C;
@@ -12,10 +12,10 @@ fn profile() -> Profile {
     DeviceType::WiredTouch.profile_at(FirmwareVersion::new(0, 1, 19))
 }
 
-fn sends(request: Request, data: &[u8]) {
+fn sends(command: u8, request: Request, data: &[u8]) {
     assert_eq!(
         request.frame(ADDRESS, &profile()),
-        Ok((0x1D2F_0CA0, data.to_vec())),
+        Ok((0x1D2F_0C00 | u32::from(command), data.to_vec())),
         "{request:?}"
     );
 }
@@ -111,16 +111,16 @@ fn an_unknown_touch_type_and_pad_survive() {
 fn touch_sensitivity_is_read_with_one_byte_and_set_with_a_big_endian_f32() {
     let sensitivity = WireF32::from(0.97);
     let data = [0x01, 0x3F, 0x78, 0x51, 0xEC];
-    sends(Request::TouchSensitivity, &[0x01]);
-    sends(Request::SetTouchSensitivity { sensitivity }, &data);
+    sends(0xA0, Request::TouchSensitivity, &[0x01]);
+    sends(0xA0, Request::SetTouchSensitivity { sensitivity }, &data);
     replies(0xA0, &data, Report::TouchSensitivity { sensitivity });
 }
 
 #[test]
 fn the_touch_window_is_read_with_one_byte_and_set_with_big_endian_milliseconds() {
     let data = [0x02, 0x01, 0x2C];
-    sends(Request::TouchWindow, &[0x02]);
-    sends(Request::SetTouchWindow { window_ms: 300 }, &data);
+    sends(0xA0, Request::TouchWindow, &[0x02]);
+    sends(0xA0, Request::SetTouchWindow { window_ms: 300 }, &data);
     replies(0xA0, &data, Report::TouchWindow { window_ms: 300 });
 }
 
@@ -147,6 +147,7 @@ fn a_sensitivity_not_strictly_between_0_and_1_or_a_window_below_2_ms_is_refused(
         assert_eq!(set.frame(ADDRESS, &profile()), refused, "{window_ms}");
     }
     sends(
+        0xA0,
         Request::SetTouchWindow { window_ms: 2 },
         &[0x02, 0x00, 0x02],
     );
@@ -174,6 +175,51 @@ fn a_stored_setting_a_host_could_not_send_still_decodes() {
 #[test]
 fn an_unknown_touch_setting_is_other() {
     stays_other(0xA0, &[0x03, 0x00, 0x64]);
+}
+
+#[test]
+fn an_led_is_read_with_one_byte_and_set_with_its_colour_then_brightness() {
+    let colour = LedColour {
+        red: 0x10,
+        green: 0x20,
+        blue: 0x30,
+        brightness: 31,
+    };
+    let data = [0x02, 0x10, 0x20, 0x30, 0x1F];
+    sends(0x11, Request::Led { led: 2 }, &[0x02]);
+    sends(0x11, Request::SetLed { led: 2, colour }, &data);
+    replies(0x11, &data, Report::Led { led: 2, colour });
+}
+
+#[test]
+fn an_led_past_the_fourth_or_a_brightness_over_31_is_refused() {
+    let colour = |brightness| LedColour {
+        red: 1,
+        green: 2,
+        blue: 3,
+        brightness,
+    };
+    let set = |led, brightness| Request::SetLed {
+        led,
+        colour: colour(brightness),
+    };
+    sends(0x11, Request::Led { led: 3 }, &[3]);
+    sends(0x11, set(3, 31), &[3, 1, 2, 3, 31]);
+    for request in [Request::Led { led: 4 }, set(4, 31)] {
+        assert_eq!(
+            request.frame(ADDRESS, &profile()),
+            Err(EncodeError::NoSuchLed {
+                command: 0x11,
+                led: 4
+            })
+        );
+    }
+    for brightness in [32, 0xFF] {
+        assert_eq!(
+            set(0, brightness).frame(ADDRESS, &profile()),
+            Err(EncodeError::OutOfRange { command: 0x11 })
+        );
+    }
 }
 
 #[test]

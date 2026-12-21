@@ -11,9 +11,9 @@ firmwares, which are ground truth:
   dispatcher test `tests/core/src/test_wiredcan.c`.
 - **WT**: the WiredTouch's CANSwitch firmware `e76dbe3`, version 0.1.19, and
   `d1d064d`, version 0.1.25, device type 1. `main/main.c` and
-  `components/bmp280`. It has no dispatcher test, and its light and CO2 sensor
-  drivers are submodules not read here. Boards in the field run 0.1.24 and
-  0.1.25.
+  `components/bmp280`. It has no dispatcher test, and its light sensor,
+  CO2 sensor and LED drivers are submodules not read here. Boards in the field
+  run 0.1.24 and 0.1.25.
 
 Each fact names its source and the test that pins it. A test name is
 `module::name` for a unit test in `src/`, or `file::name` under `tests/`. The
@@ -57,19 +57,20 @@ masks a driver's wider integer with `CanId::ID_MASK` first:
 The command is kept as a raw byte so an unknown one survives.
 `command::name` names every code this crate types, and no other:
 `command::every_typed_code_has_a_name_and_no_other_does`. WT also answers
-0x11 (an LED), 0x30 (a GPIO), 0x31 (its 5 V rail), 0xA1 (which sensors
+0x30 (a GPIO), 0x31 (its 5 V rail), 0xA1 (which sensors
 report) and 0xA2 (a temperature offset), which stay `Report::Other`.
 
 ## Device types
 
-| Byte | Type | Alarm inputs | Outputs | Reader ports | Touch pads | Source |
-| --- | --- | --- | --- | --- | --- | --- |
-| 0x01 | WiredTouch | 0 | 0 | 0 | 3 | WT |
-| 0x02 | WiredIO | 16 | 21, numbered 0 to 20 | 0 | 0 | IO |
-| 0x03 | WiredReflow | none known | none known | none known | none known | names only |
-| 0x04 | WiredReader | 3 | 0, 1, 2, 4, 5 (no 3) | 1 | 0 | WR |
+| Byte | Type | Alarm inputs | Outputs | Reader ports | Touch pads | LEDs | Source |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0x01 | WiredTouch | 0 | 0 | 0 | 3 | 4 | WT |
+| 0x02 | WiredIO | 16 | 21, numbered 0 to 20 | 0 | 0 | 0 | IO |
+| 0x03 | WiredReflow | none known | none known | none known | none known | none known | names only |
+| 0x04 | WiredReader | 3 | 0, 1, 2, 4, 5 (no 3) | 1 | 0 | 0 | WR |
 
-`device::device_type_bytes_and_names`, `device::per_type_counts`.
+`device::device_type_bytes_and_names`, `device::per_type_counts`. An LED counts
+here only if 0x11 addresses it: WR drives one itself, with no command for it.
 
 What each output is, from `Profile::output_kind`:
 
@@ -99,6 +100,7 @@ Multi-byte values are big-endian unless marked LE. Inputs and outputs are
 | 0x00 | Capabilities | any | 7: flags u16, type u8, major u8, minor u8, patch u16. Also at boot | all |
 | 0x01 | Heartbeat | none | 5: die °C i8, Vref mV u16, Vbat mV u16, every 10 s | IO |
 | 0x05 | Presence | 0 (WR, and WT from 0.1.20); none (WT at 0.1.19) | 1: 1 when a BLE connection is open. Also on change | WR, WT |
+| 0x11 | LED | 1: LED queries; 5: LED, red, green, blue, brightness sets; see below | 5: the same | WT |
 | 0x12 | Temperature | none (WR); any (WT) | 4: i32, every 6 s (WR) or about 61 s (WT); see below | WR, WT |
 | 0x13 | Pressure | none (WR); 0 (WT) | 4: u32; see Sensors | WR with a BME280, WT |
 | 0x14 | Humidity | none (WR); 0 (WT) | 4: u32; see Sensors | WR with a BME280, WT |
@@ -277,6 +279,35 @@ T8, **in that order**. (WT `touch_pins`.)
 `wired_touch::a_stored_setting_a_host_could_not_send_still_decodes`,
 `wired_touch::an_unknown_touch_setting_is_other`.
 
+### LEDs
+
+WT has four LEDs, 0 to 3, and three touch pads. Which LED sits by which pad is
+**unverified**.
+
+- 0x11 sets one LED at 5 bytes and reads it at 1. The reply to either is 5
+  bytes: LED, red, green, blue, brightness.
+- Brightness is 5 bits, 0 to 31. The device drops higher bits without an
+  error, so `Request` refuses them as `EncodeError::OutOfRange`.
+- An LED past the last is unanswered, so `Request` refuses it as
+  `EncodeError::NoSuchLed`.
+- The LEDs capability flag says only that the LED driver started. Whether it is
+  ever clear on a board with no LEDs fitted is **unverified**, and no command
+  reports the count.
+- Colours are kept in memory only, and are lost on a restart.
+- **LED 3 is the firmware's status LED, so a host's colour there does not
+  last.** Each CAN send rewrites its red: 255 on an alert or a failed send,
+  otherwise 0. Each frame received, or 30 s without one, switches its green
+  between 0 and 128. An OTA rewrites all of it. The reply to a set still
+  shows the colour set, since it is built before it is sent. LEDs 0 to 2
+  change only by 0x11.
+- The device reads byte 0 without checking the length, and any length but 5
+  is a read, so an empty 0x11 acts on a stale byte. No `Request` builds one.
+
+(WT `twai_read_task`, `send_twai_message`, `app_main`.) The LED driver is a submodule not
+read here, so the colours at boot are **unverified**.
+`wired_touch::an_led_is_read_with_one_byte_and_set_with_its_colour_then_brightness`,
+`wired_touch::an_led_past_the_fourth_or_a_brightness_over_31_is_refused`.
+
 ### Sensors
 
 WT's 0x13 is pascals × 256 and its 0x14 %RH × 1024 (WT `bmp280.h`,
@@ -322,6 +353,7 @@ on it:
 
 | Frame | WiredTouch | Test |
 | --- | --- | --- |
+| 0x11 | see LEDs; neither other type has it | `profiles::an_led_frame_is_other_on_a_type_with_no_led_command` |
 | 0x12 | i32 hundredths of a degree | `wired_touch::temperature_is_hundredths_of_a_degree_at_any_version` |
 | 0x16 | 2 bytes set an I2C relay board: board, levels; the reply is 1 byte, the board | `wired_touch::relay_board_and_raw_adc_frames_are_other`, `wired_touch::an_output_request_is_refused_since_it_would_reach_a_relay_board` |
 | 0x17 | 1 byte queries a relay board; the reply is 4: board, I2C address, present, levels | the same |
@@ -330,7 +362,7 @@ on it:
 
 `Profile::relay_boards` marks the 0x16 and 0x17 difference, so both are
 `Report::Other` and an output request is `EncodeError::NoLayout`. 0xA0 and
-0xE0 are typed only by a profile with touch pads.
+0xE0 are typed only by a profile with touch pads, and 0x11 by one with LEDs.
 
 A value in another unit than its type's is `EncodeError::UnitMismatch`:
 `profiles::a_value_in_the_wrong_unit_is_refused`. An input past the profile's
@@ -374,7 +406,7 @@ seen on a live bus from boards on 0.1.24 and 0.1.25:
 
 - 0x00, and 0x12 to 0x15 at 4 bytes, as this crate decodes them. A length
   does not prove a unit.
-- 0x11 at 5 bytes.
+- 0x11 at 5 bytes. That an LED then shows the colour set is **unverified**.
 - 0xE0 at 6 bytes: a hold on pad 2 with status 0x0100, which is T8.
 - 0xA0 answering each one-byte query: `01 3F7851EC` (0.97) and `02 0064` (100).
 

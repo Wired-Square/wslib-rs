@@ -12,6 +12,10 @@
 - Fix: a checksum's byte-order finding names `byte_order` when that is the
   file's key, not always `endianness`. `validate_checksum_fields` still says
   `checksum.endianness`.
+- Fix: DBC export takes a signal's byte order from `byte_order`, then
+  `endianness`, as the parser does, not from `endianness` alone. The default
+  is `[meta.can]`'s, not `[meta]`'s `default_endianness`, and a mux selector
+  exports in it, as it decodes.
 
 ## 0.6.0
 

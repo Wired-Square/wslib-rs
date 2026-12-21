@@ -4,7 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::DocumentError;
-use crate::parse::{parse_id, signal_entries};
+use crate::model::{EffectiveDefaults, Endianness};
+use crate::parse::{byte_order_of, parse_can_config, parse_id, signal_entries};
 
 /// Signal from parsed TOML
 #[derive(Debug, Clone)]
@@ -16,7 +17,7 @@ struct SignalDoc {
     offset: Option<f64>,
     unit: Option<String>,
     signed: Option<bool>,
-    endianness: Option<String>,
+    endianness: Option<Endianness>,
     min: Option<f64>,
     max: Option<f64>,
     enum_map: Option<HashMap<String, String>>,
@@ -39,10 +40,7 @@ impl SignalDoc {
                 .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64))),
             unit: table.get("unit").and_then(|v| v.as_str()).map(String::from),
             signed: table.get("signed").and_then(|v| v.as_bool()),
-            endianness: table
-                .get("endianness")
-                .and_then(|v| v.as_str())
-                .map(String::from),
+            endianness: byte_order_of(value),
             min: table
                 .get("min")
                 .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64))),
@@ -234,11 +232,10 @@ fn render_header(nodes: &[&str]) -> String {
 }
 
 /// Get DBC endianness character: '1' = Intel/little, '0' = Motorola/big
-fn dbc_endianness_char(endianness: Option<&str>, default: &str) -> char {
-    let end = endianness.unwrap_or(default);
-    match end.to_lowercase().as_str() {
-        "big" => '0',
-        _ => '1',
+fn dbc_endianness_char(endianness: Endianness) -> char {
+    match endianness {
+        Endianness::Big => '0',
+        Endianness::Little => '1',
     }
 }
 
@@ -299,9 +296,9 @@ fn render_signal(
     signal: &SignalDoc,
     multiplex: Option<&str>,
     default_receiver: &str,
-    default_endianness: &str,
+    default_endianness: Endianness,
 ) -> String {
-    let endc = dbc_endianness_char(signal.endianness.as_deref(), default_endianness);
+    let endc = dbc_endianness_char(signal.endianness.unwrap_or(default_endianness));
     let start = dbc_start_bit(signal.start_bit, signal.bit_length, endc);
     let sign_char = if signal.signed.unwrap_or(false) {
         '-'
@@ -655,12 +652,8 @@ fn render(
 ) -> Result<String, String> {
     let table = parsed.as_table().ok_or("Catalogue must be a TOML table")?;
 
-    // Get default endianness from meta section
-    let default_endianness = table
-        .get("meta")
-        .and_then(|m| m.get("default_endianness"))
-        .and_then(|e| e.as_str())
-        .unwrap_or("little");
+    let default_endianness =
+        EffectiveDefaults::of(parse_can_config(parsed).as_ref(), None, None, None).can_byte_order;
 
     let mut val_lines: Vec<String> = Vec::new();
     let mut sg_mul_val_lines: Vec<String> = Vec::new();
@@ -879,7 +872,7 @@ fn render_mux_flattened(
     frame_id: u32,
     mux: &MuxDoc,
     default_receiver: &str,
-    default_endianness: &str,
+    default_endianness: Endianness,
 ) {
     let total_mux_bits = calculate_total_mux_bits(mux);
 
@@ -893,7 +886,7 @@ fn render_mux_flattened(
         offset: Some(0.0),
         unit: None,
         signed: Some(false),
-        endianness: Some("little".to_string()),
+        endianness: None,
         min: None,
         max: None,
         enum_map: None,
@@ -904,7 +897,7 @@ fn render_mux_flattened(
         &selector,
         Some("M"),
         default_receiver,
-        "little",
+        default_endianness,
     ));
 
     // Flatten all nested mux signals
@@ -950,7 +943,7 @@ fn render_mux_extended(
     frame_id: u32,
     mux: &MuxDoc,
     default_receiver: &str,
-    default_endianness: &str,
+    default_endianness: Endianness,
 ) {
     let root_selector_name = mux.name.clone().unwrap_or_else(|| "MUX".to_string());
 
@@ -977,7 +970,7 @@ fn render_mux_extended(
         offset: Some(0.0),
         unit: None,
         signed: Some(false),
-        endianness: Some("little".to_string()),
+        endianness: None,
         min: None,
         max: None,
         enum_map: None,
@@ -988,7 +981,7 @@ fn render_mux_extended(
         &root_selector,
         Some("M"),
         default_receiver,
-        "little",
+        default_endianness,
     ));
 
     // Output nested selectors with mNM notation (multiplexed AND multiplexor)
@@ -1001,7 +994,7 @@ fn render_mux_extended(
             offset: Some(0.0),
             unit: None,
             signed: Some(false),
-            endianness: Some("little".to_string()),
+            endianness: None,
             min: None,
             max: None,
             enum_map: None,
@@ -1017,7 +1010,7 @@ fn render_mux_extended(
             &nested_selector,
             Some(&mtag),
             default_receiver,
-            "little",
+            default_endianness,
         ));
 
         // Add SG_MUL_VAL_ entry for this nested selector
@@ -1461,6 +1454,92 @@ signal = [
         // Voltage should appear twice (once per frame)
         let voltage_count = result.matches("SG_ Voltage").count();
         assert_eq!(voltage_count, 2, "Voltage should appear in both frames");
+    }
+
+    #[test]
+    fn a_signal_exports_in_the_byte_order_the_parser_reads() {
+        for (keys, record) in [
+            ("byte_order = \"big\"", "15|16@0+"),
+            ("endianness = \"big\"", "15|16@0+"),
+            ("byte_order = \"big\", endianness = \"little\"", "15|16@0+"),
+            ("byte_order = \"middle\", endianness = \"big\"", "15|16@0+"),
+            ("endianness = \"BIG\"", "8|16@1+"),
+        ] {
+            let signal = |name| {
+                format!(
+                    "signals = [{{ name = \"{name}\", start_bit = 8, bit_length = 16, {keys} }}]"
+                )
+            };
+            let toml = format!(
+                "[meta.can]\ndefault_byte_order = \"little\"\n\
+                 [frame.can.0x100]\nlength = 8\n{}\n\
+                 [frame.can.0x100.mux]\nname = \"Sel\"\nstart_bit = 0\nbit_length = 8\n\
+                 [frame.can.0x100.mux.1]\n{}\n",
+                signal("Plain"),
+                signal("Muxed")
+            );
+            for mode in [MuxExportMode::Flattened, MuxExportMode::Extended] {
+                let dbc = render_catalogue_as_dbc_with_mode(&toml, "Vector__XXX", mode).unwrap();
+                for line in [
+                    format!("SG_ Plain : {record}"),
+                    format!("SG_ Muxed m1 : {record}"),
+                ] {
+                    assert!(dbc.contains(&line), "{keys}: {line}\n{dbc}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_signal_without_a_byte_order_exports_in_the_default_the_parser_reads() {
+        for (default, record) in [
+            ("[meta.can]\ndefault_byte_order = \"big\"", "15|16@0+"),
+            ("[meta.can]\ndefault_endianness = \"big\"", "15|16@0+"),
+            ("[meta]\ndefault_endianness = \"big\"", "8|16@1+"),
+            ("", "8|16@1+"),
+        ] {
+            let toml = format!(
+                "{default}\n[frame.can.0x100]\nlength = 8\n\
+                 signals = [{{ name = \"Plain\", start_bit = 8, bit_length = 16 }}]\n"
+            );
+            let dbc = render_catalogue_as_dbc(&toml, "Vector__XXX").unwrap();
+            assert!(
+                dbc.contains(&format!("SG_ Plain : {record}")),
+                "{default}\n{dbc}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mux_selector_exports_in_the_default_byte_order_it_is_decoded_in() {
+        let toml = r#"
+[meta.can]
+default_byte_order = "big"
+[frame.can.0x100]
+length = 8
+[frame.can.0x100.mux]
+name = "Outer"
+start_bit = 0
+bit_length = 4
+[frame.can.0x100.mux.1.mux]
+name = "Inner"
+start_bit = 4
+bit_length = 4
+[frame.can.0x100.mux.1.mux.2]
+signals = [{ name = "Muxed", start_bit = 8, bit_length = 8 }]
+"#;
+        for (mode, selectors) in [
+            (MuxExportMode::Flattened, &["SG_ Outer M : 7|8@0+"][..]),
+            (
+                MuxExportMode::Extended,
+                &["SG_ Outer M : 7|4@0+", "SG_ Inner m1M : 3|4@0+"],
+            ),
+        ] {
+            let dbc = render_catalogue_as_dbc_with_mode(toml, "Vector__XXX", mode).unwrap();
+            for selector in selectors {
+                assert!(dbc.contains(selector), "{selector}\n{dbc}");
+            }
+        }
     }
 
     #[test]

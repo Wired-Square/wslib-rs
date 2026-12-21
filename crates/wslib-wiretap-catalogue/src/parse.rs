@@ -156,6 +156,12 @@ pub(crate) fn endianness_at(v: &Value, key: &str) -> Option<Endianness> {
     as_str(v, key).and_then(parse_endianness)
 }
 
+/// A signal's or checksum's byte order: `byte_order`, else `endianness`, each
+/// only where it can be read.
+pub(crate) fn byte_order_of(v: &Value) -> Option<Endianness> {
+    endianness_at(v, "byte_order").or_else(|| endianness_at(v, "endianness"))
+}
+
 fn parse_format(s: &str) -> Option<SignalFormat> {
     match s {
         "enum" => Some(SignalFormat::Enum),
@@ -212,13 +218,12 @@ fn id_ref_to_string(v: &Value) -> Option<String> {
 
 /// Port of `normaliseSignal`: map `byte_order` → `endianness`, carry fields.
 fn normalise_signal(raw: &Value, inherited: bool) -> Signal {
-    let endianness = endianness_at(raw, "byte_order").or_else(|| endianness_at(raw, "endianness"));
     Signal {
         name: as_str(raw, "name").map(str::to_string),
         start_bit: as_u32(raw, "start_bit"),
         bit_length: as_u32(raw, "bit_length"),
         signed: as_bool(raw, "signed"),
-        endianness,
+        endianness: byte_order_of(raw),
         word_order: endianness_at(raw, "word_order"),
         factor: as_f64(raw, "factor"),
         offset: as_f64(raw, "offset"),
@@ -447,7 +452,7 @@ pub(crate) fn parse_checksum(c: &Value) -> Option<FrameChecksum> {
         algorithm: as_str(c, "algorithm")?.to_string(),
         start_byte: byte_offset(c, "start_byte")??,
         byte_length: as_u32(c, "byte_length").unwrap_or(1),
-        endianness: endianness_at(c, "byte_order").or_else(|| endianness_at(c, "endianness")),
+        endianness: byte_order_of(c),
         calc_start_byte: byte_offset(c, "calc_start_byte")?.unwrap_or(0),
         calc_end_byte: byte_offset(c, "calc_end_byte")?,
         parameters: parse_checksum_parameters(c),
@@ -676,7 +681,7 @@ pub(crate) fn header_position(def: &Value) -> Option<Option<(i32, u32)>> {
     Some(byte_offset(def, "start_byte").flatten().zip(bytes))
 }
 
-fn parse_can_config(root: &Value) -> Option<CanConfig> {
+pub(crate) fn parse_can_config(root: &Value) -> Option<CanConfig> {
     let section = get(root, "meta").and_then(|m| get(m, "can")).or_else(|| {
         get(root, "frame")
             .and_then(|f| get(f, "can"))

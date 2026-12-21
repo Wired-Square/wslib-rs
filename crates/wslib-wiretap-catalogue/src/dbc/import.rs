@@ -758,10 +758,12 @@ fn build_mux_tree_extended(
     let last: HashMap<&str, usize> = (ext_entries.iter().enumerate())
         .map(|(i, e)| (e.signal_name.as_str(), i))
         .collect();
-    let dependents: Vec<&ExtMuxEntry> = (ext_entries.iter().enumerate())
-        .filter(|(i, e)| last[e.signal_name.as_str()] == *i)
-        .map(|(_, e)| e)
-        .collect();
+    let mut dependents: HashMap<&str, Vec<&ExtMuxEntry>> = HashMap::new();
+    for (i, entry) in ext_entries.iter().enumerate() {
+        if last[entry.signal_name.as_str()] == i {
+            (dependents.entry(&entry.multiplexor_name).or_default()).push(entry);
+        }
+    }
 
     // Identify which signals are multiplexors (have dependents)
     let mut is_multiplexor: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -785,17 +787,15 @@ fn build_mux_subtree(
     selector_name: &str,
     selector_start_bit: i32,
     selector_bit_length: u64,
-    dependents: &[&ExtMuxEntry],
+    dependents: &HashMap<&str, Vec<&ExtMuxEntry>>,
     signal_map: &HashMap<String, ImportedSignal>,
     is_multiplexor: &std::collections::HashSet<String>,
 ) -> MuxTree {
     // Find all signals that depend on this selector
     let mut case_signals: HashMap<u64, Vec<String>> = HashMap::new();
-    for entry in dependents {
-        if entry.multiplexor_name == selector_name {
-            for val in entry.ranges.iter().flat_map(|&(min, max)| min..=max) {
-                (case_signals.entry(val).or_default()).push(entry.signal_name.clone());
-            }
+    for entry in dependents.get(selector_name).into_iter().flatten() {
+        for val in entry.ranges.iter().flat_map(|&(min, max)| min..=max) {
+            (case_signals.entry(val).or_default()).push(entry.signal_name.clone());
         }
     }
 
@@ -1227,6 +1227,20 @@ SG_MUL_VAL_ 256 Nested Sub 5-6;
         let toml = ranged_mux("SG_MUL_VAL_ 256 Muxed Sel 0-65535;").unwrap();
         assert_eq!(toml.matches("name = \"Muxed\"").count(), 65536);
         assert!(ranged_mux("SG_MUL_VAL_ 256 Muxed Sel 9-1, 3-4;").is_ok());
+    }
+
+    #[test]
+    fn a_wide_nested_selector_beside_many_ranges_imports_in_seconds() {
+        // `Muxed`'s empty range makes `Sub` a selector and adds no values.
+        let mut ranges =
+            "SG_MUL_VAL_ 256 Sub Sel 0-149999;\nSG_MUL_VAL_ 256 Muxed Sub 1-0;\n".to_string();
+        for i in 0..50_000 {
+            ranges += &format!("SG_MUL_VAL_ 256 R{i} Sel 0-0;\n");
+        }
+        let started = std::time::Instant::now();
+        ranged_mux(&ranges).unwrap();
+        let took = started.elapsed();
+        assert!(took.as_secs() < 10, "took {took:?}");
     }
 
     /// `Sel` selects `S0`, `S0` selects `S1`, and so on, down to `depth` nested

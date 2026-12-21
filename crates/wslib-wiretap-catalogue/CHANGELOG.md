@@ -5,6 +5,8 @@
 - Fix: DBC import keeps a muxed signal that has no `SG_MUL_VAL_` line in a
   message where others do, in its `m<n>` case of the root selector. It was
   dropped.
+- Fix: DBC import no longer takes many seconds over a file with thousands of
+  `SG_MUL_VAL_` lines beside a nested selector with a wide range.
 
 ## 0.6.1
 

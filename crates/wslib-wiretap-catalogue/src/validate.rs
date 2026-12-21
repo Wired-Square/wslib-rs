@@ -624,14 +624,16 @@ fn validate_signal(
         )),
     }
 
-    if let Some(e) = table.get("endianness").and_then(Value::as_str)
-        && e != "little"
-        && e != "big"
-    {
-        errors.push(err(
-            format!("{prefix}.signal[{idx}].endianness"),
-            format!("Invalid endianness '{e}'. Must be 'little' or 'big'"),
-        ));
+    for key in ["byte_order", "endianness"] {
+        if let Some(e) = table.get(key).and_then(Value::as_str)
+            && e != "little"
+            && e != "big"
+        {
+            errors.push(err(
+                format!("{prefix}.signal[{idx}].{key}"),
+                format!("Invalid {key} '{e}'. Must be 'little' or 'big'"),
+            ));
+        }
     }
 
     let num = |v: &Value| v.as_float().or_else(|| v.as_integer().map(|i| i as f64));
@@ -1320,6 +1322,28 @@ bit_length = 8
         assert!(msgs.iter().any(|m| m.contains("between 1 and 64")));
         assert!(msgs.iter().any(|m| m.contains("invalid characters")));
         assert!(msgs.iter().any(|m| m.contains("Duplicate signal name")));
+    }
+
+    #[test]
+    fn each_byte_order_key_a_signal_cannot_read_is_its_own_finding() {
+        for (keys, named) in [
+            ("byte_order = \"middle\"", &["byte_order"][..]),
+            ("endianness = \"middle\"", &["endianness"]),
+            (
+                "byte_order = \"middle\", endianness = \"BIG\"",
+                &["byte_order", "endianness"],
+            ),
+            ("byte_order = \"big\", endianness = \"little\"", &[]),
+        ] {
+            let errs = validate(&format!(
+                "[meta]\nname = \"x\"\n[frame.can.0x100]\nlength = 8\n\
+                 signals = [{{ name = \"A\", start_bit = 0, bit_length = 8, {keys} }}]\n"
+            ));
+            let named: Vec<_> = (named.iter())
+                .map(|key| format!("frame.can.0x100.signal[0].{key}"))
+                .collect();
+            assert_eq!(fields(&errs), named, "{keys}");
+        }
     }
 
     #[test]

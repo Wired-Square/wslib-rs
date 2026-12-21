@@ -30,6 +30,8 @@
   goes to the case decode picks, and one the selector can't hold is left out.
   Such a case has its layout validated.
 - Fix: a catalogue with `[frame.can.config]` exports to DBC.
+- Fix: a signal's `byte_order` that is neither `big` nor `little` is a
+  finding, at `.byte_order`, as an `endianness` is.
 
 ## 0.6.0
 

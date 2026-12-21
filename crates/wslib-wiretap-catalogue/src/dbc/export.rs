@@ -1,7 +1,7 @@
 // Some render helpers take many positional args, as DBC's records do.
 #![allow(clippy::too_many_arguments)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::DocumentError;
 use crate::decode::parse_mux_case_values;
@@ -468,31 +468,134 @@ struct ExtendedMuxSelector {
     mux_values: Vec<u64>,
 }
 
-/// Collect all signals and nested mux selectors with their mux dependencies
+/// What a DBC reader decodes `signal` by, as the lines that say it.
+fn signal_definition(signal: &SignalDoc, default_endianness: Endianness) -> String {
+    let signal = SignalDoc {
+        receiver: None,
+        ..signal.clone()
+    };
+    let labels = render_enum_vals(0, &signal).unwrap_or_default();
+    render_signal(&signal, None, "", default_endianness) + &labels
+}
+
+/// What a nested mux selects, and by which bits. Muxes that define the same are
+/// one selector.
+fn mux_definition(mux: &MuxDoc, default_endianness: Endianness) -> String {
+    let mut selected: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    for case in &mux.cases {
+        let signals = (case.signals.iter()).map(|s| signal_definition(s, default_endianness));
+        let nested = (case.nested_mux.iter()).map(|m| mux_definition(m, default_endianness));
+        for definition in signals.chain(nested) {
+            selected.entry(definition).or_default().extend(&case.values);
+        }
+    }
+    for values in selected.values_mut() {
+        values.sort();
+        values.dedup();
+    }
+    format!(
+        "{:?} {} {} {selected:?}",
+        mux.name, mux.start_bit, mux.bit_length
+    )
+}
+
+fn authored_names<'a>(mux: &'a MuxDoc, names: &mut HashSet<&'a str>) {
+    names.extend(mux.name.as_deref());
+    for case in &mux.cases {
+        names.extend(case.signals.iter().map(|s| s.name.as_str()));
+        if let Some(nested) = &case.nested_mux {
+            authored_names(nested, names);
+        }
+    }
+}
+
+/// DBC's limit, as `validate` applies it.
+const MAX_NAME_LENGTH: usize = 32;
+
+/// Gives each signal of a message a name of its own.
+struct SignalNames<'a> {
+    authored: HashSet<&'a str>,
+    used: HashSet<String>,
+}
+
+impl<'a> SignalNames<'a> {
+    fn new(plain: &'a [SignalDoc], mux: &'a MuxDoc) -> Self {
+        let mut authored: HashSet<&str> = plain.iter().map(|s| s.name.as_str()).collect();
+        let used = authored.iter().map(|name| name.to_string()).collect();
+        authored_names(mux, &mut authored);
+        Self { authored, used }
+    }
+
+    /// `name` itself for the first to ask, then `name` with `suffix`.
+    fn claim(&mut self, name: &str, suffix: &str) -> String {
+        if self.used.insert(name.to_string()) {
+            return name.to_string();
+        }
+        self.derive(name, suffix)
+    }
+
+    /// `base` with `first_suffix`, then with `_2`, `_3` and so on after it, until no
+    /// signal has the name.
+    fn derive(&mut self, base: &str, first_suffix: &str) -> String {
+        let mut suffix = first_suffix.to_string();
+        let mut n = 1;
+        loop {
+            let room = MAX_NAME_LENGTH.saturating_sub(suffix.len());
+            let derived = format!("{}{suffix}", &base[..base.floor_char_boundary(room)]);
+            if !self.authored.contains(&*derived) && self.used.insert(derived.clone()) {
+                return derived;
+            }
+            n += 1;
+            suffix = format!("{first_suffix}_{n}");
+        }
+    }
+}
+
+/// Collect all signals and nested mux selectors with their mux dependencies, one
+/// entry for all the cases that define the same one
 fn collect_extended_mux_info(
     mux: &MuxDoc,
     parent_multiplexor: &str,
+    default_endianness: Endianness,
+    names: &mut SignalNames,
     signals: &mut Vec<ExtendedMuxSignal>,
     nested_selectors: &mut Vec<ExtendedMuxSelector>,
 ) {
+    let mut signal_at: HashMap<String, usize> = HashMap::new();
+    let mut selector_at: HashMap<String, usize> = HashMap::new();
     for case in &mux.cases {
+        let suffix = format!("_m{}", case.values[0]);
+
         // Add signals from this case
         for signal in &case.signals {
-            signals.push(ExtendedMuxSignal {
-                signal: signal.clone(),
-                multiplexor_name: parent_multiplexor.to_string(),
-                mux_values: case.values.clone(),
+            let definition = signal_definition(signal, default_endianness);
+            let index = *signal_at.entry(definition).or_insert_with(|| {
+                let mut signal = signal.clone();
+                signal.name = names.claim(&signal.name, &suffix);
+                signals.push(ExtendedMuxSignal {
+                    signal,
+                    multiplexor_name: parent_multiplexor.to_string(),
+                    mux_values: Vec::new(),
+                });
+                signals.len() - 1
             });
+            signals[index].mux_values.extend(&case.values);
         }
 
         // Handle nested mux - it's both multiplexed by parent AND a multiplexor itself
         if let Some(nested_mux) = &case.nested_mux {
-            let nested_name = nested_mux
-                .name
-                .clone()
-                .unwrap_or_else(|| format!("{}_SUB", parent_multiplexor));
+            let definition = mux_definition(nested_mux, default_endianness);
+            if let Some(&index) = selector_at.get(&definition) {
+                nested_selectors[index].mux_values.extend(&case.values);
+                continue;
+            }
+            let nested_name = match &nested_mux.name {
+                Some(name) => names.claim(name, &suffix),
+                None => names.derive(parent_multiplexor, "_SUB"),
+            };
 
             // Record this nested selector
+            selector_at.insert(definition, nested_selectors.len());
             nested_selectors.push(ExtendedMuxSelector {
                 name: nested_name.clone(),
                 start_bit: nested_mux.start_bit,
@@ -502,59 +605,23 @@ fn collect_extended_mux_info(
             });
 
             // Recursively collect signals controlled by nested mux
-            collect_extended_mux_info(nested_mux, &nested_name, signals, nested_selectors);
+            collect_extended_mux_info(
+                nested_mux,
+                &nested_name,
+                default_endianness,
+                names,
+                signals,
+                nested_selectors,
+            );
         }
     }
-}
-
-/// Merge signals with the same name and multiplexor (for signals valid in multiple mux cases)
-fn merge_extended_signals(signals: Vec<ExtendedMuxSignal>) -> Vec<ExtendedMuxSignal> {
-    let mut merged: HashMap<(String, String), ExtendedMuxSignal> = HashMap::new();
-
-    for sig in signals {
-        let key = (sig.signal.name.clone(), sig.multiplexor_name.clone());
-        merged
-            .entry(key)
-            .and_modify(|existing| {
-                for v in &sig.mux_values {
-                    if !existing.mux_values.contains(v) {
-                        existing.mux_values.push(*v);
-                    }
-                }
-            })
-            .or_insert(sig);
+    for index in signal_at.into_values() {
+        signals[index].mux_values.sort();
+        signals[index].mux_values.dedup();
     }
-
-    let mut result: Vec<_> = merged.into_values().collect();
-    // Sort values for consistent output
-    for sig in &mut result {
-        sig.mux_values.sort();
+    for index in selector_at.into_values() {
+        nested_selectors[index].mux_values.sort();
     }
-    result
-}
-
-/// Merge nested selectors with the same name
-fn merge_nested_selectors(selectors: Vec<ExtendedMuxSelector>) -> Vec<ExtendedMuxSelector> {
-    let mut merged: HashMap<String, ExtendedMuxSelector> = HashMap::new();
-
-    for sel in selectors {
-        merged
-            .entry(sel.name.clone())
-            .and_modify(|existing| {
-                for v in &sel.mux_values {
-                    if !existing.mux_values.contains(v) {
-                        existing.mux_values.push(*v);
-                    }
-                }
-            })
-            .or_insert(sel);
-    }
-
-    let mut result: Vec<_> = merged.into_values().collect();
-    for sel in &mut result {
-        sel.mux_values.sort();
-    }
-    result
 }
 
 /// Convert a list of values to ranges (e.g., [0,1,2,5,6] -> [(0,2), (5,6)])
@@ -813,6 +880,7 @@ fn render(
                     &mut sg_mul_val_lines,
                     &mut comment_lines,
                     *frame_id,
+                    &frame.signals,
                     mux,
                     default_receiver,
                     default_endianness,
@@ -918,11 +986,16 @@ fn render_mux_extended(
     sg_mul_val_lines: &mut Vec<String>,
     comment_lines: &mut Vec<String>,
     frame_id: u32,
+    plain_signals: &[SignalDoc],
     mux: &MuxDoc,
     default_receiver: &str,
     default_endianness: Endianness,
 ) {
-    let root_selector_name = mux.name.clone().unwrap_or_else(|| "MUX".to_string());
+    let mut names = SignalNames::new(plain_signals, mux);
+    let root_selector_name = match &mux.name {
+        Some(name) => names.claim(name, "_M"),
+        None => names.derive("MUX", ""),
+    };
 
     // Collect all extended mux info
     let mut ext_signals: Vec<ExtendedMuxSignal> = Vec::new();
@@ -930,13 +1003,11 @@ fn render_mux_extended(
     collect_extended_mux_info(
         mux,
         &root_selector_name,
+        default_endianness,
+        &mut names,
         &mut ext_signals,
         &mut nested_selectors,
     );
-
-    // Merge signals/selectors that appear in multiple cases
-    let ext_signals = merge_extended_signals(ext_signals);
-    let nested_selectors = merge_nested_selectors(nested_selectors);
 
     // Create root selector signal (M)
     let root_selector = SignalDoc {
@@ -1279,17 +1350,46 @@ signals = [
                 vec![(value, value)],
             ),
         };
-        let start = selector.start_bit as i32;
-        let (start, order) = match selector.byte_order {
+        let read = dbc_value(selector, bytes) as u64;
+        ranges
+            .iter()
+            .any(|(min, max)| (*min..=*max).contains(&read))
+            && dbc_mux_applies(dbc, &selector.name, bytes)
+    }
+
+    fn dbc_value(signal: &can_dbc::Signal, bytes: &[u8]) -> f64 {
+        let start = signal.start_bit as i32;
+        let (start, order) = match signal.byte_order {
             can_dbc::ByteOrder::LittleEndian => (start, Endianness::Little),
             can_dbc::ByteOrder::BigEndian => (dbc_start_bit(start, 0, '0'), Endianness::Big),
         };
-        let read =
-            wslib_bits::extract_bits(bytes, start as u32, selector.size as u32, order, false);
-        ranges
-            .iter()
-            .any(|(min, max)| (*min..=*max).contains(&(read as u64)))
-            && dbc_mux_applies(dbc, &selector.name, bytes)
+        let signed = signal.value_type == can_dbc::ValueType::Signed;
+        let raw = wslib_bits::extract_bits(bytes, start as u32, signal.size as u32, order, signed);
+        raw * signal.factor + signal.offset
+    }
+
+    fn decoded_values(catalogue: &crate::Catalogue, bytes: &[u8]) -> Vec<(String, f64)> {
+        let frame = catalogue.frame(0x100).unwrap();
+        let mut decoded: Vec<_> = (crate::decode::decode_frame(catalogue, frame, bytes).signals)
+            .into_iter()
+            .map(|s| (s.name, s.scaled))
+            .collect();
+        decoded.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        decoded
+    }
+
+    /// The catalogue's name for an exported signal: its own, or the one it was
+    /// shortened or extended from.
+    fn authored_name(exported: &str, authored: &[(String, f64)]) -> String {
+        let base = exported
+            .rsplit_once("_m")
+            .map_or(exported, |(base, _)| base);
+        let named = |matches: &dyn Fn(&str) -> bool| authored.iter().find(|(n, _)| matches(n));
+        named(&|n| n == exported)
+            .or_else(|| named(&|n| n == base))
+            .or_else(|| named(&|n| n.starts_with(base)))
+            .map_or(exported, |(name, _)| name)
+            .to_string()
     }
 
     fn assert_dbc_selects_what_decodes(mux: &str, order: &str, mode: MuxExportMode) -> String {
@@ -1298,29 +1398,51 @@ signals = [
              [frame.can.0x100]\nlength = 8\n{mux}"
         );
         let catalogue = crate::Catalogue::parse(&toml).unwrap();
-        let frame = catalogue.frame(0x100).unwrap();
         let text = render_catalogue_as_dbc_with_mode(&toml, "Vector__XXX", mode).unwrap();
         let dbc = can_dbc::Dbc::try_from(text.as_str()).unwrap();
+        let imported = crate::dbc::convert_dbc_to_toml(&text).unwrap();
+        let reimported = crate::Catalogue::parse(&imported).unwrap();
+        // Import drops a root case's signal that has no SG_MUL_VAL_ beside ones that do.
+        let ranged = |name| {
+            dbc.extended_multiplex
+                .iter()
+                .any(|e| &e.signal_name == name)
+        };
+        let imports_whole = dbc.extended_multiplex.is_empty()
+            || (dbc.messages[0].signals.iter())
+                .filter(|s| {
+                    matches!(
+                        s.multiplexer_indicator,
+                        MultiplexIndicator::MultiplexedSignal(_)
+                    )
+                })
+                .all(|s| ranged(&s.name));
         for head in (0..=u16::MAX).step_by(7) {
-            let mut bytes = [0; 8];
+            let mut bytes = [0, 0, 0x81, 0x32, 0xC4, 0x57, 0x96, 0xEB];
             bytes[..2].copy_from_slice(&head.to_le_bytes());
-            let mut decoded: Vec<String> = crate::decode::decode_frame(&catalogue, frame, &bytes)
-                .signals
-                .into_iter()
-                .map(|s| s.name)
+            let context = || format!("{order} {mode:?} {:02X?}\n{text}", &bytes[..2]);
+
+            let decoded = decoded_values(&catalogue, &bytes);
+            let mut selected: Vec<_> = (dbc.messages[0].signals.iter())
+                .filter(|s| s.name.starts_with("Sig") && dbc_mux_applies(&dbc, &s.name, &bytes))
+                .map(|s| (s.name.clone(), dbc_value(s, &bytes)))
                 .collect();
-            let mut selected: Vec<String> = (dbc.messages[0].signals.iter())
-                .map(|s| s.name.clone())
-                .filter(|name| name.starts_with("Sig") && dbc_mux_applies(&dbc, name, &bytes))
-                .collect();
-            decoded.sort();
-            selected.sort();
-            assert_eq!(
-                selected,
-                decoded,
-                "{order} {mode:?} {:02X?}\n{text}",
-                &bytes[..2]
-            );
+            selected.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            if imports_whole {
+                let read_again = decoded_values(&reimported, &bytes);
+                assert_eq!(
+                    read_again,
+                    selected,
+                    "re-imported {}\n{imported}",
+                    context()
+                );
+            }
+
+            for (name, _) in &mut selected {
+                *name = authored_name(name, &decoded);
+            }
+            selected.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            assert_eq!(selected, decoded, "{}", context());
         }
         text
     }
@@ -1338,6 +1460,149 @@ signals = [
             "[[ frame.can.0x100.{case}.signals ]]\n\
              name = \"Sig{name}\"\nstart_bit = 32\nbit_length = 8\n"
         )
+    }
+
+    fn signal_at(owner: &str, name: &str, start_bit: u8, keys: &str) -> String {
+        format!(
+            "[[ frame.can.0x100{owner}.signals ]]\n\
+             name = \"{name}\"\nstart_bit = {start_bit}\nbit_length = 8\n{keys}\n"
+        )
+    }
+
+    fn named_mux(path: &str, name: &str, start_bit: u8) -> String {
+        format!(
+            "[frame.can.0x100.{path}]\nname = \"{name}\"\n\
+             start_bit = {start_bit}\nbit_length = 4\n"
+        )
+    }
+
+    #[test]
+    fn mux_signals_that_only_share_a_name_are_exported_apart() {
+        let root = named_mux("mux", "S", 0);
+        let long = "Sig_a_name_of_thirty_two_letters";
+        let nested = |case: u8, name: &str, start: u8, signal: &str, at: u8| {
+            named_mux(&format!("mux.{case}.mux"), name, start)
+                + &signal_at(&format!(".mux.{case}.mux.1"), signal, at, "")
+        };
+        for (why, mux, names) in [
+            (
+                "different bits",
+                signal_at(".mux.1", "SigV", 16, "") + &signal_at(".mux.2", "SigV", 24, ""),
+                &["SigV m1", "SigV_m2 m2"][..],
+            ),
+            (
+                "a different scale",
+                signal_at(".mux.1", "SigV", 16, "")
+                    + &signal_at(".mux.\"2-3\"", "SigV", 16, "factor = 2"),
+                &["SigV m1", "SigV_m2 m2"],
+            ),
+            (
+                "one signal in two cases",
+                signal_at(".mux.1", "SigV", 16, "notes = \"one\"")
+                    + &signal_at(
+                        ".mux.2",
+                        "SigV",
+                        16,
+                        "factor = 1\nsigned = false\nreceiver = \"R\"",
+                    ),
+                &["SigV m1"],
+            ),
+            (
+                "the third is the first again",
+                signal_at(".mux.1", "SigV", 16, "")
+                    + &signal_at(".mux.2", "SigV", 24, "")
+                    + &signal_at(".mux.3", "SigV", 16, ""),
+                &["SigV m1", "SigV_m2 m2"],
+            ),
+            (
+                "nested selectors in different places",
+                nested(1, "N", 4, "SigA", 16) + &nested(2, "N", 8, "SigB", 24),
+                &["N m1M", "N_m2 m2M", "SigA m1", "SigB m1"],
+            ),
+            (
+                "nested selectors in one place that select differently",
+                nested(1, "N", 4, "SigA", 16) + &nested(2, "N", 4, "SigB", 24),
+                &["N m1M", "N_m2 m2M", "SigA m1", "SigB m1"],
+            ),
+            (
+                "one nested selector in two cases",
+                nested(1, "N", 4, "SigA", 16) + &nested(2, "N", 4, "SigA", 16),
+                &["N m1M", "SigA m1"],
+            ),
+            (
+                "one value under two selectors, twice over",
+                nested(1, "N", 4, "SigA", 16)
+                    + &nested(2, "P", 4, "SigA", 24)
+                    + &nested(3, "Q", 4, "SigA", 32),
+                &["SigA m1", "SigA_m1 m1", "SigA_m1_2 m1"],
+            ),
+            (
+                "a plain signal",
+                signal_at("", "SigV", 40, "") + &signal_at(".mux.2", "SigV", 24, ""),
+                &["SigV", "SigV_m2 m2"],
+            ),
+            (
+                "a name the catalogue has",
+                signal_at(".mux.1", "SigV", 16, "")
+                    + &signal_at(".mux.2", "SigV", 24, "")
+                    + &signal_at(".mux.3", "SigV_m2", 32, ""),
+                &["SigV m1", "SigV_m2_2 m2", "SigV_m2 m3"],
+            ),
+            (
+                "a name of 32 characters",
+                signal_at(".mux.1", long, 16, "") + &signal_at(".mux.12", long, 24, ""),
+                &[
+                    "Sig_a_name_of_thirty_two_letters m1",
+                    "Sig_a_name_of_thirty_two_let_m12 m12",
+                ],
+            ),
+        ] {
+            for order in ["little", "big"] {
+                let mux = format!("{root}{mux}");
+                let dbc = assert_dbc_selects_what_decodes(&mux, order, MuxExportMode::Extended);
+                for name in names {
+                    assert!(
+                        dbc.contains(&format!(" SG_ {name} : ")),
+                        "{why}: {name}\n{dbc}"
+                    );
+                }
+                let kinds = names.iter().filter(|n| n.starts_with("Sig")).count();
+                assert_eq!(dbc.matches(" SG_ Sig").count(), kinds, "{why}\n{dbc}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_names_a_renamed_mux_signal_follows_it() {
+        let toml = "[meta]\nname = \"x\"\n[frame.can.0x100]\nlength = 8\n".to_string()
+            + &signal_at("", "S", 40, "")
+            + &named_mux("mux", "S", 0)
+            + &named_mux("mux.1.mux", "N", 4)
+            + &named_mux("mux.2.mux", "N", 8)
+            + &signal_at(".mux.1.mux.1", "V", 16, "enum = { 1 = \"One\" }")
+            + &signal_at(
+                ".mux.2.mux.\"3-4\"",
+                "V",
+                24,
+                "notes = \"Second\"\nenum = { 2 = \"Two\" }",
+            );
+        let dbc = render_catalogue_as_dbc(&toml, "Vector__XXX").unwrap();
+        for line in [
+            "  SG_ S : 40|8@1+",
+            "  SG_ S_M M : 0|4@1+",
+            "SG_MUL_VAL_ 256 N S_M 1-1;",
+            "SG_MUL_VAL_ 256 N_m2 S_M 2-2;",
+            "SG_MUL_VAL_ 256 V N 1-1;",
+            "SG_MUL_VAL_ 256 V_m3 N_m2 3-4;",
+            "VAL_ 256 V 1 \"One\" ;",
+            "VAL_ 256 V_m3 2 \"Two\" ;",
+            "CM_ SG_ 256 V_m3 \"Second\";",
+        ] {
+            assert!(dbc.lines().any(|l| l.starts_with(line)), "{line}\n{dbc}");
+        }
+        for _ in 0..8 {
+            assert_eq!(render_catalogue_as_dbc(&toml, "Vector__XXX").unwrap(), dbc);
+        }
     }
 
     #[test]

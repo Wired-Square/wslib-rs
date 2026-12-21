@@ -94,6 +94,7 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
         .and_then(|s| s.get("checksum"))
     {
         errors.extend(checksum_findings("meta.serial.checksum", checksum));
+        errors.extend(legacy_big_endian_finding("meta.serial.checksum", checksum));
     }
     errors.extend(modbus_frames);
     let modbus = table
@@ -214,6 +215,21 @@ fn checksum_findings(prefix: &str, checksum: &Value) -> Vec<ValidationError> {
         ));
     }
     findings
+}
+
+/// The parser reads a serial checksum's `big_endian` only without a byte order
+/// it can read, and takes one that isn't a boolean as little-endian.
+fn legacy_big_endian_finding(prefix: &str, checksum: &Value) -> Option<ValidationError> {
+    let big_endian = checksum.get("big_endian")?;
+    let has_byte_order = ["byte_order", "endianness"]
+        .iter()
+        .any(|key| crate::parse::endianness_at(checksum, key).is_some());
+    (!has_byte_order && !big_endian.is_bool()).then(|| {
+        err(
+            format!("{prefix}.big_endian"),
+            "big_endian must be true or false",
+        )
+    })
 }
 
 /// Serial frames require an encoding (declared in `[meta.serial]` or the legacy
@@ -2339,5 +2355,32 @@ bit_length = 16
             serial_checksum("algorithm = \"xor\"\nstart_byte = -1").endianness,
             None
         );
+    }
+
+    #[test]
+    fn a_non_boolean_big_endian_is_a_finding_only_where_the_parser_reads_it() {
+        let table = "algorithm = \"crc16_modbus\"\nstart_byte = -2\nbyte_length = 2";
+        let serial = |keys: &str| {
+            validate(&format!(
+                "[meta]\nname = \"c\"\n[meta.serial.checksum]\n{table}\n{keys}"
+            ))
+        };
+        let field = "meta.serial.checksum.big_endian";
+
+        assert_eq!(fields(&serial("big_endian = \"yes\"")), [field]);
+        assert!(
+            fields(&serial("big_endian = 1\nbyte_order = \"middle\"")).contains(&field),
+            "a byte order the parser can't read leaves big_endian in charge"
+        );
+        for read_or_ignored in [
+            "big_endian = true",
+            "big_endian = \"yes\"\nbyte_order = \"big\"",
+            "big_endian = \"yes\"\nendianness = \"big\"",
+        ] {
+            let errs = serial(read_or_ignored);
+            assert!(errs.is_empty(), "{read_or_ignored}: {errs:?}");
+        }
+        let frame = validate_frame_checksum(&format!("{table}\nbig_endian = \"yes\""));
+        assert!(frame.is_empty(), "{frame:?}");
     }
 }

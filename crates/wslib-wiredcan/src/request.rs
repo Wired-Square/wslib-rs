@@ -5,7 +5,7 @@ use crate::error::EncodeError;
 use crate::float::WireF32;
 use crate::id::CanId;
 use crate::report::{
-    BlePower, TOUCH_SENSITIVITY, TOUCH_WINDOW, sensitivity_payload, targets_payload,
+    BlePower, LedColour, TOUCH_SENSITIVITY, TOUCH_WINDOW, sensitivity_payload, targets_payload,
     thresholds_payload, window_payload,
 };
 
@@ -14,6 +14,15 @@ use crate::report::{
 pub enum Request {
     Capabilities,
     Presence,
+    Led {
+        led: u8,
+    },
+    /// Lost when the device restarts; a WiredTouch's firmware overwrites LED 3. Refused with a brightness over
+    /// [`LedColour::BRIGHTNESS_MAX`].
+    SetLed {
+        led: u8,
+        colour: LedColour,
+    },
     SetOutput {
         output: u8,
         on: bool,
@@ -112,6 +121,14 @@ impl Request {
             return Err(EncodeError::NoLayout { command });
         }
         let data = match self {
+            Self::Led { led } | Self::SetLed { led, .. } if *led >= profile.leds => {
+                return Err(EncodeError::NoSuchLed { command, led: *led });
+            }
+            Self::Led { led } => vec![*led],
+            Self::SetLed { colour, .. } if colour.brightness > LedColour::BRIGHTNESS_MAX => {
+                return Err(EncodeError::OutOfRange { command });
+            }
+            Self::SetLed { led, colour } => colour.payload(*led),
             Self::SetOutput { output: index, on }
             | Self::SetArmChannel {
                 input: index,
@@ -158,6 +175,7 @@ impl Request {
         match self {
             Self::Capabilities => c::CAPABILITIES,
             Self::Presence => c::PRESENCE,
+            Self::Led { .. } | Self::SetLed { .. } => c::LED,
             Self::SetOutput { .. } => c::OUTPUT,
             Self::Outputs | Self::SetOutputs { .. } => c::OUTPUTS,
             Self::Voltage { .. } => c::VOLTAGE,

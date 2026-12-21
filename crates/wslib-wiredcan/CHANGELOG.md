@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+- Breaking: `Profile` gains `leds`, so a struct literal must name it. A
+  WiredTouch has 4; no other type has any.
+- `Request::Led` and `Request::SetLed` read and set one LED on 0x11.
+  `EncodeError::NoSuchLed` refuses an LED the profile does not have, which
+  the device would not answer, and `EncodeError::OutOfRange` a brightness
+  over 31, which it would truncate.
+- Breaking: `Report` gains `Led`, typed only with a profile that has LEDs. It
+  was `Report::Other`.
+- A WiredTouch's firmware uses LED 3 for its own status, so a colour set
+  there does not last.
+
 ## 0.3.0
 
 - Breaking: `DeviceType::WiredSwitch` is `WiredTouch`, named "WiredTouch".

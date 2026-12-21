@@ -26,6 +26,11 @@ pub enum Report {
     Presence {
         present: bool,
     },
+    /// One LED's colour, sent only in answer to a request.
+    Led {
+        led: u8,
+        colour: LedColour,
+    },
     Temperature(Temperature),
     /// A BME280's reading: pascals × 256 from a WiredTouch, in an unverified unit from any other type.
     Pressure(u32),
@@ -140,6 +145,18 @@ impl Report {
                 let [present] = take(command, data)?;
                 Some(Self::Presence {
                     present: present != 0,
+                })
+            }
+            c::LED => {
+                let [led, red, green, blue, brightness] = take(command, data)?;
+                Some(Self::Led {
+                    led,
+                    colour: LedColour {
+                        red,
+                        green,
+                        blue,
+                        brightness,
+                    },
                 })
             }
             c::TEMPERATURE => match profile.temperature {
@@ -317,6 +334,7 @@ impl Report {
             ]
             .concat(),
             Self::Presence { present: on } | Self::BleOnBoot { enabled: on } => vec![u8::from(*on)],
+            Self::Led { led, colour } => colour.payload(*led),
             Self::Temperature(temperature) => temperature.value().to_be_bytes().to_vec(),
             Self::Pressure(value) | Self::Humidity(value) | Self::Light { counts: value } => {
                 value.to_be_bytes().to_vec()
@@ -383,6 +401,7 @@ impl Report {
             Self::Capabilities(_) => c::CAPABILITIES,
             Self::Heartbeat { .. } => c::HEARTBEAT,
             Self::Presence { .. } => c::PRESENCE,
+            Self::Led { .. } => c::LED,
             Self::Temperature(_) => c::TEMPERATURE,
             Self::Pressure(_) => c::PRESSURE,
             Self::Humidity(_) => c::HUMIDITY,
@@ -480,6 +499,23 @@ impl Temperature {
         match self {
             Self::Celsius(value) | Self::CentiCelsius(value) => value,
         }
+    }
+}
+
+/// An LED's colour, and its brightness from 0 to [`Self::BRIGHTNESS_MAX`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LedColour {
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
+    pub brightness: u8,
+}
+
+impl LedColour {
+    pub const BRIGHTNESS_MAX: u8 = 31;
+
+    pub(crate) fn payload(self, led: u8) -> Vec<u8> {
+        vec![led, self.red, self.green, self.blue, self.brightness]
     }
 }
 

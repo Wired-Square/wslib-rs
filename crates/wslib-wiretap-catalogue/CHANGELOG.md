@@ -43,6 +43,9 @@
 - Fix: a signal's `byte_order` or `endianness` that isn't a string is a
   finding, and a serial frame's signals and mux are validated as a CAN
   frame's are, without the DBC rules for signal names.
+- Fix: DBC import refuses a file whose `SG_MUL_VAL_` ranges expand to more
+  than 262144 values in all, a nested selector's counted once for each value
+  of its own, instead of running out of memory.
 
 ## 0.6.0
 

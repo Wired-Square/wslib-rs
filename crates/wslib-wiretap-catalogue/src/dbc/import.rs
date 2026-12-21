@@ -117,6 +117,7 @@ pub fn convert_dbc_to_toml(dbc_content: &str) -> Result<String, DocumentError> {
     let comment_map = build_comment_map(&dbc.comments);
     let value_desc_map = build_value_desc_map(&dbc.value_descriptions);
     let ext_mux_map = build_extended_mux_map(&dbc.extended_multiplex);
+    refuse_wide_mux(&ext_mux_map)?;
 
     let default_byte_order = detect_default_byte_order(&dbc.messages);
 
@@ -367,6 +368,50 @@ struct ExtMuxEntry {
     signal_name: String,
     multiplexor_name: String,
     ranges: Vec<(u64, u64)>,
+}
+
+impl ExtMuxEntry {
+    fn value_count(&self) -> u64 {
+        self.ranges.iter().fold(0, |count: u64, (min, max)| {
+            let width = max.checked_sub(*min).map_or(0, |w| w.saturating_add(1));
+            count.saturating_add(width)
+        })
+    }
+}
+
+/// Four full 16-bit selectors' worth. Each value becomes a mux case of its own.
+const MAX_MUX_VALUES: u64 = 4 << 16;
+
+/// Refuses ranges that expand past [`MAX_MUX_VALUES`] in all. A signal under a
+/// nested selector expands once for each of that selector's own values.
+fn refuse_wide_mux(ext_mux_map: &HashMap<u32, Vec<ExtMuxEntry>>) -> Result<(), DocumentError> {
+    let mut total: u64 = 0;
+    for (msg_id, entries) in ext_mux_map {
+        let by_name: HashMap<&str, &ExtMuxEntry> = entries
+            .iter()
+            .map(|e| (e.signal_name.as_str(), e))
+            .collect();
+        for entry in entries {
+            let selectors = std::iter::successors(by_name.get(&*entry.multiplexor_name), |s| {
+                by_name.get(&*s.multiplexor_name)
+            });
+            // No chain is longer than the entries unless its selectors form a loop.
+            let count = selectors
+                .take(entries.len())
+                .fold(entry.value_count(), |count, selector| {
+                    count.saturating_mul(selector.value_count().max(1))
+                });
+            total = total.saturating_add(count);
+            if total > MAX_MUX_VALUES {
+                return Err(DocumentError::Refused(format!(
+                    "SG_MUL_VAL_ {msg_id} {}: the file's multiplexer ranges expand to more than \
+                     {MAX_MUX_VALUES} values",
+                    entry.signal_name
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn convert_signal(
@@ -1040,6 +1085,59 @@ SG_MUL_VAL_ 256 Muxed Sub 2-2;
                 "{toml}"
             );
         }
+    }
+
+    fn ranged_mux(ranges: &str) -> Result<String, DocumentError> {
+        convert_dbc_to_toml(&format!(
+            r#"VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_:
+
+BO_ 256 Data: 8 Vector__XXX
+ SG_ Sel M : 0|16@1+ (1,0) [0|65535] "" Vector__XXX
+ SG_ Sub m0M : 16|16@1+ (1,0) [0|65535] "" Vector__XXX
+ SG_ Muxed m0 : 32|8@1+ (1,0) [0|255] "" Vector__XXX
+
+{ranges}
+"#
+        ))
+    }
+
+    #[test]
+    fn mux_ranges_that_expand_past_the_limit_are_refused_by_signal() {
+        for (why, ranges) in [
+            ("one range", "SG_MUL_VAL_ 256 Muxed Sel 0-262144;"),
+            (
+                "several ranges",
+                "SG_MUL_VAL_ 256 Muxed Sel 0-200000, 300000-400000;",
+            ),
+            (
+                "a range as wide as its type",
+                "SG_MUL_VAL_ 256 Muxed Sel 0-18446744073709551615, 0-18446744073709551615;",
+            ),
+            (
+                "a range under a range",
+                "SG_MUL_VAL_ 256 Sub Sel 0-511;\nSG_MUL_VAL_ 256 Muxed Sub 0-1023;",
+            ),
+        ] {
+            let refused = ranged_mux(ranges).map(|toml| toml.len()).unwrap_err();
+            assert!(
+                matches!(refused, DocumentError::Refused(_)),
+                "{why}: {refused:?}"
+            );
+            assert!(refused.to_string().contains("Muxed"), "{why}: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_full_16_bit_selector_imports() {
+        let toml = ranged_mux("SG_MUL_VAL_ 256 Muxed Sel 0-65535;").unwrap();
+        assert_eq!(toml.matches("name = \"Muxed\"").count(), 65536);
+        assert!(ranged_mux("SG_MUL_VAL_ 256 Muxed Sel 9-1, 3-4;").is_ok());
     }
 
     #[test]

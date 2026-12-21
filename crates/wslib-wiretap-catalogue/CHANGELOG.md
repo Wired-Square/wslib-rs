@@ -46,6 +46,8 @@
 - Fix: DBC import refuses a file whose `SG_MUL_VAL_` ranges expand to more
   than 262144 values in all, a nested selector's counted once for each value
   of its own, instead of running out of memory.
+- Fix: DBC import refuses a file whose `SG_MUL_VAL_` selectors loop, or nest
+  more than 16 deep, instead of overflowing the stack.
 
 ## 0.6.0
 

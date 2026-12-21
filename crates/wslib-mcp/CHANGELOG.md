@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- `http::bind_with_retry_async`: `bind_with_retry` for a tokio runtime. The
+  blocking one holds its worker while it waits, so a rebind there could starve
+  the task releasing the port and fail with `AddrInUse`.
+
 ## 0.3.0
 
 - `StdioError::Panicked` and `StdioError::Cancelled`: the MCP service task

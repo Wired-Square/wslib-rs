@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2
+
+- Fix: DBC import keeps a muxed signal that has no `SG_MUL_VAL_` line in a
+  message where others do, in its `m<n>` case of the root selector. It was
+  dropped.
+
 ## 0.6.1
 
 - Fix: a frame with both `signals` and the legacy `signal` is validated, and

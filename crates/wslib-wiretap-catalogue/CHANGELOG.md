@@ -16,6 +16,10 @@
   `endianness`, as the parser does, not from `endianness` alone. The default
   is `[meta.can]`'s, not `[meta]`'s `default_endianness`, and a mux selector
   exports in it, as it decodes.
+- Fix: a serial frame, and a mux case of any frame, decodes and exports the
+  legacy `signal` where it has no `signals`, as a CAN or UDS frame does. A mux
+  case's `signal` has its layout validated. A Modbus frame still reads
+  `signals` alone.
 
 ## 0.6.0
 

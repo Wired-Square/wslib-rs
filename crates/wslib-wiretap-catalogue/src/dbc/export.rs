@@ -131,11 +131,10 @@ impl MuxDoc {
             }
 
             if let Some(case_table) = val.as_table() {
-                let signals = case_table
-                    .get("signals")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| arr.iter().filter_map(SignalDoc::from_toml).collect())
-                    .unwrap_or_default();
+                let signals = signal_entries(case_table)
+                    .iter()
+                    .filter_map(SignalDoc::from_toml)
+                    .collect();
 
                 let nested_mux = case_table
                     .get("mux")
@@ -1557,6 +1556,22 @@ signals = [{ name = "Current", start_bit = 0, bit_length = 8 }]
         let result = render_catalogue_as_dbc(toml, "Vector__XXX").unwrap();
         assert!(result.contains("SG_ Current "), "{result}");
         assert!(!result.contains("SG_ Legacy "), "{result}");
+    }
+
+    #[test]
+    fn a_mux_case_with_the_legacy_signal_exports_it() {
+        let toml = r#"
+[frame.can.0x100]
+length = 8
+[frame.can.0x100.mux]
+name = "Sel"
+start_bit = 0
+bit_length = 8
+[frame.can.0x100.mux.1]
+signal = [{ name = "Legacy", start_bit = 8, bit_length = 8 }]
+"#;
+        let result = render_catalogue_as_dbc(toml, "Vector__XXX").unwrap();
+        assert!(result.contains("SG_ Legacy m1 "), "{result}");
     }
 
     #[test]

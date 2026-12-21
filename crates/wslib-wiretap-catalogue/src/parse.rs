@@ -252,10 +252,11 @@ fn parse_enum_map(v: Option<&Value>) -> Option<BTreeMap<i64, String>> {
     if out.is_empty() { None } else { Some(out) }
 }
 
-fn normalise_signals(arr: Option<&Value>, inherited: bool) -> Vec<Signal> {
-    arr.and_then(Value::as_array)
-        .map(|a| a.iter().map(|s| normalise_signal(s, inherited)).collect())
-        .unwrap_or_default()
+fn normalise_signals(body: &Value, inherited: bool) -> Vec<Signal> {
+    raw_signals(body)
+        .iter()
+        .map(|s| normalise_signal(s, inherited))
+        .collect()
 }
 
 /// Port of `parseMux`.
@@ -267,7 +268,7 @@ pub(crate) fn parse_mux(mux: Option<&Value>, inherited: bool) -> Option<Mux> {
         if !is_mux_case_key(key) {
             continue;
         }
-        let signals = normalise_signals(get(case_data, "signals"), inherited);
+        let signals = normalise_signals(case_data, inherited);
         let nested = parse_mux(get(case_data, "mux"), inherited).map(Box::new);
         cases.insert(
             key.clone(),
@@ -548,10 +549,7 @@ pub(crate) fn raw_signals(body: &Value) -> &[Value] {
 
 /// A frame's own signals, under `signals` or the legacy `signal`.
 pub(crate) fn frame_signals(body: &Value) -> Vec<Signal> {
-    raw_signals(body)
-        .iter()
-        .map(|s| normalise_signal(s, false))
-        .collect()
+    normalise_signals(body, false)
 }
 
 /// Port of `resolveMirrorInheritance`.
@@ -1019,7 +1017,7 @@ impl Catalogue {
                     bus: as_u32(body, "bus"),
                     is_extended: None,
                     is_fd: None,
-                    signals: normalise_signals(get(body, "signals"), false),
+                    signals: frame_signals(body),
                     mux: parse_mux(get(body, "mux"), false),
                     // Tunnels are CAN-only: a serial source is already a byte
                     // stream, and `FramingEncoding::ModbusRtu` frames it there.
@@ -1241,6 +1239,36 @@ pub(crate) mod tests {
             .iter()
             .find(|s| s.name.as_deref() == Some(name))
             .unwrap_or_else(|| panic!("signal {name} present"))
+    }
+
+    #[test]
+    fn a_serial_frame_and_a_mux_case_read_the_legacy_signal_without_signals() {
+        let legacy = r#"signal = [{ name = "Legacy", start_bit = 8, bit_length = 8 }]"#;
+        let current = r#"signals = [{ name = "Current", start_bit = 8, bit_length = 8 }]"#;
+        for (keys, read) in [
+            (legacy.to_string(), "Legacy"),
+            (format!("{legacy}\n{current}"), "Current"),
+        ] {
+            let mux = |frame: &str| {
+                format!(
+                    "[{frame}.mux]\nname = \"Sel\"\nstart_bit = 0\nbit_length = 8\n\
+                     [{frame}.mux.1]\n{keys}\n"
+                )
+            };
+            let c = Catalogue::parse(&format!(
+                "[meta]\nname = \"x\"\n[frame.serial.0x01]\nlength = 4\n{keys}\n{}{}",
+                mux("frame.serial.0x01"),
+                mux("frame.can.0x100")
+            ))
+            .unwrap();
+            let serial = c.frame_by_key(Protocol::Serial, "0x01").unwrap();
+            let can = c.frame_by_key(Protocol::Can, "0x100").unwrap();
+            let case = |frame: &Frame| frame.mux.as_ref().unwrap().cases["1"].signals.clone();
+            for signals in [serial.signals.clone(), case(serial), case(can)] {
+                let names: Vec<_> = signals.iter().map(|s| s.name.as_deref()).collect();
+                assert_eq!(names, [Some(read)], "{keys}");
+            }
+        }
     }
 
     #[test]

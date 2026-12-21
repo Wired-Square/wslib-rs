@@ -692,11 +692,9 @@ fn validate_mux_object(prefix: &str, mux: &Value, errors: &mut Vec<ValidationErr
         let Some(case) = case_value.as_table() else {
             continue;
         };
-        if let Some(arr) = case.get("signals").and_then(Value::as_array) {
-            let mut names: HashMap<String, usize> = HashMap::new();
-            for (i, signal) in arr.iter().enumerate() {
-                validate_signal(&case_prefix, i, signal, &mut names, errors);
-            }
+        let mut names: HashMap<String, usize> = HashMap::new();
+        for (i, signal) in signal_entries(case).iter().enumerate() {
+            validate_signal(&case_prefix, i, signal, &mut names, errors);
         }
         if let Some(nested) = case.get("mux") {
             validate_mux_object(&case_prefix, nested, errors);
@@ -2262,6 +2260,23 @@ precision = "2"
         );
         let legacy_bad = validate(&catalogue(good, bad));
         assert!(legacy_bad.is_empty(), "{legacy_bad:?}");
+    }
+
+    #[test]
+    fn a_mux_case_with_the_legacy_signal_has_its_layout_validated() {
+        let toml = r#"
+[meta]
+name = "x"
+[frame.can.0x100]
+length = 8
+[frame.can.0x100.mux]
+name = "Sel"
+start_bit = 0
+bit_length = 8
+[frame.can.0x100.mux.1]
+signal = [{ name = "NoLength", start_bit = 8 }]
+"#;
+        assert_eq!(fields(&validate(toml)), ["frame.can.0x100.mux.1.signal[0]"]);
     }
 
     fn catalogue_scaled_everywhere(scale: &str) -> String {

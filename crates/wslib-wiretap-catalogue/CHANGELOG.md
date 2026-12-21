@@ -9,6 +9,9 @@
 - Fix: a `[meta.serial.checksum]` whose legacy `big_endian` isn't a boolean is
   a finding, unless a byte order overrides it. It reads as little-endian, as
   before.
+- Fix: a checksum's byte-order finding names `byte_order` when that is the
+  file's key, not always `endianness`. `validate_checksum_fields` still says
+  `checksum.endianness`.
 
 ## 0.6.0
 

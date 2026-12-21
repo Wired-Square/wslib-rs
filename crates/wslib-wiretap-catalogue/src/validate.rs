@@ -184,15 +184,15 @@ fn checksum_findings(prefix: &str, checksum: &Value) -> Vec<ValidationError> {
     let int_or = |key, absent| checksum.get(key).map_or(absent, Value::as_integer);
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let start_byte = int_or("start_byte", None);
+    let byte_order = ["byte_order", "endianness"]
+        .into_iter()
+        .find_map(|key| Some((key, checksum.get(key)?)));
     let input = ChecksumInput {
         name: String::new(),
         algorithm: checksum.get("algorithm").map(text).unwrap_or_default(),
         start_byte,
         byte_length: int_or("byte_length", Some(1)),
-        endianness: ["byte_order", "endianness"]
-            .into_iter()
-            .find_map(|key| checksum.get(key))
-            .map(text),
+        endianness: byte_order.map(|(_, order)| text(order)),
         calc_start_byte: int_or("calc_start_byte", Some(0)),
         calc_end_byte: int_or("calc_end_byte", start_byte),
         frame_length: default_frame_length(),
@@ -200,7 +200,12 @@ fn checksum_findings(prefix: &str, checksum: &Value) -> Vec<ValidationError> {
     let mut findings: Vec<_> = validate_checksum_fields(&input)
         .into_iter()
         .filter(|e| e.field != "checksum.name")
-        .map(|e| err(e.field.replacen("checksum", prefix, 1), e.message))
+        .map(|e| match byte_order {
+            Some((key, _)) if e.field == "checksum.endianness" => {
+                err(format!("{prefix}.{key}"), e.message)
+            }
+            _ => err(e.field.replacen("checksum", prefix, 1), e.message),
+        })
         .collect();
     let algorithm_field = format!("{prefix}.algorithm");
     if !findings.iter().any(|e| e.field == algorithm_field)
@@ -1921,6 +1926,26 @@ length = 4
             fields(&errs).contains(&"meta.serial.checksum.algorithm"),
             "{errs:?}"
         );
+    }
+
+    #[test]
+    fn a_checksum_byte_order_finding_names_the_key_that_carried_it() {
+        let table = "algorithm = \"crc16_modbus\"\nstart_byte = -2\nbyte_length = 2";
+        for (keys, named) in [
+            ("byte_order = \"middle\"", "byte_order"),
+            ("endianness = \"middle\"", "endianness"),
+            (
+                "byte_order = \"middle\"\nendianness = \"big\"",
+                "byte_order",
+            ),
+        ] {
+            let errs = validate_frame_checksum(&format!("{table}\n{keys}"));
+            assert_eq!(
+                fields(&errs),
+                [format!("frame.serial.0x10.checksum[0].{named}")],
+                "{keys}"
+            );
+        }
     }
 
     #[test]

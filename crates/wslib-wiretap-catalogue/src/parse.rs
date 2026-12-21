@@ -198,7 +198,7 @@ pub fn parse_id(id: &str) -> Option<u32> {
 
 /// Find a frame body in a section by its numeric id value (so `0x123` and `291`
 /// match). Mirrors `findFrameByNumericId`.
-fn find_frame_by_numeric_id<'a>(target: &str, section: &'a Value) -> Option<&'a Value> {
+pub(crate) fn find_frame_by_numeric_id<'a>(target: &str, section: &'a Value) -> Option<&'a Value> {
     let target_num = parse_id(target)?;
     let table = section.as_table()?;
     table
@@ -208,7 +208,7 @@ fn find_frame_by_numeric_id<'a>(target: &str, section: &'a Value) -> Option<&'a 
 }
 
 /// `value` may be a number (`copy = 291`) or a string (`copy = "0x123"`).
-fn id_ref_to_string(v: &Value) -> Option<String> {
+pub(crate) fn id_ref_to_string(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
         Value::Integer(i) => Some(i.to_string()),

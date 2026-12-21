@@ -7,7 +7,10 @@ use crate::DocumentError;
 use crate::decode::parse_mux_case_values;
 use crate::model::{EffectiveDefaults, Endianness};
 use crate::mux_case::is_mux_case_key;
-use crate::parse::{byte_order_of, parse_can_config, parse_id, signal_entries};
+use crate::parse::{
+    byte_order_of, find_frame_by_numeric_id, id_ref_to_string, parse_can_config, parse_id,
+    signal_entries,
+};
 
 /// Signal from parsed TOML
 #[derive(Debug, Clone)]
@@ -651,39 +654,32 @@ fn render(
     let mut comment_lines: Vec<String> = Vec::new();
 
     // Get CAN frames
-    let can_frames = table
-        .get("frame")
-        .and_then(|f| f.get("can"))
-        .and_then(|c| c.as_table());
+    let can_frames = table.get("frame").and_then(|f| f.get("can"));
 
     // Collect unique nodes (transmitters and receivers) - use owned Strings
     let mut nodes_set: HashSet<String> = HashSet::new();
     nodes_set.insert(default_receiver.to_string());
 
-    // Parse all frames first (two passes: collect then resolve mirrors)
+    // Parse all frames first, each resolved against the frame it names
     let mut frames: Vec<(u32, CanFrameDoc)> = Vec::new();
 
-    if let Some(can_table) = can_frames {
-        // First pass: collect all frames into a map for mirror lookups
-        let mut frame_map: HashMap<String, CanFrameDoc> = HashMap::new();
+    if let Some(can_frames) = can_frames
+        && let Some(can_table) = can_frames.as_table()
+    {
         for (id_str, frame_value) in can_table {
             if id_str != "config"
-                && let Some(frame) = CanFrameDoc::from_toml(frame_value)
+                && let Some(mut frame) = CanFrameDoc::from_toml(frame_value)
             {
-                frame_map.insert(id_str.clone(), frame);
-            }
-        }
-
-        // Second pass: resolve mirrors and collect frames
-        for (id_str, frame_value) in can_table {
-            if let Some(mut frame) = frame_map.get(id_str).cloned() {
                 let frame_id = parse_id(id_str)
                     .ok_or_else(|| format!("CAN frame key \"{id_str}\" is not a frame id"))?;
 
+                let named_by = |key| {
+                    let id = frame_value.get(key).and_then(id_ref_to_string)?;
+                    find_frame_by_numeric_id(&id, can_frames).and_then(CanFrameDoc::from_toml)
+                };
+
                 // Handle mirror_of: merge signals from primary frame
-                if let Some(mirror_of) = frame_value.get("mirror_of").and_then(|v| v.as_str())
-                    && let Some(primary) = frame_map.get(mirror_of)
-                {
+                if let Some(primary) = named_by("mirror_of") {
                     // Build map of mirror signals by bit position for override lookup
                     let mirror_by_position: HashMap<(i32, i32), SignalDoc> = frame
                         .signals
@@ -721,16 +717,13 @@ fn render(
                     if frame.mux.is_none() && primary.mux.is_some() {
                         frame.mux = primary.mux.clone();
                     }
+                }
 
-                    // Inherit length if not locally defined
-                    if frame.length.is_none() && primary.length.is_some() {
-                        frame.length = primary.length;
-                    }
-
-                    // Inherit transmitter if not locally defined
-                    if frame.transmitter.is_none() && primary.transmitter.is_some() {
-                        frame.transmitter = primary.transmitter.clone();
-                    }
+                // A frame that is also a copy takes its metadata from that source alone
+                let copies = frame_value.get("copy").and_then(id_ref_to_string).is_some();
+                if let Some(source) = named_by(if copies { "copy" } else { "mirror_of" }) {
+                    frame.length = frame.length.or(source.length);
+                    frame.transmitter = frame.transmitter.or(source.transmitter);
                 }
 
                 // Collect transmitters
@@ -1576,6 +1569,52 @@ signal = [
         // Voltage should appear twice (once per frame)
         let voltage_count = result.matches("SG_ Voltage").count();
         assert_eq!(voltage_count, 2, "Voltage should appear in both frames");
+    }
+
+    #[test]
+    fn a_frame_exports_what_the_parser_resolves_from_the_frame_it_names() {
+        for (key, id) in [
+            ("0x1AB", "427"),
+            ("0x1AB", "\"427\""),
+            ("0x1AB", "\"0X1ab\""),
+            ("427", "\"0x1AB\""),
+        ] {
+            for reference in [
+                format!("mirror_of = {id}"),
+                format!("copy = {id}"),
+                format!("mirror_of = {id}\ncopy = \"0x300\""),
+            ] {
+                let toml = format!(
+                    "[meta]\nname = \"x\"\n\
+                     [frame.can.{key}]\nlength = 6\ntransmitter = \"Source\"\n\
+                     signals = [{{ name = \"A\", start_bit = 0, bit_length = 8 }}]\n\
+                     [frame.can.0x300]\nlength = 3\ntransmitter = \"Other\"\n\
+                     [frame.can.0x200]\n{reference}\n\
+                     signals = [{{ name = \"B\", start_bit = 8, bit_length = 8 }}]\n"
+                );
+                let catalogue = crate::Catalogue::parse(&toml).unwrap();
+                let parsed = catalogue.frame(0x200).unwrap();
+                let text = render_catalogue_as_dbc(&toml, "Vector__XXX").unwrap();
+                let dbc = can_dbc::Dbc::try_from(text.as_str()).unwrap();
+                let exported = (dbc.messages.iter())
+                    .find(|message| message.id.raw() == 0x200)
+                    .unwrap();
+
+                let names: Vec<_> = exported.signals.iter().map(|s| Some(&*s.name)).collect();
+                let expected: Vec<_> = parsed.signals.iter().map(|s| s.name.as_deref()).collect();
+                assert_eq!(names, expected, "{key}: {reference}");
+                assert_eq!(
+                    exported.size,
+                    u64::from(parsed.length),
+                    "{key}: {reference}"
+                );
+                assert_eq!(
+                    exported.transmitter,
+                    can_dbc::Transmitter::NodeName(parsed.transmitter.clone().unwrap()),
+                    "{key}: {reference}"
+                );
+            }
+        }
     }
 
     #[test]

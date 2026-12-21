@@ -29,6 +29,7 @@
   extended form, under each value that decodes to it. A value two keys share
   goes to the case decode picks, and one the selector can't hold is left out.
   Such a case has its layout validated.
+- Fix: a catalogue with `[frame.can.config]` exports to DBC.
 
 ## 0.6.0
 

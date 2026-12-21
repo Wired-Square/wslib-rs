@@ -667,7 +667,9 @@ fn render(
         // First pass: collect all frames into a map for mirror lookups
         let mut frame_map: HashMap<String, CanFrameDoc> = HashMap::new();
         for (id_str, frame_value) in can_table {
-            if let Some(frame) = CanFrameDoc::from_toml(frame_value) {
+            if id_str != "config"
+                && let Some(frame) = CanFrameDoc::from_toml(frame_value)
+            {
                 frame_map.insert(id_str.clone(), frame);
             }
         }
@@ -1759,5 +1761,19 @@ signal = [{ name = "Speed", start_bit = 0, bit_length = 16 }]
             matches!(&err, DocumentError::Refused(why) if why.contains("\"speed\"")),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn the_can_config_section_is_not_a_frame() {
+        let toml = r#"
+[frame.can.config]
+default_byte_order = "big"
+[frame.can.0x100]
+length = 8
+signals = [{ name = "Plain", start_bit = 8, bit_length = 16 }]
+"#;
+        let dbc = render_catalogue_as_dbc(toml, "Vector__XXX").unwrap();
+        assert!(dbc.contains("SG_ Plain : 15|16@0+"), "{dbc}");
+        assert_eq!(dbc.matches("BO_ ").count(), 1, "{dbc}");
     }
 }

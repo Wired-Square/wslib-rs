@@ -32,6 +32,9 @@
 - Fix: a catalogue with `[frame.can.config]` exports to DBC.
 - Fix: a signal's `byte_order` that is neither `big` nor `little` is a
   finding, at `.byte_order`, as an `endianness` is.
+- Fix: DBC import takes the default byte order from the majority of the mux
+  selectors where there are any, since a selector can't state its own, else
+  from the majority of the signals.
 
 ## 0.6.0
 

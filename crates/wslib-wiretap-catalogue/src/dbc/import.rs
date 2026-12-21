@@ -118,7 +118,6 @@ pub fn convert_dbc_to_toml(dbc_content: &str) -> Result<String, DocumentError> {
     let value_desc_map = build_value_desc_map(&dbc.value_descriptions);
     let ext_mux_map = build_extended_mux_map(&dbc.extended_multiplex);
 
-    // Detect default byte order (majority wins)
     let default_byte_order = detect_default_byte_order(&dbc.messages);
 
     // Detect extended IDs and FD
@@ -413,18 +412,27 @@ fn convert_signal(
     }
 }
 
+/// The majority of the mux selectors where there are any, as a catalogue's
+/// selector can't state its own byte order, else of every signal.
 fn detect_default_byte_order(messages: &[can_dbc::Message]) -> String {
-    let mut little = 0usize;
-    let mut big = 0usize;
-    for msg in messages {
-        for sig in &msg.signals {
-            match sig.byte_order {
-                ByteOrder::LittleEndian => little += 1,
-                ByteOrder::BigEndian => big += 1,
-            }
-        }
+    let signals = || messages.iter().flat_map(|m| &m.signals);
+    let mut voters: Vec<_> = signals()
+        .filter(|s| {
+            matches!(
+                s.multiplexer_indicator,
+                MultiplexIndicator::Multiplexor
+                    | MultiplexIndicator::MultiplexorAndMultiplexedSignal(_)
+            )
+        })
+        .collect();
+    if voters.is_empty() {
+        voters = signals().collect();
     }
-    if big > little {
+    let big = voters
+        .iter()
+        .filter(|s| matches!(s.byte_order, ByteOrder::BigEndian))
+        .count();
+    if big > voters.len() - big {
         "big".to_string()
     } else {
         "little".to_string()
@@ -990,6 +998,48 @@ BO_ 256 Data: 8 Vector__XXX
             !result.contains("endianness ="),
             "Should not have explicit endianness when matching default"
         );
+    }
+
+    #[test]
+    fn an_imported_mux_decodes_in_its_selectors_byte_order() {
+        for (selector, nested, byte0, signal, value) in [
+            ("0|4@1+", "4|4@1+", 0x21, "15|16@0+", 0x1234),
+            ("7|4@0+", "3|4@0+", 0x12, "8|16@1+", 0x3412),
+        ] {
+            let dbc = format!(
+                r#"VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_:
+
+BO_ 256 Data: 8 Vector__XXX
+ SG_ Sel M : {selector} (1,0) [0|15] "" Vector__XXX
+ SG_ Sub m1M : {nested} (1,0) [0|15] "" Vector__XXX
+ SG_ Muxed m2 : {signal} (1,0) [0|65535] "" Vector__XXX
+ SG_ PlainA : {signal} (1,0) [0|65535] "" Vector__XXX
+ SG_ PlainB : {signal} (1,0) [0|65535] "" Vector__XXX
+
+SG_MUL_VAL_ 256 Sub Sel 1-1;
+SG_MUL_VAL_ 256 Muxed Sub 2-2;
+"#
+            );
+            let toml = convert_dbc_to_toml(&dbc).unwrap();
+            let catalogue = crate::Catalogue::parse(&toml).unwrap();
+            let bytes = [byte0, 0x12, 0x34, 0, 0, 0, 0, 0];
+            let decoded = crate::decode::decode_by_id(&catalogue, 256, &bytes).unwrap();
+            let read: Vec<_> = (decoded.signals.iter())
+                .map(|s| (s.name.as_str(), s.value))
+                .collect();
+            let value = f64::from(value);
+            assert_eq!(
+                read,
+                [("PlainA", value), ("PlainB", value), ("Muxed", value)],
+                "{toml}"
+            );
+        }
     }
 
     #[test]

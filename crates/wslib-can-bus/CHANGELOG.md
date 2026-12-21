@@ -4,6 +4,9 @@
 
 - Fix: `slcan` builds for iOS, without wslib-serial. An SLCAN bus there is
   refused as `OpenError::Unreachable`, and `BUS_FORMS` leaves it out.
+- Fix: a gs_usb or PEAK bus refused as `OpenError::Unreachable` off Linux no
+  longer says to name its SocketCAN interface; it says which platforms reach
+  the adapter and names the buses this build opens.
 
 ## 0.3.0
 

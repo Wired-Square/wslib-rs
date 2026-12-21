@@ -1374,6 +1374,23 @@ signal = [{ name = "Unread", start_bit = 0, bit_length = 16 }]
     }
 
     #[test]
+    fn a_modbus_manifest_that_does_not_parse_is_reported_once() {
+        let catalogue = |keys: &str| {
+            format!(
+                "[meta]\nname = \"x\"\n[frame.modbus.16]\n\
+                 signals = [{{ name = \"A\", start_bit = 0, {keys} }}]\n"
+            )
+        };
+        assert_eq!(
+            fields(&validate(&catalogue(
+                "bit_length = 16, byte_order = \"middle\""
+            ))),
+            ["frame.modbus.16.signal[0].byte_order"]
+        );
+        assert_eq!(fields(&validate(&catalogue(""))), ["frame.modbus"]);
+    }
+
+    #[test]
     fn modbus_bad_register_reported() {
         let toml = r#"
 [meta]
@@ -2288,6 +2305,7 @@ precision = "2"
                 "frame.can.0x100.signal[0]",
                 "frame.can.0x100.signal[0].precision",
                 "frame.serial.0x01.signal[0].precision",
+                "frame.modbus",
                 "frame.modbus.battery.signal[0].precision",
             ]
         );

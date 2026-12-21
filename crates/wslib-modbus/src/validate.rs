@@ -36,15 +36,26 @@ pub fn validate(content: &str) -> Vec<Finding> {
         .get("frame")
         .and_then(|f| f.get("modbus"))
         .and_then(Value::as_table);
-    if frames.is_some()
-        && let Err(ManifestError::BadRegister(name)) = ModbusManifest::parse(content)
-    {
-        findings.push(finding(
-            format!("frame.modbus.{name}"),
-            format!(
-                "frame '{name}' has no register_number and its name is not a register address (decimal or 0x-hex)"
-            ),
-        ));
+    if frames.is_some_and(|frames| !frames.is_empty()) {
+        match ModbusManifest::parse(content) {
+            Err(ManifestError::BadRegister(name)) => findings.push(finding(
+                format!("frame.modbus.{name}"),
+                format!(
+                    "frame '{name}' has no register_number and its name is not a register address (decimal or 0x-hex)"
+                ),
+            )),
+            Err(ManifestError::Toml(e)) => {
+                let orders = unread_orders(&table);
+                if orders.is_empty() {
+                    findings.push(finding(
+                        "frame.modbus",
+                        format!("No Modbus frame is read: {e}"),
+                    ));
+                }
+                findings.extend(orders);
+            }
+            Ok(_) | Err(ManifestError::NoFrames) => {}
+        }
     }
     for (key, frame) in frames.into_iter().flatten() {
         let prefix = format!("frame.modbus.{key}");
@@ -57,6 +68,43 @@ pub fn validate(content: &str) -> Vec<Finding> {
         }
         validate_signals(&prefix, frame, &mut findings);
         validate_layouts(&prefix, frame, &mut findings);
+    }
+    findings
+}
+
+/// Each byte or word order the manifest refuses, which leaves every frame unread.
+fn unread_orders(table: &Table) -> Vec<Finding> {
+    let modbus = |section| table.get(section).and_then(|s: &Value| s.get("modbus"));
+    let mut findings = Vec::new();
+    let mut check = |prefix: &str, table: &Value, keys: &[&str]| {
+        for key in keys {
+            if let Some(order) = table.get(key)
+                && !matches!(order.as_str(), Some("big" | "little"))
+            {
+                findings.push(finding(
+                    format!("{prefix}.{key}"),
+                    format!("{key} must be 'big' or 'little'; no Modbus frame is read"),
+                ));
+            }
+        }
+    };
+    if let Some(meta) = modbus("meta") {
+        check(
+            "meta.modbus",
+            meta,
+            &["default_byte_order", "default_word_order"],
+        );
+    }
+    let frames = modbus("frame").and_then(Value::as_table);
+    for (key, frame) in frames.into_iter().flatten() {
+        let signals = frame.get("signals").and_then(Value::as_array);
+        for (idx, signal) in signals.into_iter().flatten().enumerate() {
+            check(
+                &format!("frame.modbus.{key}.signal[{idx}]"),
+                signal,
+                &["byte_order", "endianness", "word_order"],
+            );
+        }
     }
     findings
 }
@@ -215,7 +263,11 @@ fn validate_layouts(prefix: &str, frame: &Value, findings: &mut Vec<Finding>) {
         .and_then(|t| t.parse().ok())
         .unwrap_or_default();
     for (idx, signal) in signal_entries(frame).iter().enumerate() {
-        let int = |key| signal.get(key).and_then(Value::as_integer);
+        // The manifest refuses a value outside u32 rather than skip its signal.
+        let int = |key| {
+            let value = signal.get(key).and_then(Value::as_integer);
+            value.filter(|value| u32::try_from(*value).is_ok())
+        };
         let numeric = signal
             .get("format")
             .and_then(Value::as_str)
@@ -327,6 +379,84 @@ display = "level-bar"
         let mux = format!("signals = []\n[frame.modbus.16.mux.1]\n{unread}");
         for read in [format!("signals = []\n{unread}"), mux] {
             assert!(validate(&catalogue(&read)).is_empty(), "{read}");
+        }
+    }
+
+    #[test]
+    fn a_manifest_that_does_not_parse_is_reported_at_the_key_or_with_the_reason() {
+        let catalogue = |meta: &str, signal: &str| {
+            format!(
+                "[meta]\nname = \"x\"\n[meta.modbus]\n{meta}\n[frame.modbus.16]\n\
+                 signals = [\n{{ name = \"Good\", start_bit = 0, bit_length = 16 }},\n\
+                 {{ name = \"A\", {signal} }}]\n"
+            )
+        };
+        let sound = "start_bit = 0, bit_length = 16";
+        assert!(validate(&catalogue("", sound)).is_empty());
+        for (meta, signal, fields_at_fault) in [
+            (
+                "",
+                "byte_order = \"middle\"",
+                &["frame.modbus.16.signal[1].byte_order"][..],
+            ),
+            (
+                "",
+                "endianness = 1",
+                &["frame.modbus.16.signal[1].endianness"],
+            ),
+            (
+                "",
+                "word_order = \"BIG\"",
+                &["frame.modbus.16.signal[1].word_order"],
+            ),
+            (
+                "default_byte_order = \"middle\"",
+                "",
+                &["meta.modbus.default_byte_order"],
+            ),
+            (
+                "default_word_order = 1",
+                "byte_order = \"middle\"",
+                &[
+                    "meta.modbus.default_word_order",
+                    "frame.modbus.16.signal[1].byte_order",
+                ],
+            ),
+        ] {
+            let toml = catalogue(meta, &format!("{sound}, {signal}"));
+            assert!(ModbusManifest::parse(&toml).is_err(), "{toml}");
+            assert_eq!(fields(&validate(&toml)), fields_at_fault, "{toml}");
+        }
+
+        for (meta, signal, reason) in [
+            ("device_address = 300", sound, "300"),
+            ("", "start_bit = 0", "missing field `bit_length`"),
+            ("", "start_bit = 0, bit_length = -1", "-1"),
+            (
+                "",
+                "start_bit = 0, bit_length = 16, byte_order = \"big\", endianness = \"big\"",
+                "duplicate field",
+            ),
+        ] {
+            let findings = validate(&catalogue(meta, signal));
+            assert_eq!(
+                fields(&findings),
+                ["frame.modbus"],
+                "{meta} {signal}: {findings:?}"
+            );
+            assert!(
+                findings[0].message.contains(reason),
+                "{reason}: {findings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_catalogue_without_a_modbus_frame_has_no_manifest_to_report() {
+        let bad = "[meta]\nname = \"x\"\n[meta.modbus]\ndefault_byte_order = \"middle\"\n";
+        for frames in ["", "[frame.modbus]\n", "[frame.can.0x100]\nlength = 8\n"] {
+            let findings = validate(&format!("{bad}{frames}"));
+            assert!(findings.is_empty(), "{frames}: {findings:?}");
         }
     }
 

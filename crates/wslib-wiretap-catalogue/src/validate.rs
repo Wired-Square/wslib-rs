@@ -1,6 +1,6 @@
 //! Validate a TOML catalogue, returning field-path + message findings.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use toml::Value;
@@ -10,6 +10,7 @@ use crate::model::{
     Catalogue, Endianness, FrameChecksum, IsoTpTunnelAddressing, IsoTpTunnelPayload,
     ValidationError,
 };
+use crate::mux_case::is_mux_case_key;
 use crate::parse::{
     MAX_PRECISION, can_id, header_position, parse_checksum, parse_id, parse_tunnel_addressing,
     parse_tunnel_payload, raw_signals, signal_entries,
@@ -681,11 +682,8 @@ fn validate_mux_object(prefix: &str, mux: &Value, errors: &mut Vec<ValidationErr
         ));
     }
 
-    let reserved: HashSet<&str> = ["name", "start_bit", "bit_length", "default"]
-        .into_iter()
-        .collect();
     for (key, case_value) in table {
-        if reserved.contains(key.as_str()) || key.parse::<i64>().is_err() {
+        if !is_mux_case_key(key) {
             continue;
         }
         let case_prefix = format!("{mux_prefix}.{key}");
@@ -2277,6 +2275,22 @@ bit_length = 8
 signal = [{ name = "NoLength", start_bit = 8 }]
 "#;
         assert_eq!(fields(&validate(toml)), ["frame.can.0x100.mux.1.signal[0]"]);
+    }
+
+    #[test]
+    fn a_mux_case_keyed_by_a_range_or_a_list_has_its_layout_validated() {
+        for key in ["1-3", "1,2", "0-3, 7"] {
+            let toml = format!(
+                "[meta]\nname = \"x\"\n[frame.can.0x100]\nlength = 8\n\
+                 [frame.can.0x100.mux]\nname = \"Sel\"\nstart_bit = 0\nbit_length = 8\n\
+                 [frame.can.0x100.mux.\"{key}\"]\n\
+                 signals = [{{ name = \"NoLength\", start_bit = 8 }}]\n"
+            );
+            assert_eq!(
+                fields(&validate(&toml)),
+                [format!("frame.can.0x100.mux.{key}.signal[0]")]
+            );
+        }
     }
 
     fn catalogue_scaled_everywhere(scale: &str) -> String {

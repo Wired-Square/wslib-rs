@@ -25,6 +25,10 @@
   high bits. A frame no combined selector describes, such as one with signals
   beside a nested mux or selectors that don't adjoin, is written in the
   extended form (`SG_MUL_VAL_`).
+- Fix: DBC export writes a mux case keyed by a range or a list, in the
+  extended form, under each value that decodes to it. A value two keys share
+  goes to the case decode picks, and one the selector can't hold is left out.
+  Such a case has its layout validated.
 
 ## 0.6.0
 

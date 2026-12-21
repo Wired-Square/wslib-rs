@@ -4,7 +4,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::DocumentError;
+use crate::decode::parse_mux_case_values;
 use crate::model::{EffectiveDefaults, Endianness};
+use crate::mux_case::is_mux_case_key;
 use crate::parse::{byte_order_of, parse_can_config, parse_id, signal_entries};
 
 /// Signal from parsed TOML
@@ -90,7 +92,8 @@ fn parse_notes(value: Option<&toml::Value>) -> Option<String> {
 /// Mux case from parsed TOML
 #[derive(Debug, Clone)]
 struct MuxCase {
-    value: String,
+    /// The selector values that decode to this case, ascending.
+    values: Vec<u64>,
     signals: Vec<SignalDoc>,
     nested_mux: Option<Box<MuxDoc>>,
     #[allow(dead_code)] // Parsed but not used - DBC has no comment type for mux cases
@@ -114,23 +117,25 @@ impl MuxDoc {
         let start_bit = table.get("start_bit")?.as_integer()? as i32;
         let bit_length = table.get("bit_length")?.as_integer()? as i32;
 
-        // Reserved keys that are not case values
-        let reserved: HashSet<&str> = ["name", "start_bit", "bit_length", "default"]
-            .iter()
-            .copied()
-            .collect();
-
+        // Decode takes the first case that matches, in the keys' text order.
+        let mut keys: Vec<&String> = table.keys().filter(|key| is_mux_case_key(key)).collect();
+        keys.sort();
+        let mut claimed = HashSet::new();
         let mut cases = Vec::new();
-        for (key, val) in table {
-            if reserved.contains(key.as_str()) {
-                continue;
-            }
-            // Case keys should be numeric
-            if key.parse::<i64>().is_err() {
+        for key in keys {
+            let mut values: Vec<u64> = parse_mux_case_values(key)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|value| u64::try_from(value).ok())
+                .filter(|value| bit_length >= 64 || value >> bit_length.max(0) == 0)
+                .filter(|value| claimed.insert(*value))
+                .collect();
+            values.sort();
+            if values.is_empty() {
                 continue;
             }
 
-            if let Some(case_table) = val.as_table() {
+            if let Some(case_table) = table[key].as_table() {
                 let signals = signal_entries(case_table)
                     .iter()
                     .filter_map(SignalDoc::from_toml)
@@ -143,7 +148,7 @@ impl MuxDoc {
                 let notes = parse_notes(case_table.get("notes"));
 
                 cases.push(MuxCase {
-                    value: key.clone(),
+                    values,
                     signals,
                     nested_mux,
                     notes,
@@ -151,12 +156,7 @@ impl MuxDoc {
             }
         }
 
-        // Sort cases numerically
-        cases.sort_by(|a, b| {
-            let av: i64 = a.value.parse().unwrap_or(i64::MAX);
-            let bv: i64 = b.value.parse().unwrap_or(i64::MAX);
-            av.cmp(&bv)
-        });
+        cases.sort_by_key(|case| case.values[0]);
 
         Some(MuxDoc {
             name,
@@ -403,15 +403,18 @@ struct FlattenedMux {
 }
 
 /// `None` where no single selector value selects a signal: selectors that don't
-/// adjoin or differ in width between cases, or a signal in a case that doesn't
-/// fix every selector.
+/// adjoin or differ in width between cases, a case of several values, or a
+/// signal in a case that doesn't fix every selector.
 fn flatten_mux(mux: &MuxDoc, order: Endianness) -> Option<FlattenedMux> {
     let is_nested = mux.cases.iter().any(|c| c.nested_mux.is_some());
     let mut nested_bits = None;
     let mut signals = Vec::new();
     for case in &mux.cases {
-        let Ok(value) = case.value.parse::<u64>() else {
+        if case.signals.is_empty() && case.nested_mux.is_none() {
             continue;
+        }
+        let [value] = case.values[..] else {
+            return None;
         };
         if is_nested && !case.signals.is_empty() {
             return None;
@@ -472,17 +475,12 @@ fn collect_extended_mux_info(
     nested_selectors: &mut Vec<ExtendedMuxSelector>,
 ) {
     for case in &mux.cases {
-        let case_value: u64 = match case.value.parse() {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-
         // Add signals from this case
         for signal in &case.signals {
             signals.push(ExtendedMuxSignal {
                 signal: signal.clone(),
                 multiplexor_name: parent_multiplexor.to_string(),
-                mux_values: vec![case_value],
+                mux_values: case.values.clone(),
             });
         }
 
@@ -499,7 +497,7 @@ fn collect_extended_mux_info(
                 start_bit: nested_mux.start_bit,
                 bit_length: nested_mux.bit_length,
                 parent_multiplexor: parent_multiplexor.to_string(),
-                mux_values: vec![case_value],
+                mux_values: case.values.clone(),
             });
 
             // Recursively collect signals controlled by nested mux
@@ -1695,6 +1693,39 @@ signal = [{ name = "Legacy", start_bit = 8, bit_length = 8 }]
 "#;
         let result = render_catalogue_as_dbc(toml, "Vector__XXX").unwrap();
         assert!(result.contains("SG_ Legacy m1 "), "{result}");
+    }
+
+    #[test]
+    fn a_case_exports_under_every_value_that_decodes_to_it() {
+        let cases = |bit_length, keys: &[&str]| {
+            let signals = (keys.iter().enumerate())
+                .map(|(i, key)| case_signal(&format!("mux.\"{key}\""), &i.to_string()));
+            mux_table("mux", 0, bit_length) + &signals.collect::<String>()
+        };
+        let nested_under_range = mux_table("mux", 0, 4)
+            + &mux_table("mux.\"1-3\".mux", 4, 4)
+            + &case_signal("mux.\"1-3\".mux.\"2,5\"", "Nested");
+        for (why, mux) in [
+            ("a range and a list", cases(8, &["1-3", "5, 9", "7"])),
+            ("a reversed range", cases(8, &["3-1"])),
+            (
+                "the first key in text order wins",
+                cases(8, &["2", "1-3", "10-12", "11"]),
+            ),
+            (
+                "values past the selector's width",
+                cases(4, &["12-20", "17"]),
+            ),
+            ("a range the decoder caps", cases(12, &["0-2000", "1500"])),
+            ("a nested mux under a range", nested_under_range),
+        ] {
+            for order in ["little", "big"] {
+                for mode in [MuxExportMode::Flattened, MuxExportMode::Extended] {
+                    let dbc = assert_dbc_selects_what_decodes(&mux, order, mode);
+                    assert!(dbc.contains("SG_MUL_VAL_ 256"), "{why}\n{dbc}");
+                }
+            }
+        }
     }
 
     #[test]

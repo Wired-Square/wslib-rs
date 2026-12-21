@@ -73,6 +73,11 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
             .and_then(Value::as_table);
         for (key, frame) in frames.into_iter().flatten() {
             let prefix = format!("frame.{protocol}.{key}");
+            if protocol == "serial"
+                && let Some(frame) = frame.as_table()
+            {
+                validate_layout(&prefix, frame, &mut errors);
+            }
             validate_signals_in_every_section(&prefix, frame, &mut errors);
             match frame.get("checksum") {
                 Some(Value::Array(checksums)) => {
@@ -572,8 +577,10 @@ fn validate_signal(
         names.insert(name.clone(), idx);
     }
 
-    // DBC-compat: max 32 chars, alphanumeric + underscore only.
-    if name.len() > 32 {
+    // DBC-compat: max 32 chars, alphanumeric + underscore only. A serial frame is
+    // never exported to DBC.
+    let named_for_dbc = !prefix.starts_with("frame.serial.");
+    if named_for_dbc && name.len() > 32 {
         errors.push(err(
             format!("{prefix}.signal[{idx}].name"),
             format!(
@@ -582,7 +589,7 @@ fn validate_signal(
             ),
         ));
     }
-    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    if named_for_dbc && !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         errors.push(err(
             format!("{prefix}.signal[{idx}].name"),
             format!("Signal name '{name}' contains invalid characters for DBC export (only A-Z, a-z, 0-9, _ allowed)"),
@@ -625,10 +632,10 @@ fn validate_signal(
     }
 
     for key in ["byte_order", "endianness"] {
-        if let Some(e) = table.get(key).and_then(Value::as_str)
-            && e != "little"
-            && e != "big"
+        if let Some(order) = table.get(key)
+            && !matches!(order.as_str(), Some("little" | "big"))
         {
+            let e = order.as_str().unwrap_or(order.type_str());
             errors.push(err(
                 format!("{prefix}.signal[{idx}].{key}"),
                 format!("Invalid {key} '{e}'. Must be 'little' or 'big'"),
@@ -1344,6 +1351,47 @@ bit_length = 8
                 .collect();
             assert_eq!(fields(&errs), named, "{keys}");
         }
+    }
+
+    #[test]
+    fn a_byte_order_that_is_not_a_string_is_a_finding() {
+        let errs = validate(
+            "[meta]\nname = \"x\"\n[frame.can.0x100]\nlength = 8\n\
+             signals = [{ name = \"A\", start_bit = 0, bit_length = 8, byte_order = 1, endianness = true }]\n",
+        );
+        assert_eq!(
+            fields(&errs),
+            [
+                "frame.can.0x100.signal[0].byte_order",
+                "frame.can.0x100.signal[0].endianness"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_serial_frames_signals_are_checked_without_the_dbc_name_rules() {
+        let catalogue = |signal: &str| {
+            format!(
+                "[meta]\nname = \"x\"\n[meta.serial]\nencoding = \"slip\"\n\
+                 [frame.serial.status]\nlength = 80\nsignals = [{signal}]\n\
+                 [frame.serial.status.mux]\nname = \"Sel\"\nstart_bit = 0\nbit_length = 8\n\
+                 [frame.serial.status.mux.1]\nsignals = [{signal}]\n"
+            )
+        };
+        let sound = r#"{ name = "Battery voltage, as the pack reports it", start_bit = 600, bit_length = 16 }"#;
+        let errs = validate(&catalogue(sound));
+        assert!(errs.is_empty(), "{errs:?}");
+
+        let bad = r#"{ name = "A", start_bit = 0, byte_order = "middle" }"#;
+        assert_eq!(
+            fields(&validate(&catalogue(bad))),
+            [
+                "frame.serial.status.signal[0]",
+                "frame.serial.status.signal[0].byte_order",
+                "frame.serial.status.mux.1.signal[0]",
+                "frame.serial.status.mux.1.signal[0].byte_order",
+            ]
+        );
     }
 
     #[test]
@@ -2304,6 +2352,7 @@ precision = "2"
             vec![
                 "frame.can.0x100.signal[0]",
                 "frame.can.0x100.signal[0].precision",
+                "frame.serial.0x01.signal[0]",
                 "frame.serial.0x01.signal[0].precision",
                 "frame.modbus",
                 "frame.modbus.battery.signal[0].precision",

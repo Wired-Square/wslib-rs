@@ -40,6 +40,9 @@
   source's length and transmitter.
 - Fix: a DBC frame without a `length` is long enough for the signals under a
   nested mux.
+- Fix: a signal's `byte_order` or `endianness` that isn't a string is a
+  finding, and a serial frame's signals and mux are validated as a CAN
+  frame's are, without the DBC rules for signal names.
 
 ## 0.6.0
 

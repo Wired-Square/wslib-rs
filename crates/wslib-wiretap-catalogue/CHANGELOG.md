@@ -20,6 +20,11 @@
   legacy `signal` where it has no `signals`, as a CAN or UDS frame does. A mux
   case's `signal` has its layout validated. A Modbus frame still reads
   `signals` alone.
+- Fix: a flattened DBC export tags a nested mux's signals with the value the
+  combined selector's bits hold: little-endian, the nested selector's are the
+  high bits. A frame no combined selector describes, such as one with signals
+  beside a nested mux or selectors that don't adjoin, is written in the
+  extended form (`SG_MUL_VAL_`).
 
 ## 0.6.0
 

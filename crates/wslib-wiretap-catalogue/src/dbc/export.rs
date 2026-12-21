@@ -395,58 +395,51 @@ fn dlc_from_usage(frame: &CanFrameDoc) -> i32 {
     ((max_bit + 7) / 8).max(1)
 }
 
-/// Flattened mux signal for export
-struct FlattenedMuxSignal {
-    signal: SignalDoc,
-    composite_value: u64,
+/// A mux as one selector over adjacent selectors' bits, each signal tagged with
+/// the value those bits hold when its case decodes.
+struct FlattenedMux {
+    bit_length: i32,
+    signals: Vec<(u64, SignalDoc)>,
 }
 
-/// Flatten nested mux into single-level mux
-fn flatten_mux(mux: &MuxDoc, outer_value: u64, outer_bit_length: i32) -> Vec<FlattenedMuxSignal> {
-    let mut result = Vec::new();
-
+/// `None` where no single selector value selects a signal: selectors that don't
+/// adjoin or differ in width between cases, or a signal in a case that doesn't
+/// fix every selector.
+fn flatten_mux(mux: &MuxDoc, order: Endianness) -> Option<FlattenedMux> {
+    let is_nested = mux.cases.iter().any(|c| c.nested_mux.is_some());
+    let mut nested_bits = None;
+    let mut signals = Vec::new();
     for case in &mux.cases {
-        let case_value: u64 = match case.value.parse() {
-            Ok(v) => v,
-            Err(_) => continue,
+        let Ok(value) = case.value.parse::<u64>() else {
+            continue;
         };
-
-        // Compute composite value
-        let composite = if outer_bit_length > 0 {
-            (outer_value << mux.bit_length) | case_value
-        } else {
-            case_value
+        if is_nested && !case.signals.is_empty() {
+            return None;
+        }
+        signals.extend(case.signals.iter().map(|s| (value, s.clone())));
+        let Some(nested) = &case.nested_mux else {
+            continue;
         };
-
-        // Add signals from this case
-        for signal in &case.signals {
-            result.push(FlattenedMuxSignal {
-                signal: signal.clone(),
-                composite_value: composite,
-            });
+        let inner = flatten_mux(nested, order)?;
+        if nested.start_bit != mux.start_bit + mux.bit_length
+            || *nested_bits.get_or_insert(inner.bit_length) != inner.bit_length
+            || mux.bit_length.min(inner.bit_length) < 1
+            || mux.bit_length + inner.bit_length > 64
+        {
+            return None;
         }
-
-        // Recursively handle nested mux
-        if let Some(nested_mux) = &case.nested_mux {
-            let nested_results = flatten_mux(nested_mux, composite, mux.bit_length);
-            result.extend(nested_results);
-        }
+        signals.extend(inner.signals.into_iter().map(|(inner_value, signal)| {
+            let combined = match order {
+                Endianness::Little => inner_value << mux.bit_length | value,
+                Endianness::Big => value << inner.bit_length | inner_value,
+            };
+            (combined, signal)
+        }));
     }
-
-    result
-}
-
-/// Calculate total bit length needed for flattened mux selector
-fn calculate_total_mux_bits(mux: &MuxDoc) -> i32 {
-    let mut total = mux.bit_length;
-
-    for case in &mux.cases {
-        if let Some(nested) = &case.nested_mux {
-            total = total.max(mux.bit_length + calculate_total_mux_bits(nested));
-        }
-    }
-
-    total
+    Some(FlattenedMux {
+        bit_length: mux.bit_length + nested_bits.unwrap_or(0),
+        signals,
+    })
 }
 
 /// Extended mux signal info for SG_MUL_VAL_ generation
@@ -618,7 +611,8 @@ fn render_sg_mul_val(
 /// Mux export mode
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MuxExportMode {
-    /// Legacy mode: flatten nested mux into composite values
+    /// Legacy mode: nested selectors as one combined selector, or as `Extended`
+    /// for a frame no combined selector describes
     Flattened,
     /// Extended mode: use SG_MUL_VAL_ with proper mNM notation
     #[default]
@@ -806,30 +800,32 @@ fn render(
 
         // Mux handling
         if let Some(mux) = &frame.mux {
-            match mux_mode {
-                MuxExportMode::Flattened => {
-                    render_mux_flattened(
-                        &mut out,
-                        &mut val_lines,
-                        &mut comment_lines,
-                        *frame_id,
-                        mux,
-                        default_receiver,
-                        default_endianness,
-                    );
-                }
-                MuxExportMode::Extended => {
-                    render_mux_extended(
-                        &mut out,
-                        &mut val_lines,
-                        &mut sg_mul_val_lines,
-                        &mut comment_lines,
-                        *frame_id,
-                        mux,
-                        default_receiver,
-                        default_endianness,
-                    );
-                }
+            let flattened = match mux_mode {
+                MuxExportMode::Flattened => flatten_mux(mux, default_endianness),
+                MuxExportMode::Extended => None,
+            };
+            if let Some(flattened) = flattened {
+                render_mux_flattened(
+                    &mut out,
+                    &mut val_lines,
+                    &mut comment_lines,
+                    *frame_id,
+                    mux,
+                    flattened,
+                    default_receiver,
+                    default_endianness,
+                );
+            } else {
+                render_mux_extended(
+                    &mut out,
+                    &mut val_lines,
+                    &mut sg_mul_val_lines,
+                    &mut comment_lines,
+                    *frame_id,
+                    mux,
+                    default_receiver,
+                    default_endianness,
+                );
             }
         }
 
@@ -863,24 +859,23 @@ fn render(
     Ok(out)
 }
 
-/// Render mux using flattened composite values (legacy mode)
+/// Render mux as one combined selector (legacy mode)
 fn render_mux_flattened(
     out: &mut String,
     val_lines: &mut Vec<String>,
     comment_lines: &mut Vec<String>,
     frame_id: u32,
     mux: &MuxDoc,
+    flattened: FlattenedMux,
     default_receiver: &str,
     default_endianness: Endianness,
 ) {
-    let total_mux_bits = calculate_total_mux_bits(mux);
-
     // Create synthetic selector signal
     let selector_name = mux.name.as_deref().unwrap_or("MUX");
     let selector = SignalDoc {
         name: selector_name.to_string(),
         start_bit: mux.start_bit,
-        bit_length: total_mux_bits,
+        bit_length: flattened.bit_length,
         factor: Some(1.0),
         offset: Some(0.0),
         unit: None,
@@ -899,34 +894,26 @@ fn render_mux_flattened(
         default_endianness,
     ));
 
-    // Flatten all nested mux signals
-    let flattened = flatten_mux(mux, 0, 0);
+    let mut signals = flattened.signals;
+    signals.sort_by_key(|(value, signal)| (*value, signal.start_bit));
 
-    // Sort by composite value then by start_bit
-    let mut sorted: Vec<_> = flattened.iter().collect();
-    sorted.sort_by(|a, b| {
-        a.composite_value
-            .cmp(&b.composite_value)
-            .then(a.signal.start_bit.cmp(&b.signal.start_bit))
-    });
-
-    for flat in sorted {
-        let mtag = format!("m{}", flat.composite_value);
+    for (value, signal) in &signals {
+        let mtag = format!("m{value}");
         out.push_str(&render_signal(
-            &flat.signal,
+            signal,
             Some(&mtag),
             default_receiver,
             default_endianness,
         ));
-        if let Some(val_line) = render_enum_vals(frame_id, &flat.signal) {
+        if let Some(val_line) = render_enum_vals(frame_id, signal) {
             val_lines.push(val_line);
         }
         // Collect signal comment
-        if let Some(notes) = &flat.signal.notes {
+        if let Some(notes) = &signal.notes {
             comment_lines.push(format!(
                 "CM_ SG_ {} {} \"{}\";\n",
                 frame_id,
-                flat.signal.name,
+                signal.name,
                 escape_dbc(notes)
             ));
         }
@@ -1081,6 +1068,7 @@ fn render_mux_extended(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use can_dbc::MultiplexIndicator;
 
     #[test]
     fn test_dbc_start_bit_little() {
@@ -1241,11 +1229,6 @@ name = "MUX"
 start_bit = 0
 bit_length = 4
 
-[frame.can."0x200".mux."0"]
-signals = [
-    { name = "Signal_A", start_bit = 16, bit_length = 8 },
-]
-
 [frame.can."0x200".mux."0".mux]
 name = "SUB"
 start_bit = 4
@@ -1272,12 +1255,152 @@ signals = [
             "Flattened mode should not have SG_MUL_VAL_ entries"
         );
 
-        // Signals should use composite values (outer << inner_bits | inner)
-        // For mux case 0 with nested case 1: composite = (0 << 4) | 1 = 1
+        // Little-endian, the nested selector's bits are the high ones: (1 << 4) | 0
         assert!(
-            result.contains("Signal_B m1 :"),
+            result.contains("Signal_B m16 :"),
             "Missing Signal_B with composite mux value"
         );
+    }
+
+    fn dbc_mux_applies(dbc: &can_dbc::Dbc, name: &str, bytes: &[u8]) -> bool {
+        let signals = &dbc.messages[0].signals;
+        let named = |name: &str| signals.iter().find(|s| s.name == name).unwrap();
+        let value = match named(name).multiplexer_indicator {
+            MultiplexIndicator::Plain | MultiplexIndicator::Multiplexor => return true,
+            MultiplexIndicator::MultiplexedSignal(value)
+            | MultiplexIndicator::MultiplexorAndMultiplexedSignal(value) => value,
+        };
+        let extended = dbc
+            .extended_multiplex
+            .iter()
+            .find(|e| e.signal_name == name);
+        let (selector, ranges) = match extended {
+            Some(e) => (
+                named(&e.multiplexor_signal_name),
+                (e.mappings.iter())
+                    .map(|m| (m.min_value, m.max_value))
+                    .collect(),
+            ),
+            None => (
+                (signals.iter())
+                    .find(|s| s.multiplexer_indicator == MultiplexIndicator::Multiplexor)
+                    .unwrap(),
+                vec![(value, value)],
+            ),
+        };
+        let start = selector.start_bit as i32;
+        let (start, order) = match selector.byte_order {
+            can_dbc::ByteOrder::LittleEndian => (start, Endianness::Little),
+            can_dbc::ByteOrder::BigEndian => (dbc_start_bit(start, 0, '0'), Endianness::Big),
+        };
+        let read =
+            wslib_bits::extract_bits(bytes, start as u32, selector.size as u32, order, false);
+        ranges
+            .iter()
+            .any(|(min, max)| (*min..=*max).contains(&(read as u64)))
+            && dbc_mux_applies(dbc, &selector.name, bytes)
+    }
+
+    fn assert_dbc_selects_what_decodes(mux: &str, order: &str, mode: MuxExportMode) -> String {
+        let toml = format!(
+            "[meta]\nname = \"x\"\n[meta.can]\ndefault_byte_order = \"{order}\"\n\
+             [frame.can.0x100]\nlength = 8\n{mux}"
+        );
+        let catalogue = crate::Catalogue::parse(&toml).unwrap();
+        let frame = catalogue.frame(0x100).unwrap();
+        let text = render_catalogue_as_dbc_with_mode(&toml, "Vector__XXX", mode).unwrap();
+        let dbc = can_dbc::Dbc::try_from(text.as_str()).unwrap();
+        for head in (0..=u16::MAX).step_by(7) {
+            let mut bytes = [0; 8];
+            bytes[..2].copy_from_slice(&head.to_le_bytes());
+            let mut decoded: Vec<String> = crate::decode::decode_frame(&catalogue, frame, &bytes)
+                .signals
+                .into_iter()
+                .map(|s| s.name)
+                .collect();
+            let mut selected: Vec<String> = (dbc.messages[0].signals.iter())
+                .map(|s| s.name.clone())
+                .filter(|name| name.starts_with("Sig") && dbc_mux_applies(&dbc, name, &bytes))
+                .collect();
+            decoded.sort();
+            selected.sort();
+            assert_eq!(
+                selected,
+                decoded,
+                "{order} {mode:?} {:02X?}\n{text}",
+                &bytes[..2]
+            );
+        }
+        text
+    }
+
+    fn mux_table(path: &str, start_bit: u8, bit_length: u8) -> String {
+        let name = path.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+        format!(
+            "[frame.can.0x100.{path}]\nname = \"{name}\"\n\
+             start_bit = {start_bit}\nbit_length = {bit_length}\n"
+        )
+    }
+
+    fn case_signal(case: &str, name: &str) -> String {
+        format!(
+            "[[ frame.can.0x100.{case}.signals ]]\n\
+             name = \"Sig{name}\"\nstart_bit = 32\nbit_length = 8\n"
+        )
+    }
+
+    #[test]
+    fn a_combined_selector_reads_the_tag_of_the_case_that_decodes() {
+        let two_deep = [
+            mux_table("mux", 0, 3),
+            mux_table("mux.1.mux", 3, 5),
+            case_signal("mux.1.mux.2", "A"),
+            case_signal("mux.1.mux.9", "B"),
+            mux_table("mux.5.mux", 3, 5),
+            case_signal("mux.5.mux.2", "C"),
+        ];
+        let three_deep = [
+            mux_table("mux", 0, 2),
+            mux_table("mux.1.mux", 2, 3),
+            mux_table("mux.1.mux.4.mux", 5, 4),
+            case_signal("mux.1.mux.4.mux.3", "A"),
+            case_signal("mux.1.mux.4.mux.12", "B"),
+        ];
+        for order in ["big", "little"] {
+            for mux in [two_deep.concat(), three_deep.concat()] {
+                let dbc = assert_dbc_selects_what_decodes(&mux, order, MuxExportMode::Flattened);
+                assert!(!dbc.contains("SG_MUL_VAL_ 256"), "{dbc}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_mux_no_combined_selector_describes_is_written_extended() {
+        let outer = mux_table("mux", 0, 3);
+        let nested = mux_table("mux.1.mux", 3, 5) + &case_signal("mux.1.mux.2", "A");
+        let apart = mux_table("mux.1.mux", 8, 4) + &case_signal("mux.1.mux.2", "A");
+        let elsewhere = mux_table("mux.2.mux", 8, 5) + &case_signal("mux.2.mux.2", "B");
+        let narrower = mux_table("mux.2.mux", 3, 4) + &case_signal("mux.2.mux.2", "B");
+        let direct = case_signal("mux.1", "Direct");
+        let unnested = case_signal("mux.2", "Unnested");
+        for (why, mux) in [
+            ("selectors apart", outer.clone() + &apart),
+            ("nested elsewhere", outer.clone() + &nested + &elsewhere),
+            ("nested narrower", outer.clone() + &nested + &narrower),
+            (
+                "a signal beside a nested mux",
+                outer.clone() + &direct + &nested,
+            ),
+            (
+                "a case without a nested mux",
+                outer.clone() + &nested + &unnested,
+            ),
+        ] {
+            for order in ["little", "big"] {
+                let dbc = assert_dbc_selects_what_decodes(&mux, order, MuxExportMode::Flattened);
+                assert!(dbc.contains("SG_MUL_VAL_ 256"), "{why}\n{dbc}");
+            }
+        }
     }
 
     #[test]

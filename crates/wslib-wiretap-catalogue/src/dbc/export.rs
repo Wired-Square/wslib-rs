@@ -381,21 +381,19 @@ fn dlc_from_usage(frame: &CanFrameDoc) -> i32 {
         max_bit = max_bit.max(s.start_bit + s.bit_length);
     }
 
-    // Check mux
     if let Some(mux) = &frame.mux {
-        max_bit = max_bit.max(mux.start_bit + mux.bit_length);
-        for case in &mux.cases {
-            for s in &case.signals {
-                max_bit = max_bit.max(s.start_bit + s.bit_length);
-            }
-            // Include nested mux selector in sizing
-            if let Some(nested) = &case.nested_mux {
-                max_bit = max_bit.max(nested.start_bit + nested.bit_length);
-            }
-        }
+        max_bit = max_bit.max(mux_end_bit(mux));
     }
 
     ((max_bit + 7) / 8).max(1)
+}
+
+fn mux_end_bit(mux: &MuxDoc) -> i32 {
+    let ends = mux.cases.iter().flat_map(|case| {
+        let signals = case.signals.iter().map(|s| s.start_bit + s.bit_length);
+        signals.chain(case.nested_mux.as_deref().map(mux_end_bit))
+    });
+    ends.fold(mux.start_bit + mux.bit_length, i32::max)
 }
 
 /// A mux as one selector over adjacent selectors' bits, each signal tagged with
@@ -1392,6 +1390,27 @@ signals = [
             for order in ["little", "big"] {
                 let dbc = assert_dbc_selects_what_decodes(&mux, order, MuxExportMode::Flattened);
                 assert!(dbc.contains("SG_MUL_VAL_ 256"), "{why}\n{dbc}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_without_a_length_reaches_past_its_deepest_nested_signal() {
+        let two_deep = mux_table("mux", 0, 4)
+            + &mux_table("mux.1.mux", 4, 4)
+            + &case_signal("mux.1.mux.2", "A");
+        let three_deep = mux_table("mux", 0, 4)
+            + &mux_table("mux.1.mux", 4, 4)
+            + &mux_table("mux.1.mux.2.mux", 8, 4)
+            + &case_signal("mux.1.mux.2.mux.3", "A");
+        for order in ["little", "big"] {
+            for mux in [&two_deep, &three_deep] {
+                let toml = format!(
+                    "[meta.can]\ndefault_byte_order = \"{order}\"\n\
+                     [frame.can.0x100]\nname = \"F\"\n{mux}"
+                );
+                let dbc = render_catalogue_as_dbc(&toml, "Vector__XXX").unwrap();
+                assert!(dbc.contains("BO_ 256 F: 5 "), "{dbc}");
             }
         }
     }

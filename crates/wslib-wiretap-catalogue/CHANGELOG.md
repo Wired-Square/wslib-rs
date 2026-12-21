@@ -38,6 +38,8 @@
 - Fix: DBC export resolves `mirror_of` by frame id, as the parser does, so
   `256` and `"0X100"` name `[frame.can.0x100]`, and gives a `copy` its
   source's length and transmitter.
+- Fix: a DBC frame without a `length` is long enough for the signals under a
+  nested mux.
 
 ## 0.6.0
 

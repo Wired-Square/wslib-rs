@@ -49,6 +49,12 @@ pub fn validate(content: &str) -> Vec<Finding> {
     for (key, frame) in frames.into_iter().flatten() {
         let prefix = format!("frame.modbus.{key}");
         require_finite_scale(&prefix, frame, &mut findings);
+        if frame.get("signal").is_some() && frame.get("signals").is_none() {
+            findings.push(finding(
+                format!("{prefix}.signal"),
+                "A Modbus frame's signals are read from `signals` only, so these are not read",
+            ));
+        }
         validate_signals(&prefix, frame, &mut findings);
         validate_layouts(&prefix, frame, &mut findings);
     }
@@ -307,6 +313,21 @@ display = "level-bar"
             fields(&findings),
             ["meta.version", "meta.default_endianness"]
         );
+    }
+
+    #[test]
+    fn a_frame_with_only_the_legacy_signal_is_a_finding_as_nothing_reads_it() {
+        let unread = r#"signal = [{ name = "Unread", start_bit = 0, bit_length = 16 }]"#;
+        let catalogue = |keys: &str| format!("[meta]\nname = \"x\"\n[frame.modbus.16]\n{keys}\n");
+
+        let findings = validate(&catalogue(unread));
+        assert_eq!(fields(&findings), ["frame.modbus.16.signal"]);
+        assert!(findings[0].message.contains("`signals`"), "{findings:?}");
+
+        let mux = format!("signals = []\n[frame.modbus.16.mux.1]\n{unread}");
+        for read in [format!("signals = []\n{unread}"), mux] {
+            assert!(validate(&catalogue(&read)).is_empty(), "{read}");
+        }
     }
 
     #[test]

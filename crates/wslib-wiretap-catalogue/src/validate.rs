@@ -1363,6 +1363,17 @@ name = "sel"
     }
 
     #[test]
+    fn a_modbus_frame_with_only_the_legacy_signal_is_reported_once() {
+        let toml = r#"
+[meta]
+name = "x"
+[frame.modbus.16]
+signal = [{ name = "Unread", start_bit = 0, bit_length = 16 }]
+"#;
+        assert_eq!(fields(&validate(toml)), ["frame.modbus.16.signal"]);
+    }
+
+    #[test]
     fn modbus_bad_register_reported() {
         let toml = r#"
 [meta]

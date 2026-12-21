@@ -18,7 +18,10 @@ use socketcan::{
     CanAnyFrame, CanDataFrame, CanFdFrame, CanFdSocket, CanInterface, CanRemoteFrame,
     EmbeddedFrame, ExtendedId, Id, Socket, SocketOptions, StandardId,
 };
-use tokio::io::{Interest, unix::AsyncFd};
+use tokio::{
+    io::{Interest, unix::AsyncFd},
+    time::timeout,
+};
 use wslib_can::{
     CanError, CanFrame, CanOptions, CanTask, Device, DeviceInfo, Direction, Limits, Received,
     Stamp, WriteFailed,
@@ -106,6 +109,7 @@ pub fn bitrates(interface: &str) -> Result<Bitrates, BitratesError> {
 }
 
 const BATCH: usize = 64;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
 type Raw = AsyncFd<CanFdSocket>;
 type Kept = Arc<Mutex<Option<Raw>>>;
@@ -199,9 +203,10 @@ impl Device for SocketCan {
 
     async fn write(&mut self, frame: &CanFrame) -> Result<(), WriteFailed> {
         let frame = outgoing(frame).ok_or(WriteFailed::Io(io::ErrorKind::InvalidInput.into()))?;
-        self.socket
-            .async_io(Interest::WRITABLE, |socket| socket.write_frame(&frame))
+        let sent = (self.socket).async_io(Interest::WRITABLE, |socket| socket.write_frame(&frame));
+        timeout(WRITE_TIMEOUT, sent)
             .await
+            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
             .map_err(WriteFailed::Io)
     }
 
@@ -334,9 +339,54 @@ fn kernel_time(secs: impl TryInto<u64>, nanos: libc::c_long) -> SystemTime {
 
 #[cfg(test)]
 mod tests {
-    use std::net::UdpSocket;
+    use std::{
+        net::UdpSocket,
+        os::{fd::OwnedFd, unix::net::UnixDatagram},
+    };
 
     use super::*;
+
+    /// A device whose socket takes no more, the other end of it, and how many
+    /// frames that holds.
+    fn full() -> (SocketCan, UnixDatagram, usize) {
+        let (socket, other_end) = UnixDatagram::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        other_end.set_nonblocking(true).unwrap();
+        let held = (0..).take_while(|_| socket.send(b"queued").is_ok()).count();
+        let socket = CanFdSocket::from(OwnedFd::from(socket));
+        let device = SocketCan {
+            // SAFETY: as in `bind`.
+            socket: unsafe { AsyncFd::register(socket) }.unwrap(),
+            fd: true,
+            kept: Kept::default(),
+            keep: false,
+            pending: None,
+        };
+        (device, other_end, held)
+    }
+
+    fn drain(other_end: &UnixDatagram) -> usize {
+        (0..)
+            .take_while(|_| other_end.recv(&mut [0; FD_FRAME_BYTES]).is_ok())
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_send_a_full_socket_never_takes_times_out_and_is_never_sent() {
+        let (mut device, other_end, held) = full();
+        let frame = CanFrame::data(0, 0x10, false, false, false, vec![1]);
+        let sent = timeout(Duration::from_secs(5), device.write(&frame))
+            .await
+            .expect("the write is still waiting after 5 s");
+        assert!(
+            matches!(&sent, Err(WriteFailed::Io(e)) if e.kind() == io::ErrorKind::TimedOut),
+            "{sent:?}"
+        );
+        assert_eq!(drain(&other_end), held);
+
+        device.write(&frame).await.unwrap();
+        assert_eq!(drain(&other_end), 1);
+    }
 
     /// The cmsg walk, on a socket any Linux can open: a UDP datagram to itself.
     #[test]

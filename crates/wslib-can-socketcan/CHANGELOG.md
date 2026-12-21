@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Fix: a send that a full socket doesn't take within 1 s fails with
+  `WriteFailed::Io` and `TimedOut`, and is not sent later. It waited without
+  end, and the task read nothing meanwhile.
+
 ## 0.2.0
 
 - `transport`: `bitrates` fails with `BitratesError`, in place of an

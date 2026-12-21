@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::DocumentError;
-use crate::parse::parse_id;
+use crate::parse::{parse_id, signal_entries};
 
 /// Signal from parsed TOML
 #[derive(Debug, Clone)]
@@ -185,13 +185,10 @@ impl CanFrameDoc {
     fn from_toml(value: &toml::Value) -> Option<Self> {
         let table = value.as_table()?;
 
-        // Try both "signal" and "signals" keys
-        let signals = table
-            .get("signal")
-            .or_else(|| table.get("signals"))
-            .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(SignalDoc::from_toml).collect())
-            .unwrap_or_default();
+        let signals = signal_entries(table)
+            .iter()
+            .filter_map(SignalDoc::from_toml)
+            .collect();
 
         Some(CanFrameDoc {
             name: table.get("name").and_then(|v| v.as_str()).map(String::from),
@@ -1464,6 +1461,23 @@ signal = [
         // Voltage should appear twice (once per frame)
         let voltage_count = result.matches("SG_ Voltage").count();
         assert_eq!(voltage_count, 2, "Voltage should appear in both frames");
+    }
+
+    #[test]
+    fn a_frame_with_both_signal_keys_exports_signals() {
+        let toml = r#"
+[meta]
+name = "Both"
+version = 1
+
+[frame.can."0x100"]
+length = 8
+signal = [{ name = "Legacy", start_bit = 0, bit_length = 8 }]
+signals = [{ name = "Current", start_bit = 0, bit_length = 8 }]
+"#;
+        let result = render_catalogue_as_dbc(toml, "Vector__XXX").unwrap();
+        assert!(result.contains("SG_ Current "), "{result}");
+        assert!(!result.contains("SG_ Legacy "), "{result}");
     }
 
     #[test]

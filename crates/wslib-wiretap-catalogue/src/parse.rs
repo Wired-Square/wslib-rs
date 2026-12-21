@@ -528,12 +528,17 @@ fn bit_key(s: &Value) -> String {
     )
 }
 
-fn raw_signals(body: &Value) -> Vec<Value> {
-    get(body, "signals")
-        .or_else(|| get(body, "signal"))
+/// The entries of `signals`, or of the legacy `signal` where there is none.
+pub(crate) fn signal_entries(table: &toml::Table) -> &[Value] {
+    table
+        .get("signals")
+        .or_else(|| table.get("signal"))
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
+        .map_or(&[], Vec::as_slice)
+}
+
+pub(crate) fn raw_signals(body: &Value) -> &[Value] {
+    body.as_table().map_or(&[], signal_entries)
 }
 
 /// A frame's own signals, under `signals` or the legacy `signal`.
@@ -585,7 +590,7 @@ fn resolve_mirror_inheritance(body: &Value, all_frames: &Value) -> Resolution {
         // Add mirror signals at new positions (not inherited).
         let primary_positions: std::collections::BTreeSet<String> =
             primary.iter().map(bit_key).collect();
-        for ms in &signals_raw {
+        for ms in signals_raw {
             if !primary_positions.contains(&bit_key(ms)) {
                 result_signals.push(normalise_signal(ms, false));
             }

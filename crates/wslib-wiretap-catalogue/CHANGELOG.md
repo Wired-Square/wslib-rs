@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1
+
+- Fix: a frame with both `signals` and the legacy `signal` is validated, and
+  exported to DBC, by its `signals`, the key the parser reads. A finding's
+  path still says `.signal[i]`. A Modbus frame's display, scale and layout
+  findings are wslib-modbus's and still go by `signal`.
+
 ## 0.6.0
 
 - Takes wslib-bits 0.1.3, whose `hex::format_bytes` writes a UDS frame's

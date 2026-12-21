@@ -12,7 +12,7 @@ use crate::model::{
 };
 use crate::parse::{
     MAX_PRECISION, can_id, header_position, parse_checksum, parse_id, parse_tunnel_addressing,
-    parse_tunnel_payload,
+    parse_tunnel_payload, raw_signals, signal_entries,
 };
 use crate::serial_framing::FramingMode;
 use crate::uds::validate_uds;
@@ -101,10 +101,7 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
         .and_then(|f| f.get("modbus"))
         .and_then(Value::as_table);
     for (key, frame) in modbus.into_iter().flatten() {
-        let signals = (frame.get("signal"))
-            .or_else(|| frame.get("signals"))
-            .and_then(Value::as_array);
-        for (idx, signal) in signals.into_iter().flatten().enumerate() {
+        for (idx, signal) in raw_signals(frame).iter().enumerate() {
             errors.extend(precision_finding(
                 &format!("frame.modbus.{key}.signal[{idx}]"),
                 signal,
@@ -125,11 +122,7 @@ fn validate_signals_in_every_section(
     frame: &Value,
     errors: &mut Vec<ValidationError>,
 ) {
-    let signals = frame
-        .get("signal")
-        .or_else(|| frame.get("signals"))
-        .and_then(Value::as_array);
-    for (idx, signal) in signals.into_iter().flatten().enumerate() {
+    for (idx, signal) in raw_signals(frame).iter().enumerate() {
         let signal_prefix = format!("{prefix}.signal[{idx}]");
         if signal
             .get("display")
@@ -322,18 +315,15 @@ fn validate_can_frame(frame_id: &str, frame_def: &Value, errors: &mut Vec<Valida
     }
 }
 
-/// A frame's signals, under the legacy `signal` key or `signals`, and its mux.
+/// A frame's signals and its mux.
 pub(crate) fn validate_layout(
     prefix: &str,
     frame: &toml::Table,
     errors: &mut Vec<ValidationError>,
 ) {
-    let signals = frame.get("signal").or_else(|| frame.get("signals"));
-    if let Some(arr) = signals.and_then(Value::as_array) {
-        let mut names: HashMap<String, usize> = HashMap::new();
-        for (idx, signal) in arr.iter().enumerate() {
-            validate_signal(prefix, idx, signal, &mut names, errors);
-        }
+    let mut names: HashMap<String, usize> = HashMap::new();
+    for (idx, signal) in signal_entries(frame).iter().enumerate() {
+        validate_signal(prefix, idx, signal, &mut names, errors);
     }
     if let Some(mux) = frame.get("mux") {
         validate_mux_object(prefix, mux, errors);
@@ -2204,6 +2194,33 @@ precision = "2"
                 "frame.modbus.battery.signal[0].precision",
             ]
         );
+    }
+
+    #[test]
+    fn signals_is_validated_over_the_legacy_signal_as_the_parser_reads_it() {
+        let catalogue = |signals: &str, signal: &str| {
+            let both = format!("signals = [{signals}]\nsignal = [{signal}]\n");
+            format!(
+                "[meta]\nname = \"x\"\n[meta.serial]\nencoding = \"slip\"\n\
+                 [frame.can.0x100]\nlength = 8\n{both}\
+                 [frame.serial.0x01]\nlength = 8\n{both}\
+                 [frame.modbus.battery]\nregister_number = 13019\n{both}"
+            )
+        };
+        let good = r#"{ name = "Good", start_bit = 0, bit_length = 16 }"#;
+        let bad = r#"{ name = "Bad", start_bit = 0, precision = 29 }"#;
+
+        assert_eq!(
+            fields(&validate(&catalogue(bad, good))),
+            vec![
+                "frame.can.0x100.signal[0]",
+                "frame.can.0x100.signal[0].precision",
+                "frame.serial.0x01.signal[0].precision",
+                "frame.modbus.battery.signal[0].precision",
+            ]
+        );
+        let legacy_bad = validate(&catalogue(good, bad));
+        assert!(legacy_bad.is_empty(), "{legacy_bad:?}");
     }
 
     fn catalogue_scaled_everywhere(scale: &str) -> String {

@@ -236,7 +236,10 @@ fn a_control_character_is_refused() {
 #[test]
 fn the_forms_offered_are_the_adapters_built_in_here() {
     let usb = cfg!(any(target_os = "macos", target_os = "windows"));
-    assert_eq!(BUS_FORMS.contains(&"slcan=<name>"), cfg!(feature = "slcan"));
+    assert_eq!(
+        BUS_FORMS.contains(&"slcan=<name>"),
+        cfg!(feature = "slcan") && cfg!(not(target_os = "ios"))
+    );
     assert_eq!(
         BUS_FORMS.contains(&"slcan=by-id:<name>"),
         cfg!(feature = "slcan") && cfg!(target_os = "linux")

@@ -57,6 +57,20 @@ fn a_usb_adapter_unreachable_this_way_says_to_name_its_socketcan_interface() {
 }
 
 #[test]
+fn slcan_on_ios_says_it_needs_a_serial_port_and_names_the_buses_this_build_opens() {
+    let bus: CanBus = "slcan=ttyACM0".parse().unwrap();
+    let error = OpenError::Unreachable(bus);
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "slcan=ttyACM0: SLCAN needs a serial port, which iOS doesn't offer; {}",
+            name_the_bus("the adapter", BUS_FORMS)
+        )
+    );
+}
+
+#[test]
 fn socketcan_off_linux_says_it_needs_linux_and_names_the_buses_this_build_opens() {
     let error = OpenError::Unreachable(can0());
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
@@ -162,7 +176,7 @@ fn a_bus_is_refused_for_its_feature_first_then_for_its_platform() {
     let usb = cfg!(any(target_os = "macos", target_os = "windows"));
     for (bus, (built, reachable)) in every_kind().into_iter().zip([
         (cfg!(feature = "socketcan"), linux),
-        (cfg!(feature = "slcan"), true),
+        (cfg!(feature = "slcan"), cfg!(not(target_os = "ios"))),
         (cfg!(feature = "gsusb"), usb),
         (cfg!(feature = "pcan"), usb),
         (cfg!(feature = "gvret"), true),

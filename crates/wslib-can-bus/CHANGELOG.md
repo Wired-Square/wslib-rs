@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- Fix: `slcan` builds for iOS, without wslib-serial. An SLCAN bus there is
+  refused as `OpenError::Unreachable`, and `BUS_FORMS` leaves it out.
+
 ## 0.3.0
 
 - `OpenError::Open`'s source is an `OpenCause`: `Io` for finding the

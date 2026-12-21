@@ -48,6 +48,11 @@
   of its own, instead of running out of memory.
 - Fix: DBC import refuses a file whose `SG_MUL_VAL_` selectors loop, or nest
   more than 16 deep, instead of overflowing the stack.
+- Fix: the extended DBC export merges mux signals, and nested selectors, only
+  where they are the same one, not wherever they share a name. The first keeps
+  its name and each other gets its lowest case value, as `V_m2`, then `V_m2_2`
+  if that is taken, shortened to 32 characters. A mux selector or signal that
+  shares a plain signal's name is renamed too, the root selector as `S_M`.
 
 ## 0.6.0
 

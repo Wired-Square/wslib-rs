@@ -231,9 +231,11 @@ mod tests {
 
     const PROXY: &str = "172.30.32.2:40000";
     const INGRESS: &str = "/api/hassio_ingress/Tk-9_x";
-    const BUNDLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/bundle");
 
     fn app() -> Router {
+        // Read as the test runs: a shared target dir can hold another
+        // checkout's build of it.
+        let bundle = std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/tests/bundle";
         Router::new()
             .route(
                 "/who",
@@ -255,7 +257,7 @@ mod tests {
                 get(async |request: Request| arrived(request.extensions()).to_string()),
             )
             .route("/healthz", get(async || "ok"))
-            .fallback_service(Spa::from_dir(BUNDLE).base_from(spa_base))
+            .fallback_service(Spa::from_dir(bundle).base_from(spa_base))
     }
 
     async fn send(

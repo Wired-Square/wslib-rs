@@ -1,6 +1,6 @@
 use std::{error::Error, io};
 
-use super::{OpenCause, OpenError, refusal};
+use super::{OpenCause, OpenError, refusal, usb_unreachable};
 use crate::bus::{BUS_FORMS, CanBus, name_the_bus};
 
 fn can0() -> CanBus {
@@ -37,23 +37,47 @@ fn a_feature_left_out_is_named_as_this_crate_names_it() {
 }
 
 #[test]
-fn a_usb_adapter_unreachable_this_way_says_to_name_its_socketcan_interface() {
+fn a_usb_adapter_is_a_socketcan_interface_on_linux_and_elsewhere_out_of_reach() {
     for bus in [
         CanBus::GsUsb { serial: None },
         CanBus::Pcan {
             serial: Some("0000002A".into()),
         },
     ] {
-        let error = OpenError::Unreachable(bus.clone());
-        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "{bus}: on Linux a gs_usb or PEAK adapter is a SocketCAN interface; name that \
-                 interface, e.g. can0"
-            )
+        let on_linux = format!(
+            "{bus}: on Linux a gs_usb or PEAK adapter is a SocketCAN interface; name that \
+             interface, e.g. can0"
         );
+        let elsewhere = format!(
+            "{bus}: a gs_usb or PEAK adapter needs Linux, macOS or Windows; {}",
+            name_the_bus("the adapter", BUS_FORMS)
+        );
+        assert_eq!(usb_unreachable(&bus, BUS_FORMS, true), on_linux);
+        assert_eq!(usb_unreachable(&bus, BUS_FORMS, false), elsewhere);
+
+        let error = OpenError::Unreachable(bus);
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        let here = if cfg!(target_os = "linux") {
+            on_linux
+        } else {
+            elsewhere
+        };
+        assert_eq!(error.to_string(), here);
     }
+}
+
+#[test]
+fn slcan_on_ios_says_it_needs_a_serial_port_and_names_the_buses_this_build_opens() {
+    let bus: CanBus = "slcan=ttyACM0".parse().unwrap();
+    let error = OpenError::Unreachable(bus);
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "slcan=ttyACM0: SLCAN needs a serial port, which iOS doesn't offer; {}",
+            name_the_bus("the adapter", BUS_FORMS)
+        )
+    );
 }
 
 #[test]
@@ -162,7 +186,7 @@ fn a_bus_is_refused_for_its_feature_first_then_for_its_platform() {
     let usb = cfg!(any(target_os = "macos", target_os = "windows"));
     for (bus, (built, reachable)) in every_kind().into_iter().zip([
         (cfg!(feature = "socketcan"), linux),
-        (cfg!(feature = "slcan"), true),
+        (cfg!(feature = "slcan"), cfg!(not(target_os = "ios"))),
         (cfg!(feature = "gsusb"), usb),
         (cfg!(feature = "pcan"), usb),
         (cfg!(feature = "gvret"), true),

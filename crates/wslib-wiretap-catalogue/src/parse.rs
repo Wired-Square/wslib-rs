@@ -156,6 +156,12 @@ pub(crate) fn endianness_at(v: &Value, key: &str) -> Option<Endianness> {
     as_str(v, key).and_then(parse_endianness)
 }
 
+/// A signal's or checksum's byte order: `byte_order`, else `endianness`, each
+/// only where it can be read.
+pub(crate) fn byte_order_of(v: &Value) -> Option<Endianness> {
+    endianness_at(v, "byte_order").or_else(|| endianness_at(v, "endianness"))
+}
+
 fn parse_format(s: &str) -> Option<SignalFormat> {
     match s {
         "enum" => Some(SignalFormat::Enum),
@@ -192,7 +198,7 @@ pub fn parse_id(id: &str) -> Option<u32> {
 
 /// Find a frame body in a section by its numeric id value (so `0x123` and `291`
 /// match). Mirrors `findFrameByNumericId`.
-fn find_frame_by_numeric_id<'a>(target: &str, section: &'a Value) -> Option<&'a Value> {
+pub(crate) fn find_frame_by_numeric_id<'a>(target: &str, section: &'a Value) -> Option<&'a Value> {
     let target_num = parse_id(target)?;
     let table = section.as_table()?;
     table
@@ -202,7 +208,7 @@ fn find_frame_by_numeric_id<'a>(target: &str, section: &'a Value) -> Option<&'a 
 }
 
 /// `value` may be a number (`copy = 291`) or a string (`copy = "0x123"`).
-fn id_ref_to_string(v: &Value) -> Option<String> {
+pub(crate) fn id_ref_to_string(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
         Value::Integer(i) => Some(i.to_string()),
@@ -212,13 +218,12 @@ fn id_ref_to_string(v: &Value) -> Option<String> {
 
 /// Port of `normaliseSignal`: map `byte_order` → `endianness`, carry fields.
 fn normalise_signal(raw: &Value, inherited: bool) -> Signal {
-    let endianness = endianness_at(raw, "byte_order").or_else(|| endianness_at(raw, "endianness"));
     Signal {
         name: as_str(raw, "name").map(str::to_string),
         start_bit: as_u32(raw, "start_bit"),
         bit_length: as_u32(raw, "bit_length"),
         signed: as_bool(raw, "signed"),
-        endianness,
+        endianness: byte_order_of(raw),
         word_order: endianness_at(raw, "word_order"),
         factor: as_f64(raw, "factor"),
         offset: as_f64(raw, "offset"),
@@ -247,10 +252,11 @@ fn parse_enum_map(v: Option<&Value>) -> Option<BTreeMap<i64, String>> {
     if out.is_empty() { None } else { Some(out) }
 }
 
-fn normalise_signals(arr: Option<&Value>, inherited: bool) -> Vec<Signal> {
-    arr.and_then(Value::as_array)
-        .map(|a| a.iter().map(|s| normalise_signal(s, inherited)).collect())
-        .unwrap_or_default()
+fn normalise_signals(body: &Value, inherited: bool) -> Vec<Signal> {
+    raw_signals(body)
+        .iter()
+        .map(|s| normalise_signal(s, inherited))
+        .collect()
 }
 
 /// Port of `parseMux`.
@@ -262,7 +268,7 @@ pub(crate) fn parse_mux(mux: Option<&Value>, inherited: bool) -> Option<Mux> {
         if !is_mux_case_key(key) {
             continue;
         }
-        let signals = normalise_signals(get(case_data, "signals"), inherited);
+        let signals = normalise_signals(case_data, inherited);
         let nested = parse_mux(get(case_data, "mux"), inherited).map(Box::new);
         cases.insert(
             key.clone(),
@@ -447,7 +453,7 @@ pub(crate) fn parse_checksum(c: &Value) -> Option<FrameChecksum> {
         algorithm: as_str(c, "algorithm")?.to_string(),
         start_byte: byte_offset(c, "start_byte")??,
         byte_length: as_u32(c, "byte_length").unwrap_or(1),
-        endianness: endianness_at(c, "byte_order").or_else(|| endianness_at(c, "endianness")),
+        endianness: byte_order_of(c),
         calc_start_byte: byte_offset(c, "calc_start_byte")?.unwrap_or(0),
         calc_end_byte: byte_offset(c, "calc_end_byte")?,
         parameters: parse_checksum_parameters(c),
@@ -528,20 +534,22 @@ fn bit_key(s: &Value) -> String {
     )
 }
 
-fn raw_signals(body: &Value) -> Vec<Value> {
-    get(body, "signals")
-        .or_else(|| get(body, "signal"))
+/// The entries of `signals`, or of the legacy `signal` where there is none.
+pub(crate) fn signal_entries(table: &toml::Table) -> &[Value] {
+    table
+        .get("signals")
+        .or_else(|| table.get("signal"))
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
+        .map_or(&[], Vec::as_slice)
+}
+
+pub(crate) fn raw_signals(body: &Value) -> &[Value] {
+    body.as_table().map_or(&[], signal_entries)
 }
 
 /// A frame's own signals, under `signals` or the legacy `signal`.
 pub(crate) fn frame_signals(body: &Value) -> Vec<Signal> {
-    raw_signals(body)
-        .iter()
-        .map(|s| normalise_signal(s, false))
-        .collect()
+    normalise_signals(body, false)
 }
 
 /// Port of `resolveMirrorInheritance`.
@@ -585,7 +593,7 @@ fn resolve_mirror_inheritance(body: &Value, all_frames: &Value) -> Resolution {
         // Add mirror signals at new positions (not inherited).
         let primary_positions: std::collections::BTreeSet<String> =
             primary.iter().map(bit_key).collect();
-        for ms in &signals_raw {
+        for ms in signals_raw {
             if !primary_positions.contains(&bit_key(ms)) {
                 result_signals.push(normalise_signal(ms, false));
             }
@@ -671,7 +679,7 @@ pub(crate) fn header_position(def: &Value) -> Option<Option<(i32, u32)>> {
     Some(byte_offset(def, "start_byte").flatten().zip(bytes))
 }
 
-fn parse_can_config(root: &Value) -> Option<CanConfig> {
+pub(crate) fn parse_can_config(root: &Value) -> Option<CanConfig> {
     let section = get(root, "meta").and_then(|m| get(m, "can")).or_else(|| {
         get(root, "frame")
             .and_then(|f| get(f, "can"))
@@ -1009,7 +1017,7 @@ impl Catalogue {
                     bus: as_u32(body, "bus"),
                     is_extended: None,
                     is_fd: None,
-                    signals: normalise_signals(get(body, "signals"), false),
+                    signals: frame_signals(body),
                     mux: parse_mux(get(body, "mux"), false),
                     // Tunnels are CAN-only: a serial source is already a byte
                     // stream, and `FramingEncoding::ModbusRtu` frames it there.
@@ -1231,6 +1239,36 @@ pub(crate) mod tests {
             .iter()
             .find(|s| s.name.as_deref() == Some(name))
             .unwrap_or_else(|| panic!("signal {name} present"))
+    }
+
+    #[test]
+    fn a_serial_frame_and_a_mux_case_read_the_legacy_signal_without_signals() {
+        let legacy = r#"signal = [{ name = "Legacy", start_bit = 8, bit_length = 8 }]"#;
+        let current = r#"signals = [{ name = "Current", start_bit = 8, bit_length = 8 }]"#;
+        for (keys, read) in [
+            (legacy.to_string(), "Legacy"),
+            (format!("{legacy}\n{current}"), "Current"),
+        ] {
+            let mux = |frame: &str| {
+                format!(
+                    "[{frame}.mux]\nname = \"Sel\"\nstart_bit = 0\nbit_length = 8\n\
+                     [{frame}.mux.1]\n{keys}\n"
+                )
+            };
+            let c = Catalogue::parse(&format!(
+                "[meta]\nname = \"x\"\n[frame.serial.0x01]\nlength = 4\n{keys}\n{}{}",
+                mux("frame.serial.0x01"),
+                mux("frame.can.0x100")
+            ))
+            .unwrap();
+            let serial = c.frame_by_key(Protocol::Serial, "0x01").unwrap();
+            let can = c.frame_by_key(Protocol::Can, "0x100").unwrap();
+            let case = |frame: &Frame| frame.mux.as_ref().unwrap().cases["1"].signals.clone();
+            for signals in [serial.signals.clone(), case(serial), case(can)] {
+                let names: Vec<_> = signals.iter().map(|s| s.name.as_deref()).collect();
+                assert_eq!(names, [Some(read)], "{keys}");
+            }
+        }
     }
 
     #[test]

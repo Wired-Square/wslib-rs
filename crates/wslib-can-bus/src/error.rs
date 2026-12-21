@@ -13,7 +13,7 @@ pub enum OpenError {
     FeatureOff(CanBus),
     /// This platform doesn't reach the bus's adapter this way. On Linux gs_usb
     /// and PEAK adapters are SocketCAN interfaces, and SocketCAN is only on
-    /// Linux.
+    /// Linux. iOS has no serial port for SLCAN.
     Unreachable(CanBus),
     /// The bus's adapter sets the bus's rate, and no bitrate was given.
     NoBitrate(CanBus),
@@ -89,9 +89,12 @@ impl OpenError {
                 "{bus}: this build leaves it out; enable wslib-can-bus' `{}` feature",
                 bus.kind().feature()
             ),
-            OpenError::Unreachable(bus @ (CanBus::GsUsb { .. } | CanBus::Pcan { .. })) => format!(
-                "{bus}: on Linux a gs_usb or PEAK adapter is a SocketCAN interface; name that interface, \
-                 e.g. can0"
+            OpenError::Unreachable(bus @ (CanBus::GsUsb { .. } | CanBus::Pcan { .. })) => {
+                usb_unreachable(bus, forms, cfg!(target_os = "linux"))
+            }
+            OpenError::Unreachable(bus @ CanBus::Slcan { .. }) => format!(
+                "{bus}: SLCAN needs a serial port, which iOS doesn't offer; {}",
+                name_the_bus("the adapter", forms)
             ),
             OpenError::Unreachable(bus) => format!(
                 "{bus}: SocketCAN needs Linux; {}",
@@ -106,6 +109,20 @@ impl OpenError {
             OpenError::NoFd(bus) => format!("{bus}: a GVRET device has no CAN FD"),
             OpenError::Open { bus, .. } => format!("{bus} did not open"),
         }
+    }
+}
+
+fn usb_unreachable(bus: &CanBus, forms: &[&str], on_linux: bool) -> String {
+    if on_linux {
+        format!(
+            "{bus}: on Linux a gs_usb or PEAK adapter is a SocketCAN interface; name that interface, \
+             e.g. can0"
+        )
+    } else {
+        format!(
+            "{bus}: a gs_usb or PEAK adapter needs Linux, macOS or Windows; {}",
+            name_the_bus("the adapter", forms)
+        )
     }
 }
 

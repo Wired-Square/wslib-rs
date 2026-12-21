@@ -138,7 +138,7 @@ pub fn decode_signal(bytes: &[u8], sig: &Signal, fallback_name: &str, order: Bit
 
 /// Expand a mux case key (`"0"`, `"0-3"`, `"1,2,5"`, `"0-3,7"`) to the set of
 /// values it matches. `None` if the key has no numeric parts.
-fn parse_mux_case_values(key: &str) -> Option<Vec<i64>> {
+pub(crate) fn parse_mux_case_values(key: &str) -> Option<Vec<i64>> {
     if matches!(key, "name" | "start_bit" | "bit_length" | "default") {
         return None;
     }

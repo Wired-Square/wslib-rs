@@ -163,7 +163,7 @@ fn rates_need_a_nominal_rate_first_and_a_data_rate_in_fd() {
     ));
 }
 
-#[cfg(feature = "slcan")]
+#[cfg(all(feature = "slcan", not(target_os = "ios")))]
 #[test]
 fn slcan_is_given_both_rates() {
     let CanBus::Slcan { port } = slcan_bus() else {

@@ -22,7 +22,7 @@ use crate::{
 /// [`refusal`](crate::refusal).
 #[cfg_attr(
     not(any(
-        feature = "slcan",
+        all(feature = "slcan", not(target_os = "ios")),
         all(feature = "socketcan", target_os = "linux"),
         all(
             any(feature = "gsusb", feature = "pcan"),
@@ -44,7 +44,7 @@ pub async fn open(
         return Err(why);
     }
     match bus {
-        #[cfg(feature = "slcan")]
+        #[cfg(all(feature = "slcan", not(target_os = "ios")))]
         CanBus::Slcan { port } => {
             let slcan = slcan_options(port, rates(bus, config)?);
             named(bus, wslib_can_slcan::open(slcan, options).await)
@@ -104,7 +104,7 @@ pub async fn open(
 
 #[cfg_attr(
     not(any(
-        feature = "slcan",
+        all(feature = "slcan", not(target_os = "ios")),
         all(
             any(feature = "gsusb", feature = "pcan"),
             any(target_os = "macos", target_os = "windows")
@@ -130,7 +130,7 @@ fn rates(bus: &CanBus, config: BusConfig) -> Result<Rates, OpenError> {
 
 #[cfg_attr(
     not(any(
-        feature = "slcan",
+        all(feature = "slcan", not(target_os = "ios")),
         all(
             any(feature = "gsusb", feature = "pcan"),
             any(target_os = "macos", target_os = "windows")
@@ -147,7 +147,7 @@ struct Rates {
     data_bitrate: Option<u32>,
 }
 
-#[cfg(feature = "slcan")]
+#[cfg(all(feature = "slcan", not(target_os = "ios")))]
 const SLCAN_LINE: wslib_serial::LineSettings = wslib_serial::LineSettings {
     baud: 115_200,
     data_bits: 8,
@@ -155,7 +155,7 @@ const SLCAN_LINE: wslib_serial::LineSettings = wslib_serial::LineSettings {
     stop_bits: 1,
 };
 
-#[cfg(feature = "slcan")]
+#[cfg(all(feature = "slcan", not(target_os = "ios")))]
 fn slcan_options(port: &crate::bus::SerialPort, rates: Rates) -> wslib_can_slcan::SlcanOptions {
     wslib_can_slcan::SlcanOptions {
         path: port.path(),
@@ -192,7 +192,7 @@ fn pcan_options(device: wslib_can_pcan::PcanDevice, rates: Rates) -> wslib_can_p
 
 #[cfg_attr(
     not(any(
-        feature = "slcan",
+        all(feature = "slcan", not(target_os = "ios")),
         all(feature = "socketcan", target_os = "linux"),
         all(
             any(feature = "gsusb", feature = "pcan"),

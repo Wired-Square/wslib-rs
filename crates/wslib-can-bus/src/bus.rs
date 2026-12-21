@@ -47,12 +47,13 @@ impl BusKind {
     }
 
     /// Whether this platform reaches this kind's adapter: SocketCAN only on
-    /// Linux, gs_usb and PEAK only on macOS and Windows.
+    /// Linux, gs_usb and PEAK only on macOS and Windows, SLCAN anywhere but iOS.
     pub const fn reachable(self) -> bool {
         match self {
             BusKind::SocketCan => cfg!(target_os = "linux"),
             BusKind::GsUsb | BusKind::Pcan => cfg!(any(target_os = "macos", target_os = "windows")),
-            BusKind::Slcan | BusKind::Gvret => true,
+            BusKind::Slcan => cfg!(not(target_os = "ios")),
+            BusKind::Gvret => true,
         }
     }
 

@@ -8532,7 +8532,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-can-bus"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "tokio",
  "wslib-can",
@@ -8934,7 +8934,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-mcp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
  "ipnet",
@@ -9002,7 +9002,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-modbus"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "rust_decimal",
  "rust_decimal_macros",
@@ -9239,7 +9239,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-wiretap-catalogue"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "can-dbc",
  "rust_decimal",

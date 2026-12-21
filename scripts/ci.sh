@@ -332,6 +332,10 @@ if grep -qx wslib-can-bus <<<"$todo"; then
   ! grep -v '^wslib-can-bus ' <<<"$tree" || die "wslib-can-bus' default build has a dependency"
   step "wslib-can-bus refuses a bus before asking for its bitrate, feature by feature"
   cargo hack test -p wslib-can-bus --each-feature --lib --locked
+  step "wslib-can-bus has no serial port on iOS"
+  tree=$(normal_tree wslib-can-bus --all-features --target aarch64-apple-ios)
+  ! grep -E '^(wslib-serial|serialport) ' <<<"$tree" || die "wslib-can-bus pulls in a serial port on iOS"
+  check_on aarch64-apple-ios wslib-can-bus slcan
 fi
 
 # mio is tokio's socket layer.

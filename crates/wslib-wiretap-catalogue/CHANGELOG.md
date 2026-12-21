@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.6.1
+
+- Fix: a frame with both `signals` and the legacy `signal` is validated, and
+  exported to DBC, by its `signals`, the key the parser reads. A finding's
+  path still says `.signal[i]`. A Modbus frame's display, scale and layout
+  findings follow with wslib-modbus 0.3.1.
+- Fix: a `[meta.serial.checksum]` whose legacy `big_endian` isn't a boolean is
+  a finding, unless a byte order overrides it. It reads as little-endian, as
+  before.
+- Fix: a checksum's byte-order finding names `byte_order` when that is the
+  file's key, not always `endianness`. `validate_checksum_fields` still says
+  `checksum.endianness`.
+- Fix: DBC export takes a signal's byte order from `byte_order`, then
+  `endianness`, as the parser does, not from `endianness` alone. The default
+  is `[meta.can]`'s, not `[meta]`'s `default_endianness`, and a mux selector
+  exports in it, as it decodes.
+- Fix: a serial frame, and a mux case of any frame, decodes and exports the
+  legacy `signal` where it has no `signals`, as a CAN or UDS frame does. A mux
+  case's `signal` has its layout validated. A Modbus frame still reads
+  `signals` alone.
+- Fix: a flattened DBC export tags a nested mux's signals with the value the
+  combined selector's bits hold: little-endian, the nested selector's are the
+  high bits. A frame no combined selector describes, such as one with signals
+  beside a nested mux or selectors that don't adjoin, is written in the
+  extended form (`SG_MUL_VAL_`).
+- Fix: DBC export writes a mux case keyed by a range or a list, in the
+  extended form, under each value that decodes to it. A value two keys share
+  goes to the case decode picks, and one the selector can't hold is left out.
+  Such a case has its layout validated.
+- Fix: a catalogue with `[frame.can.config]` exports to DBC.
+- Fix: a signal's `byte_order` that is neither `big` nor `little` is a
+  finding, at `.byte_order`, as an `endianness` is.
+- Fix: DBC import takes the default byte order from the majority of the mux
+  selectors where there are any, since a selector can't state its own, else
+  from the majority of the signals.
+- Fix: DBC export resolves `mirror_of` by frame id, as the parser does, so
+  `256` and `"0X100"` name `[frame.can.0x100]`, and gives a `copy` its
+  source's length and transmitter.
+- Fix: a DBC frame without a `length` is long enough for the signals under a
+  nested mux.
+- Fix: a signal's `byte_order` or `endianness` that isn't a string is a
+  finding, and a serial frame's signals and mux are validated as a CAN
+  frame's are, without the DBC rules for signal names.
+- Fix: DBC import refuses a file whose `SG_MUL_VAL_` ranges expand to more
+  than 262144 values in all, a nested selector's counted once for each value
+  of its own, instead of running out of memory.
+- Fix: DBC import refuses a file whose `SG_MUL_VAL_` selectors loop, or nest
+  more than 16 deep, instead of overflowing the stack.
+
 ## 0.6.0
 
 - Takes wslib-bits 0.1.3, whose `hex::format_bytes` writes a UDS frame's

@@ -1,6 +1,6 @@
 //! Validate a TOML catalogue, returning field-path + message findings.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use toml::Value;
@@ -10,9 +10,10 @@ use crate::model::{
     Catalogue, Endianness, FrameChecksum, IsoTpTunnelAddressing, IsoTpTunnelPayload,
     ValidationError,
 };
+use crate::mux_case::is_mux_case_key;
 use crate::parse::{
     MAX_PRECISION, can_id, header_position, parse_checksum, parse_id, parse_tunnel_addressing,
-    parse_tunnel_payload,
+    parse_tunnel_payload, raw_signals, signal_entries,
 };
 use crate::serial_framing::FramingMode;
 use crate::uds::validate_uds;
@@ -72,6 +73,11 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
             .and_then(Value::as_table);
         for (key, frame) in frames.into_iter().flatten() {
             let prefix = format!("frame.{protocol}.{key}");
+            if protocol == "serial"
+                && let Some(frame) = frame.as_table()
+            {
+                validate_layout(&prefix, frame, &mut errors);
+            }
             validate_signals_in_every_section(&prefix, frame, &mut errors);
             match frame.get("checksum") {
                 Some(Value::Array(checksums)) => {
@@ -94,6 +100,7 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
         .and_then(|s| s.get("checksum"))
     {
         errors.extend(checksum_findings("meta.serial.checksum", checksum));
+        errors.extend(legacy_big_endian_finding("meta.serial.checksum", checksum));
     }
     errors.extend(modbus_frames);
     let modbus = table
@@ -101,10 +108,7 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
         .and_then(|f| f.get("modbus"))
         .and_then(Value::as_table);
     for (key, frame) in modbus.into_iter().flatten() {
-        let signals = (frame.get("signal"))
-            .or_else(|| frame.get("signals"))
-            .and_then(Value::as_array);
-        for (idx, signal) in signals.into_iter().flatten().enumerate() {
+        for (idx, signal) in raw_signals(frame).iter().enumerate() {
             errors.extend(precision_finding(
                 &format!("frame.modbus.{key}.signal[{idx}]"),
                 signal,
@@ -125,11 +129,7 @@ fn validate_signals_in_every_section(
     frame: &Value,
     errors: &mut Vec<ValidationError>,
 ) {
-    let signals = frame
-        .get("signal")
-        .or_else(|| frame.get("signals"))
-        .and_then(Value::as_array);
-    for (idx, signal) in signals.into_iter().flatten().enumerate() {
+    for (idx, signal) in raw_signals(frame).iter().enumerate() {
         let signal_prefix = format!("{prefix}.signal[{idx}]");
         if signal
             .get("display")
@@ -190,15 +190,15 @@ fn checksum_findings(prefix: &str, checksum: &Value) -> Vec<ValidationError> {
     let int_or = |key, absent| checksum.get(key).map_or(absent, Value::as_integer);
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let start_byte = int_or("start_byte", None);
+    let byte_order = ["byte_order", "endianness"]
+        .into_iter()
+        .find_map(|key| Some((key, checksum.get(key)?)));
     let input = ChecksumInput {
         name: String::new(),
         algorithm: checksum.get("algorithm").map(text).unwrap_or_default(),
         start_byte,
         byte_length: int_or("byte_length", Some(1)),
-        endianness: ["byte_order", "endianness"]
-            .into_iter()
-            .find_map(|key| checksum.get(key))
-            .map(text),
+        endianness: byte_order.map(|(_, order)| text(order)),
         calc_start_byte: int_or("calc_start_byte", Some(0)),
         calc_end_byte: int_or("calc_end_byte", start_byte),
         frame_length: default_frame_length(),
@@ -206,7 +206,12 @@ fn checksum_findings(prefix: &str, checksum: &Value) -> Vec<ValidationError> {
     let mut findings: Vec<_> = validate_checksum_fields(&input)
         .into_iter()
         .filter(|e| e.field != "checksum.name")
-        .map(|e| err(e.field.replacen("checksum", prefix, 1), e.message))
+        .map(|e| match byte_order {
+            Some((key, _)) if e.field == "checksum.endianness" => {
+                err(format!("{prefix}.{key}"), e.message)
+            }
+            _ => err(e.field.replacen("checksum", prefix, 1), e.message),
+        })
         .collect();
     let algorithm_field = format!("{prefix}.algorithm");
     if !findings.iter().any(|e| e.field == algorithm_field)
@@ -221,6 +226,21 @@ fn checksum_findings(prefix: &str, checksum: &Value) -> Vec<ValidationError> {
         ));
     }
     findings
+}
+
+/// The parser reads a serial checksum's `big_endian` only without a byte order
+/// it can read, and takes one that isn't a boolean as little-endian.
+fn legacy_big_endian_finding(prefix: &str, checksum: &Value) -> Option<ValidationError> {
+    let big_endian = checksum.get("big_endian")?;
+    let has_byte_order = ["byte_order", "endianness"]
+        .iter()
+        .any(|key| crate::parse::endianness_at(checksum, key).is_some());
+    (!has_byte_order && !big_endian.is_bool()).then(|| {
+        err(
+            format!("{prefix}.big_endian"),
+            "big_endian must be true or false",
+        )
+    })
 }
 
 /// Serial frames require an encoding (declared in `[meta.serial]` or the legacy
@@ -322,18 +342,15 @@ fn validate_can_frame(frame_id: &str, frame_def: &Value, errors: &mut Vec<Valida
     }
 }
 
-/// A frame's signals, under the legacy `signal` key or `signals`, and its mux.
+/// A frame's signals and its mux.
 pub(crate) fn validate_layout(
     prefix: &str,
     frame: &toml::Table,
     errors: &mut Vec<ValidationError>,
 ) {
-    let signals = frame.get("signal").or_else(|| frame.get("signals"));
-    if let Some(arr) = signals.and_then(Value::as_array) {
-        let mut names: HashMap<String, usize> = HashMap::new();
-        for (idx, signal) in arr.iter().enumerate() {
-            validate_signal(prefix, idx, signal, &mut names, errors);
-        }
+    let mut names: HashMap<String, usize> = HashMap::new();
+    for (idx, signal) in signal_entries(frame).iter().enumerate() {
+        validate_signal(prefix, idx, signal, &mut names, errors);
     }
     if let Some(mux) = frame.get("mux") {
         validate_mux_object(prefix, mux, errors);
@@ -560,8 +577,10 @@ fn validate_signal(
         names.insert(name.clone(), idx);
     }
 
-    // DBC-compat: max 32 chars, alphanumeric + underscore only.
-    if name.len() > 32 {
+    // DBC-compat: max 32 chars, alphanumeric + underscore only. A serial frame is
+    // never exported to DBC.
+    let named_for_dbc = !prefix.starts_with("frame.serial.");
+    if named_for_dbc && name.len() > 32 {
         errors.push(err(
             format!("{prefix}.signal[{idx}].name"),
             format!(
@@ -570,7 +589,7 @@ fn validate_signal(
             ),
         ));
     }
-    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    if named_for_dbc && !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         errors.push(err(
             format!("{prefix}.signal[{idx}].name"),
             format!("Signal name '{name}' contains invalid characters for DBC export (only A-Z, a-z, 0-9, _ allowed)"),
@@ -612,14 +631,16 @@ fn validate_signal(
         )),
     }
 
-    if let Some(e) = table.get("endianness").and_then(Value::as_str)
-        && e != "little"
-        && e != "big"
-    {
-        errors.push(err(
-            format!("{prefix}.signal[{idx}].endianness"),
-            format!("Invalid endianness '{e}'. Must be 'little' or 'big'"),
-        ));
+    for key in ["byte_order", "endianness"] {
+        if let Some(order) = table.get(key)
+            && !matches!(order.as_str(), Some("little" | "big"))
+        {
+            let e = order.as_str().unwrap_or(order.type_str());
+            errors.push(err(
+                format!("{prefix}.signal[{idx}].{key}"),
+                format!("Invalid {key} '{e}'. Must be 'little' or 'big'"),
+            ));
+        }
     }
 
     let num = |v: &Value| v.as_float().or_else(|| v.as_integer().map(|i| i as f64));
@@ -670,22 +691,17 @@ fn validate_mux_object(prefix: &str, mux: &Value, errors: &mut Vec<ValidationErr
         ));
     }
 
-    let reserved: HashSet<&str> = ["name", "start_bit", "bit_length", "default"]
-        .into_iter()
-        .collect();
     for (key, case_value) in table {
-        if reserved.contains(key.as_str()) || key.parse::<i64>().is_err() {
+        if !is_mux_case_key(key) {
             continue;
         }
         let case_prefix = format!("{mux_prefix}.{key}");
         let Some(case) = case_value.as_table() else {
             continue;
         };
-        if let Some(arr) = case.get("signals").and_then(Value::as_array) {
-            let mut names: HashMap<String, usize> = HashMap::new();
-            for (i, signal) in arr.iter().enumerate() {
-                validate_signal(&case_prefix, i, signal, &mut names, errors);
-            }
+        let mut names: HashMap<String, usize> = HashMap::new();
+        for (i, signal) in signal_entries(case).iter().enumerate() {
+            validate_signal(&case_prefix, i, signal, &mut names, errors);
         }
         if let Some(nested) = case.get("mux") {
             validate_mux_object(&case_prefix, nested, errors);
@@ -1316,6 +1332,69 @@ bit_length = 8
     }
 
     #[test]
+    fn each_byte_order_key_a_signal_cannot_read_is_its_own_finding() {
+        for (keys, named) in [
+            ("byte_order = \"middle\"", &["byte_order"][..]),
+            ("endianness = \"middle\"", &["endianness"]),
+            (
+                "byte_order = \"middle\", endianness = \"BIG\"",
+                &["byte_order", "endianness"],
+            ),
+            ("byte_order = \"big\", endianness = \"little\"", &[]),
+        ] {
+            let errs = validate(&format!(
+                "[meta]\nname = \"x\"\n[frame.can.0x100]\nlength = 8\n\
+                 signals = [{{ name = \"A\", start_bit = 0, bit_length = 8, {keys} }}]\n"
+            ));
+            let named: Vec<_> = (named.iter())
+                .map(|key| format!("frame.can.0x100.signal[0].{key}"))
+                .collect();
+            assert_eq!(fields(&errs), named, "{keys}");
+        }
+    }
+
+    #[test]
+    fn a_byte_order_that_is_not_a_string_is_a_finding() {
+        let errs = validate(
+            "[meta]\nname = \"x\"\n[frame.can.0x100]\nlength = 8\n\
+             signals = [{ name = \"A\", start_bit = 0, bit_length = 8, byte_order = 1, endianness = true }]\n",
+        );
+        assert_eq!(
+            fields(&errs),
+            [
+                "frame.can.0x100.signal[0].byte_order",
+                "frame.can.0x100.signal[0].endianness"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_serial_frames_signals_are_checked_without_the_dbc_name_rules() {
+        let catalogue = |signal: &str| {
+            format!(
+                "[meta]\nname = \"x\"\n[meta.serial]\nencoding = \"slip\"\n\
+                 [frame.serial.status]\nlength = 80\nsignals = [{signal}]\n\
+                 [frame.serial.status.mux]\nname = \"Sel\"\nstart_bit = 0\nbit_length = 8\n\
+                 [frame.serial.status.mux.1]\nsignals = [{signal}]\n"
+            )
+        };
+        let sound = r#"{ name = "Battery voltage, as the pack reports it", start_bit = 600, bit_length = 16 }"#;
+        let errs = validate(&catalogue(sound));
+        assert!(errs.is_empty(), "{errs:?}");
+
+        let bad = r#"{ name = "A", start_bit = 0, byte_order = "middle" }"#;
+        assert_eq!(
+            fields(&validate(&catalogue(bad))),
+            [
+                "frame.serial.status.signal[0]",
+                "frame.serial.status.signal[0].byte_order",
+                "frame.serial.status.mux.1.signal[0]",
+                "frame.serial.status.mux.1.signal[0].byte_order",
+            ]
+        );
+    }
+
+    #[test]
     fn mux_requires_selector_fields() {
         let toml = r#"
 [meta]
@@ -1329,6 +1408,34 @@ name = "sel"
         let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
         assert!(msgs.iter().any(|m| m.contains("must have start_bit")));
         assert!(msgs.iter().any(|m| m.contains("must have bit_length")));
+    }
+
+    #[test]
+    fn a_modbus_frame_with_only_the_legacy_signal_is_reported_once() {
+        let toml = r#"
+[meta]
+name = "x"
+[frame.modbus.16]
+signal = [{ name = "Unread", start_bit = 0, bit_length = 16 }]
+"#;
+        assert_eq!(fields(&validate(toml)), ["frame.modbus.16.signal"]);
+    }
+
+    #[test]
+    fn a_modbus_manifest_that_does_not_parse_is_reported_once() {
+        let catalogue = |keys: &str| {
+            format!(
+                "[meta]\nname = \"x\"\n[frame.modbus.16]\n\
+                 signals = [{{ name = \"A\", start_bit = 0, {keys} }}]\n"
+            )
+        };
+        assert_eq!(
+            fields(&validate(&catalogue(
+                "bit_length = 16, byte_order = \"middle\""
+            ))),
+            ["frame.modbus.16.signal[0].byte_order"]
+        );
+        assert_eq!(fields(&validate(&catalogue(""))), ["frame.modbus"]);
     }
 
     #[test]
@@ -1918,6 +2025,26 @@ length = 4
     }
 
     #[test]
+    fn a_checksum_byte_order_finding_names_the_key_that_carried_it() {
+        let table = "algorithm = \"crc16_modbus\"\nstart_byte = -2\nbyte_length = 2";
+        for (keys, named) in [
+            ("byte_order = \"middle\"", "byte_order"),
+            ("endianness = \"middle\"", "endianness"),
+            (
+                "byte_order = \"middle\"\nendianness = \"big\"",
+                "byte_order",
+            ),
+        ] {
+            let errs = validate_frame_checksum(&format!("{table}\n{keys}"));
+            assert_eq!(
+                fields(&errs),
+                [format!("frame.serial.0x10.checksum[0].{named}")],
+                "{keys}"
+            );
+        }
+    }
+
+    #[test]
     fn a_well_formed_frame_checksum_is_not_a_finding() {
         for table in [
             "algorithm = \"crc16_modbus\"\nstart_byte = -2\nbyte_length = 2\nendianness = \"little\"",
@@ -2206,6 +2333,68 @@ precision = "2"
         );
     }
 
+    #[test]
+    fn signals_is_validated_over_the_legacy_signal_as_the_parser_reads_it() {
+        let catalogue = |signals: &str, signal: &str| {
+            let both = format!("signals = [{signals}]\nsignal = [{signal}]\n");
+            format!(
+                "[meta]\nname = \"x\"\n[meta.serial]\nencoding = \"slip\"\n\
+                 [frame.can.0x100]\nlength = 8\n{both}\
+                 [frame.serial.0x01]\nlength = 8\n{both}\
+                 [frame.modbus.battery]\nregister_number = 13019\n{both}"
+            )
+        };
+        let good = r#"{ name = "Good", start_bit = 0, bit_length = 16 }"#;
+        let bad = r#"{ name = "Bad", start_bit = 0, precision = 29 }"#;
+
+        assert_eq!(
+            fields(&validate(&catalogue(bad, good))),
+            vec![
+                "frame.can.0x100.signal[0]",
+                "frame.can.0x100.signal[0].precision",
+                "frame.serial.0x01.signal[0]",
+                "frame.serial.0x01.signal[0].precision",
+                "frame.modbus",
+                "frame.modbus.battery.signal[0].precision",
+            ]
+        );
+        let legacy_bad = validate(&catalogue(good, bad));
+        assert!(legacy_bad.is_empty(), "{legacy_bad:?}");
+    }
+
+    #[test]
+    fn a_mux_case_with_the_legacy_signal_has_its_layout_validated() {
+        let toml = r#"
+[meta]
+name = "x"
+[frame.can.0x100]
+length = 8
+[frame.can.0x100.mux]
+name = "Sel"
+start_bit = 0
+bit_length = 8
+[frame.can.0x100.mux.1]
+signal = [{ name = "NoLength", start_bit = 8 }]
+"#;
+        assert_eq!(fields(&validate(toml)), ["frame.can.0x100.mux.1.signal[0]"]);
+    }
+
+    #[test]
+    fn a_mux_case_keyed_by_a_range_or_a_list_has_its_layout_validated() {
+        for key in ["1-3", "1,2", "0-3, 7"] {
+            let toml = format!(
+                "[meta]\nname = \"x\"\n[frame.can.0x100]\nlength = 8\n\
+                 [frame.can.0x100.mux]\nname = \"Sel\"\nstart_bit = 0\nbit_length = 8\n\
+                 [frame.can.0x100.mux.\"{key}\"]\n\
+                 signals = [{{ name = \"NoLength\", start_bit = 8 }}]\n"
+            );
+            assert_eq!(
+                fields(&validate(&toml)),
+                [format!("frame.can.0x100.mux.{key}.signal[0]")]
+            );
+        }
+    }
+
     fn catalogue_scaled_everywhere(scale: &str) -> String {
         format!(
             r#"
@@ -2322,5 +2511,32 @@ bit_length = 16
             serial_checksum("algorithm = \"xor\"\nstart_byte = -1").endianness,
             None
         );
+    }
+
+    #[test]
+    fn a_non_boolean_big_endian_is_a_finding_only_where_the_parser_reads_it() {
+        let table = "algorithm = \"crc16_modbus\"\nstart_byte = -2\nbyte_length = 2";
+        let serial = |keys: &str| {
+            validate(&format!(
+                "[meta]\nname = \"c\"\n[meta.serial.checksum]\n{table}\n{keys}"
+            ))
+        };
+        let field = "meta.serial.checksum.big_endian";
+
+        assert_eq!(fields(&serial("big_endian = \"yes\"")), [field]);
+        assert!(
+            fields(&serial("big_endian = 1\nbyte_order = \"middle\"")).contains(&field),
+            "a byte order the parser can't read leaves big_endian in charge"
+        );
+        for read_or_ignored in [
+            "big_endian = true",
+            "big_endian = \"yes\"\nbyte_order = \"big\"",
+            "big_endian = \"yes\"\nendianness = \"big\"",
+        ] {
+            let errs = serial(read_or_ignored);
+            assert!(errs.is_empty(), "{read_or_ignored}: {errs:?}");
+        }
+        let frame = validate_frame_checksum(&format!("{table}\nbig_endian = \"yes\""));
+        assert!(frame.is_empty(), "{frame:?}");
     }
 }

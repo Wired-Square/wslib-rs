@@ -294,3 +294,32 @@ async fn bind_with_retry_survives_a_stop_start_race() {
     release.await.unwrap();
     assert_eq!(rebound.unwrap().local_addr().unwrap(), addr);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_rebind_lets_the_task_releasing_the_port_run() {
+    let first = http::bind_with_retry("127.0.0.1:0".parse().unwrap(), Duration::ZERO).unwrap();
+    let addr = first.local_addr().unwrap();
+    tokio::spawn(async move { drop(first) });
+    let rebound = http::bind_with_retry_async(addr, Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(rebound.local_addr().unwrap(), addr);
+    assert_eq!(
+        rebound.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
+async fn bind_with_retry_async_reports_a_real_conflict() {
+    let first = http::bind_with_retry("127.0.0.1:0".parse().unwrap(), Duration::ZERO).unwrap();
+    let addr = first.local_addr().unwrap();
+    let err = http::bind_with_retry_async(addr, Duration::from_millis(100))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, HttpError::Bind { addr: a, source }
+            if *a == addr && source.kind() == std::io::ErrorKind::AddrInUse),
+        "{err:?}"
+    );
+}

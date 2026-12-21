@@ -125,22 +125,54 @@ pub enum HttpError {
 /// rather than crashing a spawned task. A stop→start on the same port races
 /// the OS releasing the socket, so `AddrInUse` is retried for `retry_for`;
 /// a genuine conflict still fails.
+///
+/// It blocks the thread between attempts, so on a tokio runtime use
+/// [`bind_with_retry_async`]: the task releasing the port may need this worker.
 pub fn bind_with_retry(
     addr: SocketAddr,
     retry_for: Duration,
 ) -> Result<std::net::TcpListener, HttpError> {
     let deadline = Instant::now() + retry_for;
-    let listener = loop {
-        match std::net::TcpListener::bind(addr) {
-            Ok(l) => break l,
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(source) => return Err(HttpError::Bind { addr, source }),
+    loop {
+        if let Some(listener) = bind_unless_in_use(addr, deadline)? {
+            return Ok(listener);
         }
-    };
-    listener.set_nonblocking(true)?;
-    Ok(listener)
+        std::thread::sleep(BIND_RETRY_INTERVAL);
+    }
+}
+
+/// [`bind_with_retry`] for a tokio runtime with its timer enabled: it yields
+/// between attempts.
+pub async fn bind_with_retry_async(
+    addr: SocketAddr,
+    retry_for: Duration,
+) -> Result<std::net::TcpListener, HttpError> {
+    let deadline = Instant::now() + retry_for;
+    loop {
+        if let Some(listener) = bind_unless_in_use(addr, deadline)? {
+            return Ok(listener);
+        }
+        tokio::time::sleep(BIND_RETRY_INTERVAL).await;
+    }
+}
+
+const BIND_RETRY_INTERVAL: Duration = Duration::from_millis(25);
+
+/// `None` while the port is in use and `deadline` has not passed.
+fn bind_unless_in_use(
+    addr: SocketAddr,
+    deadline: Instant,
+) -> Result<Option<std::net::TcpListener>, HttpError> {
+    match std::net::TcpListener::bind(addr) {
+        Ok(listener) => {
+            listener.set_nonblocking(true)?;
+            Ok(Some(listener))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline => {
+            Ok(None)
+        }
+        Err(source) => Err(HttpError::Bind { addr, source }),
+    }
 }
 
 /// Own `listener` until `cancel` fires. `factory` builds the handler for each

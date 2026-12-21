@@ -15,7 +15,7 @@ let task = open(&bus, BusConfig::classic(Some(500_000)), CanOptions::default()).
 | Bus                                 | Feature     | Where                            |
 | ----------------------------------- | ----------- | -------------------------------- |
 | `can0`, any SocketCAN interface     | `socketcan` | Linux                            |
-| `slcan=<name>`, `/dev/<name>`       | `slcan`     | anywhere; bare `COM3` on Windows |
+| `slcan=<name>`, `/dev/<name>`       | `slcan`     | not iOS; bare `COM3` on Windows  |
 | `slcan=by-id:<name>`                | `slcan`     | Linux                            |
 | `gsusb[=<serial>]`                  | `gsusb`     | macOS, Windows                   |
 | `pcan[=<serial>]`                   | `pcan`      | macOS, Windows                   |

@@ -117,8 +117,8 @@ pub fn convert_dbc_to_toml(dbc_content: &str) -> Result<String, DocumentError> {
     let comment_map = build_comment_map(&dbc.comments);
     let value_desc_map = build_value_desc_map(&dbc.value_descriptions);
     let ext_mux_map = build_extended_mux_map(&dbc.extended_multiplex);
+    refuse_unbounded_mux(&ext_mux_map)?;
 
-    // Detect default byte order (majority wins)
     let default_byte_order = detect_default_byte_order(&dbc.messages);
 
     // Detect extended IDs and FD
@@ -370,6 +370,60 @@ struct ExtMuxEntry {
     ranges: Vec<(u64, u64)>,
 }
 
+impl ExtMuxEntry {
+    fn value_count(&self) -> u64 {
+        self.ranges.iter().fold(0, |count: u64, (min, max)| {
+            let width = max.checked_sub(*min).map_or(0, |w| w.saturating_add(1));
+            count.saturating_add(width)
+        })
+    }
+}
+
+/// Four full 16-bit selectors' worth. Each value becomes a mux case of its own.
+const MAX_MUX_VALUES: u64 = 4 << 16;
+
+/// Far more than a frame's bytes hold in practice, and well inside the depth at
+/// which the TOML parser gives up on the catalogue (between 38 and 60).
+const MAX_NESTED_SELECTORS: usize = 16;
+
+/// Refuses ranges that expand past [`MAX_MUX_VALUES`] in all. A signal under a
+/// nested selector expands once for each of that selector's own values. A chain
+/// past [`MAX_NESTED_SELECTORS`], as a loop is, is refused too.
+fn refuse_unbounded_mux(ext_mux_map: &HashMap<u32, Vec<ExtMuxEntry>>) -> Result<(), DocumentError> {
+    let mut total: u64 = 0;
+    for (msg_id, entries) in ext_mux_map {
+        let by_name: HashMap<&str, &ExtMuxEntry> = entries
+            .iter()
+            .map(|e| (e.signal_name.as_str(), e))
+            .collect();
+        for entry in entries {
+            let refusal = |why: String| {
+                let signal = &entry.signal_name;
+                DocumentError::Refused(format!("SG_MUL_VAL_ {msg_id} {signal}: {why}"))
+            };
+            let selectors = std::iter::successors(by_name.get(&*entry.multiplexor_name), |s| {
+                by_name.get(&*s.multiplexor_name)
+            });
+            let mut count = entry.value_count();
+            for (depth, selector) in selectors.enumerate() {
+                if depth == MAX_NESTED_SELECTORS {
+                    return Err(refusal(format!(
+                        "its multiplexers loop, or nest more than {MAX_NESTED_SELECTORS} deep"
+                    )));
+                }
+                count = count.saturating_mul(selector.value_count().max(1));
+            }
+            total = total.saturating_add(count);
+            if total > MAX_MUX_VALUES {
+                return Err(refusal(format!(
+                    "the file's multiplexer ranges expand to more than {MAX_MUX_VALUES} values"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn convert_signal(
     signal: &can_dbc::Signal,
     msg_id: u32,
@@ -413,18 +467,27 @@ fn convert_signal(
     }
 }
 
+/// The majority of the mux selectors where there are any, as a catalogue's
+/// selector can't state its own byte order, else of every signal.
 fn detect_default_byte_order(messages: &[can_dbc::Message]) -> String {
-    let mut little = 0usize;
-    let mut big = 0usize;
-    for msg in messages {
-        for sig in &msg.signals {
-            match sig.byte_order {
-                ByteOrder::LittleEndian => little += 1,
-                ByteOrder::BigEndian => big += 1,
-            }
-        }
+    let signals = || messages.iter().flat_map(|m| &m.signals);
+    let mut voters: Vec<_> = signals()
+        .filter(|s| {
+            matches!(
+                s.multiplexer_indicator,
+                MultiplexIndicator::Multiplexor
+                    | MultiplexIndicator::MultiplexorAndMultiplexedSignal(_)
+            )
+        })
+        .collect();
+    if voters.is_empty() {
+        voters = signals().collect();
     }
-    if big > little {
+    let big = voters
+        .iter()
+        .filter(|s| matches!(s.byte_order, ByteOrder::BigEndian))
+        .count();
+    if big > voters.len() - big {
         "big".to_string()
     } else {
         "little".to_string()
@@ -990,6 +1053,156 @@ BO_ 256 Data: 8 Vector__XXX
             !result.contains("endianness ="),
             "Should not have explicit endianness when matching default"
         );
+    }
+
+    #[test]
+    fn an_imported_mux_decodes_in_its_selectors_byte_order() {
+        for (selector, nested, byte0, signal, value) in [
+            ("0|4@1+", "4|4@1+", 0x21, "15|16@0+", 0x1234),
+            ("7|4@0+", "3|4@0+", 0x12, "8|16@1+", 0x3412),
+        ] {
+            let dbc = format!(
+                r#"VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_:
+
+BO_ 256 Data: 8 Vector__XXX
+ SG_ Sel M : {selector} (1,0) [0|15] "" Vector__XXX
+ SG_ Sub m1M : {nested} (1,0) [0|15] "" Vector__XXX
+ SG_ Muxed m2 : {signal} (1,0) [0|65535] "" Vector__XXX
+ SG_ PlainA : {signal} (1,0) [0|65535] "" Vector__XXX
+ SG_ PlainB : {signal} (1,0) [0|65535] "" Vector__XXX
+
+SG_MUL_VAL_ 256 Sub Sel 1-1;
+SG_MUL_VAL_ 256 Muxed Sub 2-2;
+"#
+            );
+            let toml = convert_dbc_to_toml(&dbc).unwrap();
+            let catalogue = crate::Catalogue::parse(&toml).unwrap();
+            let bytes = [byte0, 0x12, 0x34, 0, 0, 0, 0, 0];
+            let decoded = crate::decode::decode_by_id(&catalogue, 256, &bytes).unwrap();
+            let read: Vec<_> = (decoded.signals.iter())
+                .map(|s| (s.name.as_str(), s.value))
+                .collect();
+            let value = f64::from(value);
+            assert_eq!(
+                read,
+                [("PlainA", value), ("PlainB", value), ("Muxed", value)],
+                "{toml}"
+            );
+        }
+    }
+
+    fn ranged_mux(ranges: &str) -> Result<String, DocumentError> {
+        convert_dbc_to_toml(&format!(
+            r#"VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_:
+
+BO_ 256 Data: 8 Vector__XXX
+ SG_ Sel M : 0|16@1+ (1,0) [0|65535] "" Vector__XXX
+ SG_ Sub m0M : 16|16@1+ (1,0) [0|65535] "" Vector__XXX
+ SG_ Muxed m0 : 32|8@1+ (1,0) [0|255] "" Vector__XXX
+
+{ranges}
+"#
+        ))
+    }
+
+    #[test]
+    fn mux_ranges_that_expand_past_the_limit_are_refused_by_signal() {
+        for (why, ranges) in [
+            ("one range", "SG_MUL_VAL_ 256 Muxed Sel 0-262144;"),
+            (
+                "several ranges",
+                "SG_MUL_VAL_ 256 Muxed Sel 0-200000, 300000-400000;",
+            ),
+            (
+                "a range as wide as its type",
+                "SG_MUL_VAL_ 256 Muxed Sel 0-18446744073709551615, 0-18446744073709551615;",
+            ),
+            (
+                "a range under a range",
+                "SG_MUL_VAL_ 256 Sub Sel 0-511;\nSG_MUL_VAL_ 256 Muxed Sub 0-1023;",
+            ),
+        ] {
+            let refused = ranged_mux(ranges).map(|toml| toml.len()).unwrap_err();
+            assert!(
+                matches!(refused, DocumentError::Refused(_)),
+                "{why}: {refused:?}"
+            );
+            assert!(refused.to_string().contains("Muxed"), "{why}: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_full_16_bit_selector_imports() {
+        let toml = ranged_mux("SG_MUL_VAL_ 256 Muxed Sel 0-65535;").unwrap();
+        assert_eq!(toml.matches("name = \"Muxed\"").count(), 65536);
+        assert!(ranged_mux("SG_MUL_VAL_ 256 Muxed Sel 9-1, 3-4;").is_ok());
+    }
+
+    /// `Sel` selects `S0`, `S0` selects `S1`, and so on, down to `depth` nested
+    /// selectors and the signal `Leaf`.
+    fn chained_mux(depth: usize) -> Result<String, DocumentError> {
+        let mut signals = String::new();
+        let mut ranges = String::new();
+        let mut selector = "Sel".to_string();
+        for i in 0..depth {
+            signals += &format!(" SG_ S{i} m1M : 0|8@1+ (1,0) [0|255] \"\" Vector__XXX\n");
+            ranges += &format!("SG_MUL_VAL_ 256 S{i} {selector} 1-1;\n");
+            selector = format!("S{i}");
+        }
+        convert_dbc_to_toml(&format!(
+            "VERSION \"\"\n\nNS_ :\n\nBS_:\n\nBU_:\n\nBO_ 256 Data: 8 Vector__XXX\n \
+             SG_ Sel M : 0|8@1+ (1,0) [0|255] \"\" Vector__XXX\n{signals} \
+             SG_ Leaf m1 : 8|8@1+ (1,0) [0|255] \"\" Vector__XXX\n\n\
+             {ranges}SG_MUL_VAL_ 256 Leaf {selector} 1-1;\n"
+        ))
+    }
+
+    #[test]
+    fn a_mux_whose_selectors_loop_is_refused_by_signal() {
+        for (why, ranges, signal) in [
+            (
+                "each selects the other",
+                "SG_MUL_VAL_ 256 Sub Sel 1-1;\nSG_MUL_VAL_ 256 Sel Sub 1-1;",
+                "SG_MUL_VAL_ 256 S",
+            ),
+            (
+                "a signal selects itself",
+                "SG_MUL_VAL_ 256 Sub Sub 1-1;",
+                "SG_MUL_VAL_ 256 Sub",
+            ),
+        ] {
+            let refused = ranged_mux(ranges).unwrap_err();
+            assert!(
+                matches!(refused, DocumentError::Refused(_)),
+                "{why}: {refused:?}"
+            );
+            assert!(refused.to_string().contains(signal), "{why}: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_mux_nested_past_the_limit_is_refused_and_one_at_it_decodes() {
+        let refused = chained_mux(MAX_NESTED_SELECTORS + 1).unwrap_err();
+        assert!(matches!(refused, DocumentError::Refused(_)), "{refused:?}");
+        assert!(chained_mux(5_000).is_err());
+
+        let toml = chained_mux(MAX_NESTED_SELECTORS).unwrap();
+        let catalogue = crate::Catalogue::parse(&toml).unwrap();
+        let decoded = crate::decode::decode_by_id(&catalogue, 256, &[1, 7, 0, 0, 0, 0, 0, 0]);
+        let leaf = decoded.unwrap().signals.pop().unwrap();
+        assert_eq!((leaf.name.as_str(), leaf.value), ("Leaf", 7.0));
     }
 
     #[test]

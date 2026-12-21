@@ -25,8 +25,9 @@ The page halves of the `dom` and `tauri-bridge` features are the npm package
 - **`router`** — `mark_read_only` stamps `readOnlyHint` on a whole router,
   `compose` merges permission-gated groups, `dyn_tool` registers a tool whose
   schema is only known at runtime.
-- **`http`** (feature `http`) — `bind_with_retry` and `serve`: the
-  Streamable-HTTP listener with a bearer token, a `HostPolicy` for the `Host`
+- **`http`** (feature `http`) — `bind_with_retry_async` (or the blocking
+  `bind_with_retry`, off a runtime) and `serve`: the Streamable-HTTP listener
+  with a bearer token, a `HostPolicy` for the `Host`
   header (`Loopback` or `Any`), a `ClientPolicy` for the peer address (`Any`,
   `Loopback`, `Private`, or explicit `Subnets`), an `Origin` allow-list, and a
   `ConnectionObserver` that is told when a client appears and when it has gone
@@ -83,7 +84,7 @@ mark_read_only(&mut router);
 let router = Arc::new(compose(router, [allow_control.then(MyTools::control_router)]));
 let identity = ServerIdentity::new("my-app", env!("CARGO_PKG_VERSION")).with_title("My App");
 
-let listener = http::bind_with_retry(([127, 0, 0, 1], 8787).into(), Duration::from_secs(2))?;
+let listener = http::bind_with_retry_async(([127, 0, 0, 1], 8787).into(), Duration::from_secs(2)).await?;
 let config = HttpConfig { bearer_token: Some(token), allowed_origins: http::loopback_origins(8787), ..Default::default() };
 http::serve(listener, move || ToolServer::new(MyTools { … }, router.clone(), identity.clone()), config, cancel).await?;
 ```

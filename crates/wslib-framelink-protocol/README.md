@@ -35,6 +35,10 @@ this crate speaks; changing one is a breaking release.
 The off-by-default `ts` feature derives `ts_rs::TS` (ts-rs 12) on every type
 that serialises; `cargo test --features ts` pins their declarations.
 
+The off-by-default `device` feature adds `device`, a device's end of the
+link as a sans-io session, for a device that streams CAN interfaces and
+holds no rules or signals of its own.
+
 ```toml
 wslib-framelink-protocol = { version = "0.1", registry = "wired-square" }
 ```

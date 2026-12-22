@@ -6,6 +6,8 @@ pub mod bridge;
 pub mod can_id;
 pub mod capabilities;
 pub mod counter;
+#[cfg(feature = "device")]
+pub mod device;
 pub mod dsig;
 mod error;
 pub mod file_xfer;

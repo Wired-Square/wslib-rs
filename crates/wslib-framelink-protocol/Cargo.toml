@@ -12,6 +12,7 @@ publish = ["wired-square"]
 
 [features]
 ts = ["dep:ts-rs"]
+device = []
 
 [dependencies]
 serde = { version = "1.0.228", features = ["derive"] }

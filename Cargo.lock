@@ -8796,6 +8796,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "ts-rs 12.0.1",
+ "wslib-can",
  "wslib-checksum",
  "wslib-framing",
 ]

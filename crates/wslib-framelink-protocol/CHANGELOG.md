@@ -30,6 +30,30 @@
   names.
 - `DsigListChunk::is_complete` and `next_offset` no longer overflow for a
   page whose offset and length pass 65 535: such a page is complete.
+- `device`, an off-by-default feature: a device's end of the link, for a
+  device that streams CAN interfaces and holds no rules or signals.
+  `device::DeviceSession` takes the bytes a host sends and gives
+  `DeviceEvent`s: it answers PING, CAPABILITIES_REQ, DSIG_LIST (empty),
+  STREAM_START and STREAM_STOP itself, refuses another protocol version with
+  `ERR_VERSION` and any other message with `ERR_UNKNOWN_TYPE`, and hands a
+  FRAME_TX or FRAME_TX_BATCH over as a `Transmit` to `accept` or `refuse`
+  with a code and an accepted count. `queue_frame` and `flush_frames` send
+  FRAME_RX for streaming interfaces, split within the u16 length. A
+  STREAM_START whose config does not fit its interface is refused with
+  `ERR_INVALID_PAYLOAD`, and one that restarts a stream drops the frames
+  queued for it. A session is built infallibly from `EncodedCapabilities`,
+  encoded once and cloned for each client. `DeviceProfile::capabilities`
+  describes a device with no board file; it and `CanInterface`, which may
+  carry a CAN max DLC, are `#[non_exhaustive]` with constructors. A CAN
+  `dlc` is the data length code, not the byte count (a 64-byte CAN FD frame
+  has 15): the session refuses with `ERR_INVALID_PAYLOAD` a transmit whose
+  `dlc` is above 15, above 8 without the FD flag, or not the code for its
+  data, a remote frame carrying its code's length or none. `device` brings
+  in wslib-can for the code table.
+- The feature's codec: `encode_capabilities`, `build_list_response`,
+  `pong`, `ack`, `nack`, `batch_nack`, `parse_stream_start`,
+  `parse_stream_stop`, `parse_frame_tx_batch` and `split_frame_rx`, each the
+  inverse of the host's parser or builder.
 
 ## 0.2.1
 

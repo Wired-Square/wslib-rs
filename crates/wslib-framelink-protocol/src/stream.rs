@@ -68,6 +68,8 @@ pub enum FrameMetadata {
     /// `flags` are the `frame_def::CAN_FLAG_*` bits.
     Can {
         can_id: u32,
+        /// The CAN data length code, not the byte count: a 64-byte CAN FD
+        /// frame has dlc 15.
         dlc: u8,
         flags: u8,
     },

@@ -8,11 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, Request, State};
+use axum::http::request::Parts;
 use axum::http::{Method, StatusCode, header::AUTHORIZATION};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 pub use ipnet::IpNet;
 use rmcp::ServerHandler;
+use rmcp::model::Extensions;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use tokio_util::sync::CancellationToken;
@@ -65,11 +67,71 @@ impl ClientPolicy {
     }
 }
 
+/// Who presented an accepted bearer token, by an id the [`BearerVerifier`] chose.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Caller {
+    pub id: String,
+}
+
+impl Caller {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self { id: id.into() }
+    }
+}
+
+/// Asked about the presented bearer token on every request, so the tokens it
+/// accepts may change while the listener runs.
+pub trait BearerVerifier: Send + Sync + 'static {
+    /// `None` refuses the request with 401. Comparing `token` with stored
+    /// secrets without leaking timing (by comparing hashes, say) is the
+    /// implementer's job.
+    fn verify(&self, token: &str) -> Option<Caller>;
+}
+
+impl<F: Fn(&str) -> Option<Caller> + Send + Sync + 'static> BearerVerifier for F {
+    fn verify(&self, token: &str) -> Option<Caller> {
+        self(token)
+    }
+}
+
+/// What a request's `Authorization: Bearer` header must hold.
+#[derive(Clone, Default)]
+pub enum BearerAuth {
+    #[default]
+    Off,
+    /// Compared in constant time; empty is [`BearerAuth::Off`]. Names no
+    /// [`Caller`].
+    Token(String),
+    /// An admitted request carries its [`Caller`]; a tool reads it with [`caller`].
+    Verifier(Arc<dyn BearerVerifier>),
+}
+
+impl BearerAuth {
+    fn admit(&self, presented: Option<&str>) -> Result<Option<Caller>, ()> {
+        match self {
+            BearerAuth::Off => Ok(None),
+            BearerAuth::Token(token) => presented
+                .filter(|v| secret_eq(v.as_bytes(), token.as_bytes()))
+                .map(|_| None)
+                .ok_or(()),
+            BearerAuth::Verifier(verifier) => presented
+                .and_then(|v| verifier.verify(v))
+                .map(Some)
+                .ok_or(()),
+        }
+    }
+}
+
+/// The [`Caller`] a [`BearerAuth::Verifier`] admitted this request as, from a
+/// tool's `Extensions` extractor or `RequestContext::extensions`.
+pub fn caller(extensions: &Extensions) -> Option<&Caller> {
+    extensions.get::<Parts>()?.extensions.get::<Caller>()
+}
+
 #[derive(Clone)]
 pub struct HttpConfig {
     pub path: String,
-    /// `None` or empty = no auth. Compared in constant time when set.
-    pub bearer_token: Option<String>,
+    pub auth: BearerAuth,
     pub allowed_hosts: HostPolicy,
     pub allowed_clients: ClientPolicy,
     /// Empty = allow all (rmcp's semantics). MCP clients send no `Origin`, so
@@ -90,7 +152,7 @@ impl Default for HttpConfig {
     fn default() -> Self {
         Self {
             path: "/mcp".to_string(),
-            bearer_token: None,
+            auth: BearerAuth::Off,
             allowed_hosts: HostPolicy::default(),
             allowed_clients: ClientPolicy::default(),
             allowed_origins: Vec::new(),
@@ -206,7 +268,10 @@ where
     );
 
     let gate = Arc::new(Gate {
-        token: config.bearer_token.filter(|t| !t.is_empty()),
+        auth: match config.auth {
+            BearerAuth::Token(token) if token.is_empty() => BearerAuth::Off,
+            auth => auth,
+        },
         clients: config.allowed_clients,
         activity: config.observer.map(|observer| Activity {
             observer,
@@ -241,7 +306,7 @@ where
 }
 
 struct Gate {
-    token: Option<String>,
+    auth: BearerAuth,
     clients: ClientPolicy,
     activity: Option<Activity>,
 }
@@ -319,18 +384,21 @@ fn header<'r>(req: &'r axum::http::HeaderMap, name: &str) -> Option<&'r str> {
 async fn gate_middleware(
     State(gate): State<Arc<Gate>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
     if !gate.clients.allows(peer.ip()) {
         tracing::warn!(%peer, "MCP request refused: client address not allowed");
         return StatusCode::FORBIDDEN.into_response();
     }
-    if let Some(token) = &gate.token {
-        let presented = header(req.headers(), AUTHORIZATION.as_str())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .is_some_and(|v| secret_eq(v.as_bytes(), token.as_bytes()));
-        if !presented {
+    let presented =
+        header(req.headers(), AUTHORIZATION.as_str()).and_then(|v| v.strip_prefix("Bearer "));
+    match gate.auth.admit(presented) {
+        Ok(Some(caller)) => {
+            req.extensions_mut().insert(caller);
+        }
+        Ok(None) => {}
+        Err(()) => {
             tracing::warn!(%peer, "MCP request refused: bad or missing bearer token");
             return StatusCode::UNAUTHORIZED.into_response();
         }

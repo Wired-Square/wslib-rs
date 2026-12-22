@@ -334,13 +334,15 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "ws")]
     #[test]
     fn error() {
+        use crate::ws::MISSING_PORT;
         golden(
             ConsoleEvent::Error {
-                message: "missing address and usb_serial".into(),
+                message: MISSING_PORT.into(),
             },
-            r#"{"type":"error","message":"missing address and usb_serial"}"#,
+            &format!(r#"{{"type":"error","message":"{MISSING_PORT}"}}"#),
         );
     }
 

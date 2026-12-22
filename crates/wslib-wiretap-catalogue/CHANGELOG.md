@@ -10,6 +10,9 @@
 - Fix: DBC import refuses a file with two nested selectors in one mux case,
   naming the message, the case and both selectors, as a case holds one. It
   kept the first and dropped the other with every signal under it.
+- Fix: DBC import keeps an `m<n>M` signal that nothing depends on as a plain
+  signal in its case. In a message with no `SG_MUL_VAL_` lines it was
+  dropped.
 
 ## 0.6.1
 

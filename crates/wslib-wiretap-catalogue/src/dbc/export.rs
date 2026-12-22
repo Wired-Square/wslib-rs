@@ -3,6 +3,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use rust_decimal::Decimal;
+use rust_decimal::prelude::FromPrimitive;
+
 use crate::DocumentError;
 use crate::decode::parse_mux_case_values;
 use crate::model::{EffectiveDefaults, Endianness};
@@ -263,28 +266,23 @@ fn dbc_start_bit(lsb0_start: i32, _length: i32, endc: char) -> i32 {
     }
 }
 
-/// Calculate raw min/max from bit length and signedness
-fn raw_min_max(bit_length: i32, signed: bool) -> (i64, i64) {
-    // Clamp to valid range for i64 operations
-    let bits = bit_length.clamp(1, 63) as u32;
-
+fn raw_min_max(bit_length: i32, signed: bool) -> (i128, i128) {
+    let bits = bit_length.clamp(1, 64) as u32;
     if signed {
-        let hi = (1_i64 << (bits - 1)) - 1;
-        let lo = -(1_i64 << (bits - 1));
-        (lo, hi)
-    } else if bits >= 63 {
-        // For 63+ bits unsigned, use i64::MAX as approximation
-        (0, i64::MAX)
+        (-(1 << (bits - 1)), (1 << (bits - 1)) - 1)
     } else {
-        (0, (1_i64 << bits) - 1)
+        (0, (1 << bits) - 1)
     }
 }
 
-/// Calculate physical min/max from signal parameters
-fn phys_min_max(signal: &SignalDoc) -> (f64, f64) {
-    // Prefer explicit min/max if present
+fn ascending<T: PartialOrd>(a: T, b: T) -> (T, T) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+/// The explicit min/max, else the raw range scaled, exactly where `Decimal` can.
+fn phys_min_max(signal: &SignalDoc) -> (String, String) {
     if let (Some(min), Some(max)) = (signal.min, signal.max) {
-        return (min, max);
+        return (min.to_string(), max.to_string());
     }
 
     let factor = signal.factor.unwrap_or(1.0);
@@ -292,14 +290,16 @@ fn phys_min_max(signal: &SignalDoc) -> (f64, f64) {
     let signed = signal.signed.unwrap_or(false);
     let (lo, hi) = raw_min_max(signal.bit_length, signed);
 
-    let lo_p = lo as f64 * factor + offset;
-    let hi_p = hi as f64 * factor + offset;
-
-    if lo_p <= hi_p {
-        (lo_p, hi_p)
-    } else {
-        (hi_p, lo_p)
+    let exact = |raw: i128| {
+        let scaled = Decimal::from_i128(raw)?.checked_mul(Decimal::from_f64(factor)?)?;
+        Some(scaled.checked_add(Decimal::from_f64(offset)?)?.normalize())
+    };
+    if let (Some(lo), Some(hi)) = (exact(lo), exact(hi)) {
+        let (lo, hi) = ascending(lo, hi);
+        return (lo.to_string(), hi.to_string());
     }
+    let (lo, hi) = ascending(lo as f64 * factor + offset, hi as f64 * factor + offset);
+    (lo.to_string(), hi.to_string())
 }
 
 /// Render a single signal line
@@ -1193,6 +1193,37 @@ mod tests {
     fn test_raw_min_max_signed() {
         assert_eq!(raw_min_max(8, true), (-128, 127));
         assert_eq!(raw_min_max(16, true), (-32768, 32767));
+    }
+
+    #[test]
+    fn a_wide_signal_exports_its_exact_range() {
+        for (bit_length, keys, range) in [
+            (64, "", "[0|18446744073709551615]"),
+            (56, "", "[0|72057594037927935]"),
+            (
+                64,
+                "signed = true",
+                "[-9223372036854775808|9223372036854775807]",
+            ),
+            (
+                63,
+                "signed = true",
+                "[-4611686018427387904|4611686018427387903]",
+            ),
+            (64, "factor = 0.5\noffset = 1", "[1|9223372036854775808.5]"),
+            (8, "factor = 0.1\noffset = -40", "[-40|-14.5]"),
+            (8, "factor = -1", "[-255|0]"),
+        ] {
+            let toml = format!(
+                "[frame.can.0x100]\nlength = 8\n[[ frame.can.0x100.signals ]]\n\
+                 name = \"V\"\nstart_bit = 0\nbit_length = {bit_length}\n{keys}\n"
+            );
+            let dbc = render_catalogue_as_dbc(&toml, "Vector__XXX").unwrap();
+            assert!(
+                dbc.contains(&format!(" {range} ")),
+                "{bit_length} {keys}\n{dbc}"
+            );
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ use wslib_framelink::{Error, FrameLinkSession, SessionConfig};
 use wslib_framelink_protocol::device::{
     CanInterface, DeviceEvent, DeviceProfile, DeviceSession, EncodedCapabilities,
 };
+use wslib_framelink_protocol::frame_def::CAN_FLAG_FD;
 use wslib_framelink_protocol::stream::{
     BatchFrameEntry, FrameMetadata, StreamFrame, build_frame_tx,
 };
@@ -361,6 +362,70 @@ async fn a_transmit_stream_to_an_interface_the_device_lacks_stops_at_none() {
     assert_eq!(
         nack_of(stopped.cause()),
         (MSG_FRAME_TX_BATCH, ERR_INVALID_INTERFACE)
+    );
+    assert_eq!(seen.lock().unwrap().transmits, 0);
+}
+
+const FD_BYTES: usize = 12;
+const FD_CODE: u8 = 9;
+
+fn fd(dlc: u8) -> BatchFrameEntry {
+    BatchFrameEntry {
+        iface_index: CAN0,
+        metadata: FrameMetadata::Can {
+            can_id: 0x321,
+            dlc,
+            flags: CAN_FLAG_FD,
+        },
+        data: vec![0xC3; FD_BYTES],
+    }
+}
+
+#[tokio::test]
+async fn a_can_fd_transmit_with_its_length_code_is_taken() {
+    let (addr, seen) = device(ACCEPT_ALL, Vec::new()).await;
+    let session = connect(addr).await;
+    let frame = fd(FD_CODE);
+
+    timeout(
+        PROMPTLY,
+        session.transmit(&build_frame_tx(CAN0, &frame.metadata, &frame.data)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    timeout(PROMPTLY, session.transmit_stream(vec![frame.clone()], 1))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(seen.lock().unwrap().transmitted, [frame.clone(), frame]);
+}
+
+#[tokio::test]
+async fn a_can_fd_transmit_with_its_byte_length_as_dlc_is_refused() {
+    let (addr, seen) = device(ACCEPT_ALL, Vec::new()).await;
+    let session = connect(addr).await;
+    let frame = fd(FD_BYTES as u8);
+
+    let err = timeout(
+        PROMPTLY,
+        session.transmit(&build_frame_tx(CAN0, &frame.metadata, &frame.data)),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(nack_of(&err), (MSG_FRAME_TX, ERR_INVALID_PAYLOAD));
+
+    let err = timeout(PROMPTLY, session.transmit_stream(vec![frame], 1))
+        .await
+        .unwrap()
+        .unwrap_err();
+    let stopped = stopped(err);
+    assert_eq!(stopped.accepted(), 0);
+    assert_eq!(
+        nack_of(stopped.cause()),
+        (MSG_FRAME_TX_BATCH, ERR_INVALID_PAYLOAD)
     );
     assert_eq!(seen.lock().unwrap().transmits, 0);
 }

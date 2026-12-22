@@ -12,6 +12,7 @@ use crate::Error;
 use crate::capabilities::{Capabilities, Interface, Meta, MetaValue};
 use crate::dsig::SignalInfo;
 use crate::frame::{self, HEADER_SIZE, build_frame};
+use crate::frame_def::{CAN_FLAG_FD, CAN_FLAG_RTR};
 use crate::stream::{
     self, BatchFrameEntry, BatchNack, CanFilter, FrameMetadata, Rs485FramingMode, StreamConfig,
     StreamFrame,
@@ -157,6 +158,20 @@ pub fn parse_frame_tx_batch(payload: &[u8]) -> Result<Vec<BatchFrameEntry>, Erro
         .collect()
 }
 
+/// A data length code valid for the frame's flags that carries `data_len`
+/// bytes. A remote frame carries the code's length or nothing: the firmware
+/// streams one with its code's length of data and sends none.
+fn dlc_fits(dlc: u8, flags: u8, data_len: usize) -> bool {
+    const MAX_FD_DLC: u8 = 15;
+    const MAX_CLASSIC_DLC: u8 = 8;
+
+    let fd = flags & CAN_FLAG_FD != 0;
+    if dlc > MAX_FD_DLC || (dlc > MAX_CLASSIC_DLC && !fd) {
+        return false;
+    }
+    data_len == wslib_can::dlc_to_len(dlc, fd) || (flags & CAN_FLAG_RTR != 0 && data_len == 0)
+}
+
 fn untimed(frame: StreamFrame) -> BatchFrameEntry {
     BatchFrameEntry {
         iface_index: frame.iface_index,
@@ -232,7 +247,7 @@ pub struct DeviceProfile {
 pub struct CanInterface {
     pub index: u8,
     pub fd: bool,
-    /// Sent as the interface's `META_CAN_MAX_DLC`, unconverted.
+    /// Sent as the interface's `META_CAN_MAX_DLC`, as given.
     pub max_dlc: Option<u8>,
 }
 
@@ -351,7 +366,9 @@ pub enum DeviceEvent {
 }
 
 /// CAN frames for the bus, on interfaces the device has, owed
-/// [`DeviceSession::accept`] or [`DeviceSession::refuse`]. Never empty.
+/// [`DeviceSession::accept`] or [`DeviceSession::refuse`]. Never empty. Each
+/// frame's `dlc` is a valid data length code for it, carrying exactly its
+/// data, or none for a remote frame.
 #[derive(Debug)]
 #[must_use = "the host waits for the answer"]
 pub struct Transmit {
@@ -436,7 +453,8 @@ impl DeviceSession {
     }
 
     /// False, and the frame dropped, when its interface is not streaming or
-    /// it is longer than one FRAME_RX holds.
+    /// it is longer than one FRAME_RX holds. A CAN frame's `dlc` is its data
+    /// length code, which the session sends as given.
     pub fn queue_frame(&mut self, frame: StreamFrame) -> bool {
         let queued = self.is_streaming(frame.iface_index)
             && frame_rx_entry_len(&frame) <= MAX_FRAME_RX_ENTRIES_LEN;
@@ -591,7 +609,10 @@ impl DeviceSession {
         ) {
             return Some(ERR_INVALID_INTERFACE);
         }
-        (!matches!(frame.metadata, FrameMetadata::Can { .. })).then_some(ERR_INVALID_PAYLOAD)
+        match frame.metadata {
+            FrameMetadata::Can { dlc, flags, .. } if dlc_fits(dlc, flags, frame.data.len()) => None,
+            _ => Some(ERR_INVALID_PAYLOAD),
+        }
     }
 
     fn refuse_transmit(&mut self, seq: u8, batch: bool, code: u8, accepted: u16) {
@@ -1120,6 +1141,74 @@ mod tests {
         let transmit = transmit_event(&mut session);
         session.accept(transmit);
         assert_eq!(only_reply(&mut session).msg_type, MSG_ACK);
+    }
+
+    fn sized(dlc: u8, flags: u8, data_len: usize) -> BatchFrameEntry {
+        BatchFrameEntry {
+            iface_index: CANFD1,
+            metadata: FrameMetadata::Can {
+                can_id: 0x123,
+                dlc,
+                flags,
+            },
+            data: vec![0x5A; data_len],
+        }
+    }
+
+    const FD: u8 = CAN_FLAG_FD;
+    const RTR: u8 = CAN_FLAG_RTR;
+
+    #[test]
+    fn a_dlc_that_is_the_code_for_its_data_is_taken() {
+        let mut session = session();
+        for frame in [
+            sized(8, 0, 8),
+            sized(0, 0, 0),
+            sized(8, FD, 8),
+            sized(9, FD, 12),
+            sized(10, FD, 16),
+            sized(15, FD, 64),
+            sized(4, RTR, 0),
+            sized(4, RTR, 4),
+        ] {
+            session.receive(&build_frame(
+                MSG_FRAME_TX_BATCH,
+                FLAG_ACK_REQ,
+                SEQ,
+                &build_frame_tx_batch(std::slice::from_ref(&frame)),
+            ));
+            assert_eq!(transmit_event(&mut session).frames, [frame]);
+        }
+    }
+
+    #[test]
+    fn a_dlc_that_is_not_the_code_for_its_data_is_refused() {
+        let mut session = session();
+        for frame in [
+            sized(16, FD, 64),
+            sized(64, FD, 64),
+            sized(9, 0, 8),
+            sized(15, 0, 8),
+            sized(15, FD, 12),
+            sized(8, 0, 3),
+            sized(2, 0, 8),
+            sized(4, RTR, 2),
+        ] {
+            let reply = ask(
+                &mut session,
+                MSG_FRAME_TX_BATCH,
+                FLAG_ACK_REQ,
+                &build_frame_tx_batch(&[sized(8, FD, 8), frame.clone()]),
+            );
+            assert_nack(&reply, &[ERR_INVALID_PAYLOAD, 0, 0]);
+
+            let lone = build_frame_tx(frame.iface_index, &frame.metadata, &frame.data);
+            assert_nack(
+                &ask(&mut session, MSG_FRAME_TX, FLAG_ACK_REQ, &lone),
+                &[ERR_INVALID_PAYLOAD],
+            );
+        }
+        assert!(session.poll().is_none());
     }
 
     #[test]

@@ -184,6 +184,9 @@ the batch with `error(u8) accepted(u16)`, the count of frames it accepted
 for transmission before that one; a NACK of `error(u8)` alone refused the
 batch unread. It ACKs a whole batch only when asked.
 
+A CAN `dlc` is the data length code, not the byte count, so a CAN FD frame
+of 64 bytes has dlc 15.
+
 ---
 
 ## 7. Rules

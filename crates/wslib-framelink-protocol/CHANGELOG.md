@@ -44,7 +44,12 @@
   queued for it. A session is built infallibly from `EncodedCapabilities`,
   encoded once and cloned for each client. `DeviceProfile::capabilities`
   describes a device with no board file; it and `CanInterface`, which may
-  carry a CAN max DLC, are `#[non_exhaustive]` with constructors.
+  carry a CAN max DLC, are `#[non_exhaustive]` with constructors. A CAN
+  `dlc` is the data length code, not the byte count (a 64-byte CAN FD frame
+  has 15): the session refuses with `ERR_INVALID_PAYLOAD` a transmit whose
+  `dlc` is above 15, above 8 without the FD flag, or not the code for its
+  data, a remote frame carrying its code's length or none. `device` brings
+  in wslib-can for the code table.
 - The feature's codec: `encode_capabilities`, `build_list_response`,
   `pong`, `ack`, `nack`, `batch_nack`, `parse_stream_start`,
   `parse_stream_stop`, `parse_frame_tx_batch` and `split_frame_rx`, each the

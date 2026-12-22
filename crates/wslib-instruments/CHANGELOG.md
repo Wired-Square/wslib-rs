@@ -4,6 +4,8 @@
 
 - On wslib-framelink-protocol 0.3, whose `SignalKey` and `types` constants
   `signal` re-exports.
+- `StartError::NoWiredReflow` asks whether a bus other than a SocketCAN
+  interface is connected, not whether it is up.
 
 ## 0.5.0
 

@@ -143,9 +143,13 @@ impl fmt::Display for StartError {
                 f.write_str("the probe's thread panicked before it opened its instrument")
             }
             StartError::NoWiredReflow { on, window, lost } => {
+                let state = match on {
+                    CanBus::SocketCan { .. } => "up",
+                    _ => "connected",
+                };
                 write!(
                     f,
-                    "no WiredReflow on {on} within {} s; is it powered and is {on} up?",
+                    "no WiredReflow on {on} within {} s; is it powered and is {on} {state}?",
                     window.as_secs_f64()
                 )?;
                 if lost.is_some() {
@@ -239,5 +243,33 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    #[test]
+    fn no_wiredreflow_asks_whether_a_socketcan_interface_is_up_and_any_other_bus_connected() {
+        let not_found = |on: CanBus| {
+            StartError::NoWiredReflow {
+                on,
+                window: Duration::from_secs(2),
+                lost: None,
+            }
+            .to_string()
+        };
+        let can0 = CanBus::SocketCan {
+            interface: "can0".into(),
+        };
+        let serial = CanBus::Slcan {
+            port: "ttyACM0".parse().unwrap(),
+        };
+        assert_eq!(
+            not_found(can0),
+            "no WiredReflow on can0 within 2 s; is it powered and is can0 up?"
+        );
+        assert_eq!(
+            not_found(serial.clone()),
+            format!(
+                "no WiredReflow on {serial} within 2 s; is it powered and is {serial} connected?"
+            )
+        );
     }
 }

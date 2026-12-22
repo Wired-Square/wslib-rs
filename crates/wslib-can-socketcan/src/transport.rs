@@ -1,22 +1,26 @@
 //! SocketCAN on Linux: one raw socket per interface for classic and FD frames,
 //! each stamped with the kernel's receive time. The interface's bitrate is set
-//! outside, with privilege; [`bitrates`] reads it.
+//! outside, with privilege; [`bitrates`] reads it, and [`health`] its bus state.
 //!
 //! A read is this module's own `recvmsg`, because socketcan doesn't pass up
 //! `MSG_CONFIRM`, which is how the kernel marks the socket's own frames.
 
 use std::{
     error::Error,
-    fmt, io, mem,
+    fmt, fs, io, mem,
+    num::ParseIntError,
     os::fd::{AsRawFd, RawFd},
+    path::Path,
     ptr,
+    str::FromStr,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use socketcan::{
     CanAnyFrame, CanDataFrame, CanFdFrame, CanFdSocket, CanInterface, CanRemoteFrame,
-    EmbeddedFrame, ExtendedId, Id, Socket, SocketOptions, StandardId,
+    EmbeddedFrame, ExtendedId, Id, InterfaceCanParams, Socket, SocketOptions, StandardId,
+    nl::CanState,
 };
 use tokio::{
     io::{Interest, unix::AsyncFd},
@@ -106,6 +110,139 @@ pub fn bitrates(interface: &str) -> Result<Bitrates, BitratesError> {
         nominal: details.can.bit_timing.map(|t| t.bitrate),
         data: details.can.data_bit_timing.map(|t| t.bitrate),
     })
+}
+
+/// A CAN interface's health, `None` where the kernel reports none, as a vcan
+/// reports no controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InterfaceHealth {
+    pub state: Option<BusState>,
+    /// How long after a bus-off the controller restarts itself; zero is never.
+    pub restart_ms: Option<u32>,
+    /// How many frames the transmit queue holds.
+    pub tx_queue_len: u32,
+    pub error_counters: Option<ErrorCounters>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BusState {
+    ErrorActive,
+    ErrorWarning,
+    ErrorPassive,
+    BusOff,
+    Stopped,
+    Sleeping,
+}
+
+/// The controller's transmit and receive error counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErrorCounters {
+    pub tx: u16,
+    pub rx: u16,
+}
+
+/// Why [`health`] read nothing.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum HealthError {
+    /// No interface has the name; a name that is not plain is `InvalidInput`.
+    Interface {
+        interface: String,
+        source: io::Error,
+    },
+    NotCan {
+        interface: String,
+    },
+    /// The netlink query failed; the source is socketcan's error.
+    Netlink {
+        interface: String,
+        source: Box<dyn Error + Send + Sync>,
+    },
+    /// The source is the read's `io::Error`, or a `ParseIntError` for what it
+    /// held.
+    Sysfs {
+        interface: String,
+        source: Box<dyn Error + Send + Sync>,
+    },
+}
+
+impl fmt::Display for HealthError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Interface { interface, .. } => write!(f, "cannot find {interface}"),
+            Self::NotCan { interface } => write!(f, "{interface} is not a CAN interface"),
+            Self::Netlink { interface, .. } => write!(f, "cannot read {interface}'s bus state"),
+            Self::Sysfs { interface, .. } => write!(f, "cannot read {interface} in sysfs"),
+        }
+    }
+}
+
+impl Error for HealthError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Interface { source, .. } => Some(source),
+            Self::NotCan { .. } => None,
+            Self::Netlink { source, .. } | Self::Sysfs { source, .. } => Some(&**source),
+        }
+    }
+}
+
+/// One netlink round trip and two sysfs reads.
+pub fn health(interface: &str) -> Result<InterfaceHealth, HealthError> {
+    let missing = |source| HealthError::Interface {
+        interface: interface.to_owned(),
+        source,
+    };
+    if matches!(interface, "" | "." | "..") || interface.contains('/') {
+        return Err(missing(io::ErrorKind::InvalidInput.into()));
+    }
+    let can = CanInterface::open(interface).map_err(|e| missing(e.into()))?;
+    let tx_queue_len = can_link(&Path::new("/sys/class/net").join(interface), interface)?;
+    let details = can.details().map_err(|e| HealthError::Netlink {
+        interface: interface.to_owned(),
+        source: Box::new(e),
+    })?;
+    Ok(health_of(&details.can, tx_queue_len))
+}
+
+/// The transmit queue length in the interface's sysfs directory `dir`, once
+/// its link type is CAN.
+fn can_link(dir: &Path, interface: &str) -> Result<u32, HealthError> {
+    fn read<N: FromStr<Err = ParseIntError>>(
+        path: &Path,
+    ) -> Result<N, Box<dyn Error + Send + Sync>> {
+        Ok(fs::read_to_string(path)?.trim().parse()?)
+    }
+    let sysfs = |source| HealthError::Sysfs {
+        interface: interface.to_owned(),
+        source,
+    };
+    if read::<u16>(&dir.join("type")).map_err(sysfs)? != libc::ARPHRD_CAN {
+        return Err(HealthError::NotCan {
+            interface: interface.to_owned(),
+        });
+    }
+    read(&dir.join("tx_queue_len")).map_err(sysfs)
+}
+
+fn health_of(can: &InterfaceCanParams, tx_queue_len: u32) -> InterfaceHealth {
+    InterfaceHealth {
+        state: can.state.map(|state| match state {
+            CanState::ErrorActive => BusState::ErrorActive,
+            CanState::ErrorWarning => BusState::ErrorWarning,
+            CanState::ErrorPassive => BusState::ErrorPassive,
+            CanState::BusOff => BusState::BusOff,
+            CanState::Stopped => BusState::Stopped,
+            CanState::Sleeping => BusState::Sleeping,
+        }),
+        restart_ms: can.restart_ms,
+        tx_queue_len,
+        error_counters: can.berr_counter.map(|counters| ErrorCounters {
+            tx: counters.txerr,
+            rx: counters.rxerr,
+        }),
+    }
 }
 
 const BATCH: usize = 64;
@@ -485,5 +622,93 @@ mod tests {
             .downcast_ref::<io::Error>()
             .unwrap();
         assert_eq!(cause.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn each_kernel_bus_state_has_its_own() {
+        let states = (0..6).map(|raw| {
+            let can = InterfaceCanParams {
+                state: Some(CanState::try_from(raw).unwrap()),
+                ..InterfaceCanParams::default()
+            };
+            health_of(&can, 0).state.unwrap()
+        });
+        assert!(states.eq([
+            BusState::ErrorActive,
+            BusState::ErrorWarning,
+            BusState::ErrorPassive,
+            BusState::BusOff,
+            BusState::Stopped,
+            BusState::Sleeping,
+        ]));
+    }
+
+    #[test]
+    fn a_controller_reports_its_restart_and_error_counters_and_a_vcan_none() {
+        let can = InterfaceCanParams {
+            restart_ms: Some(100),
+            berr_counter: Some(socketcan::nl::CanBerrCounter {
+                txerr: 128,
+                rxerr: 7,
+            }),
+            ..InterfaceCanParams::default()
+        };
+        let health = health_of(&can, 10);
+        assert_eq!(health.restart_ms, Some(100));
+        assert_eq!(
+            health.error_counters,
+            Some(ErrorCounters { tx: 128, rx: 7 })
+        );
+        assert_eq!(
+            health_of(&InterfaceCanParams::default(), 10),
+            InterfaceHealth {
+                state: None,
+                restart_ms: None,
+                tx_queue_len: 10,
+                error_counters: None,
+            }
+        );
+    }
+
+    #[test]
+    fn the_queue_length_is_read_only_from_a_can_link() {
+        let root = std::env::temp_dir().join(format!("wslib-can-socketcan-{}", std::process::id()));
+        for (name, link_type, queue) in [
+            ("can0", "280\n", "10\n"),
+            ("lo", "772\n", "1000\n"),
+            ("can1", "280\n", "many\n"),
+        ] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("type"), link_type).unwrap();
+            fs::write(root.join(name).join("tx_queue_len"), queue).unwrap();
+        }
+        let link = |name| can_link(&root.join(name), name);
+
+        assert_eq!(link("can0").unwrap(), 10);
+        let not_can = link("lo").unwrap_err();
+        assert!(matches!(not_can, HealthError::NotCan { .. }), "{not_can:?}");
+        assert_eq!(not_can.to_string(), "lo is not a CAN interface");
+        let garbled = link("can1").unwrap_err();
+        assert!(
+            garbled.source().unwrap().is::<ParseIntError>(),
+            "{garbled:?}"
+        );
+        let gone = link("can2").unwrap_err();
+        assert_eq!(gone.to_string(), "cannot read can2 in sysfs");
+        let cause = gone.source().unwrap().downcast_ref::<io::Error>().unwrap();
+        assert_eq!(cause.kind(), io::ErrorKind::NotFound);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_name_that_is_not_plain_is_refused_before_any_path_is_built() {
+        for name in ["", ".", "..", "../can0", "can0/../.."] {
+            let refused = health(name).unwrap_err();
+            assert!(
+                matches!(&refused, HealthError::Interface { source, .. }
+                    if source.kind() == io::ErrorKind::InvalidInput),
+                "{name:?}: {refused:?}"
+            );
+        }
     }
 }

@@ -16,5 +16,7 @@ assert_eq!(parse_frame(&encode_frame(&frame)), Some(frame));
 
 - `transport`: `open`, a CAN task on one interface, reopened by name after a
   loss, each read stamped with the kernel's receive time and the socket's own
-  sends marked `Tx`; and `bitrates`, an interface's configured rates over
-  netlink. Linux only; elsewhere it builds nothing.
+  sends marked `Tx`; `bitrates`, an interface's configured rates over
+  netlink; and `health`, its bus state, automatic restart delay, error
+  counters and transmit queue length, read from netlink and sysfs. Both
+  block. Linux only; elsewhere it builds nothing.

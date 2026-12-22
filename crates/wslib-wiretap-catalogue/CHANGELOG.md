@@ -8,6 +8,11 @@
 - Fix: DBC export writes a signal's range exactly where its scale allows,
   so a 64-bit unsigned signal ends at `18446744073709551615`, not
   `9223372036854776000`, and a 64-bit signed one spans all 64 bits.
+- Fix: DBC import refuses a signal whose `SG_MUL_VAL_` ranges hold no value,
+  and a multiplexed signal in a message with no `M` selector, naming the
+  message and signal. Both were dropped. A message whose last `M` is placed
+  by an `SG_MUL_VAL_` line takes the `M` that no line places as its root. It
+  was refused.
 
 ## 0.6.3
 

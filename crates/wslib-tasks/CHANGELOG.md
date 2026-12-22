@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- Fix: a pass waits for every task it stops before it starts any. It started
+  each row's replacement as soon as that row's old task ended, so two rows
+  that swapped a resource could hold it at once.
+
 ## 0.1.0
 
 - `TaskTable<K, T>`: one task per row of a desired set, keyed by `K` and

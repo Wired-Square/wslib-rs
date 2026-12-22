@@ -1,6 +1,6 @@
 [package]
 name = "wslib-tasks"
-version = "0.1.0"
+version = "0.1.1"
 description = "Long-lived tasks, one per row of a desired set, kept in step with it: started, stopped and restarted on change."
 readme = "README.md"
 edition.workspace = true

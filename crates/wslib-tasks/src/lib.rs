@@ -37,9 +37,9 @@ struct Running<T> {
 /// One task per row of a desired set, keyed by `K` and restarted when its `T`
 /// changes.
 ///
-/// A row's task has finished before its replacement starts, so two tasks never
-/// hold one row's resource, and a pass waits for every task it stops: a task
-/// must end promptly when its token is cancelled.
+/// Every task a pass stops has finished before the pass starts any, so two
+/// tasks never hold one resource, even when two rows swap it. A pass waits for
+/// every task it stops: a task must end promptly when its token is cancelled.
 pub struct TaskTable<K, T> {
     name: &'static str,
     running: Mutex<HashMap<K, Running<T>>>,
@@ -94,6 +94,8 @@ impl<K: Clone + Eq + Hash, T: PartialEq> TaskTable<K, T> {
 
         // Cancelled in place and awaited before removal, so a pass dropped
         // part-way leaves each task in the table for the next pass to wait for.
+        // Nothing starts until every stopped task has ended: two rows may swap
+        // a resource.
         let mut ending = Vec::new();
         for (id, task) in running.iter() {
             let live = !task.handle.is_finished() && !task.cancel.is_cancelled();
@@ -102,10 +104,12 @@ impl<K: Clone + Eq + Hash, T: PartialEq> TaskTable<K, T> {
                 ending.push(id.clone());
             }
         }
-        for id in ending {
-            let task = running.get_mut(&id).expect("listed above");
+        for id in &ending {
+            let task = running.get_mut(id).expect("listed above");
             let _ = (&mut task.handle).await;
-            running.remove(&id);
+            running.remove(id);
+        }
+        for id in ending {
             match want
                 .remove(&id)
                 .and_then(|config| self.spawn(&id, config, &mut start))
@@ -204,8 +208,11 @@ impl<K: Clone + Eq + Hash, T: PartialEq> TaskTable<K, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::pin::{Pin, pin};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::task::Poll;
 
     use super::*;
 
@@ -304,6 +311,132 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert_eq!(overlaps.load(Ordering::SeqCst), 0);
+    }
+
+    /// Rows `a` and `b` that swap tokens `x` and `y`. A task holds its token
+    /// until it is cancelled and its row's gate opens, and a start that finds
+    /// its token held is a clash.
+    #[derive(Default)]
+    struct Swap {
+        held: Arc<std::sync::Mutex<HashSet<&'static str>>>,
+        clashes: std::sync::Mutex<Vec<&'static str>>,
+        gates: HashMap<&'static str, CancellationToken>,
+    }
+
+    type Stopping = (&'static str, &'static str);
+
+    impl Swap {
+        /// The table holding the first assignment, and its tasks in the order
+        /// a pass stops them.
+        async fn table() -> (Self, TaskTable<&'static str, &'static str>, [Stopping; 2]) {
+            let swap = Self {
+                gates: ["a", "b"].map(|id| (id, CancellationToken::new())).into(),
+                ..Self::default()
+            };
+            let table = TaskTable::default();
+            table
+                .reconcile([("a", "x"), ("b", "y")], |id, token, stop| {
+                    swap.start(id, token, stop)
+                })
+                .await;
+            let order = table
+                .running
+                .lock()
+                .await
+                .iter()
+                .map(|(id, task)| (*id, task.config))
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            (swap, table, order)
+        }
+
+        fn start(
+            &self,
+            id: &&'static str,
+            token: &&'static str,
+            stop: CancellationToken,
+        ) -> Option<impl Future<Output = ()> + Send + use<>> {
+            if !self.held.lock().unwrap().insert(token) {
+                self.clashes.lock().unwrap().push(token);
+            }
+            let (held, gate, token) = (self.held.clone(), self.gates[id].clone(), *token);
+            Some(async move {
+                stop.cancelled().await;
+                gate.cancelled().await;
+                held.lock().unwrap().remove(token);
+            })
+        }
+
+        fn swapped<'a>(
+            &'a self,
+            table: &'a TaskTable<&'static str, &'static str>,
+        ) -> impl Future<Output = Reconciled> + 'a {
+            table.reconcile([("a", "y"), ("b", "x")], |id, token, stop| {
+                self.start(id, token, stop)
+            })
+        }
+
+        async fn release(&self, (id, token): Stopping) {
+            self.gates[id].cancel();
+            while self.held.lock().unwrap().contains(token) {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        fn clashes(&self) -> Vec<&'static str> {
+            self.clashes.lock().unwrap().clone()
+        }
+    }
+
+    async fn poll_once<F: Future + Unpin>(future: &mut F) -> Poll<F::Output> {
+        std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut *future).poll(cx))).await
+    }
+
+    #[tokio::test]
+    async fn every_task_a_pass_stops_has_ended_before_it_starts_any() {
+        let (swap, table, [first, second]) = Swap::table().await;
+        let mut pass = pin!(swap.swapped(&table));
+        assert!(poll_once(&mut pass).await.is_pending());
+        swap.release(first).await;
+
+        assert!(poll_once(&mut pass).await.is_pending());
+        assert_eq!(
+            swap.clashes(),
+            [""; 0],
+            "a replacement started while {} still held its token",
+            second.0
+        );
+        swap.gates[second.0].cancel();
+        assert_eq!(pass.await.restarted, 2);
+        assert_eq!(swap.clashes(), [""; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_pass_dropped_between_two_stops_leaves_the_unawaited_one_to_the_next() {
+        let (swap, table, [first, second]) = Swap::table().await;
+        {
+            let mut pass = pin!(swap.swapped(&table));
+            assert!(poll_once(&mut pass).await.is_pending());
+            swap.release(first).await;
+            assert!(poll_once(&mut pass).await.is_pending());
+        }
+        let left: Vec<_> = table.running.lock().await.keys().copied().collect();
+        assert_eq!(left, [second.0], "only the task not yet waited for stays");
+
+        let mut pass = pin!(swap.swapped(&table));
+        assert!(poll_once(&mut pass).await.is_pending());
+        assert_eq!(swap.clashes(), [""; 0], "the new row did not wait");
+        swap.gates[second.0].cancel();
+        assert_eq!(
+            pass.await,
+            Reconciled {
+                started: 1,
+                stopped: 0,
+                restarted: 1
+            }
+        );
+        assert_eq!(swap.clashes(), [""; 0]);
     }
 
     #[tokio::test(start_paused = true)]

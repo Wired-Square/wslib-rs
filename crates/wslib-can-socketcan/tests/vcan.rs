@@ -28,7 +28,9 @@ use ::socketcan::{
 use wslib_can::{
     CanError, CanEvent, CanFrame, CanOptions, CanRead, CanTask, Direction, SendRefused, Unsupported,
 };
-use wslib_can_socketcan::{self as socketcan, Bitrates, BitratesError, SocketCanOptions};
+use wslib_can_socketcan::{
+    self as socketcan, Bitrates, BitratesError, HealthError, SocketCanOptions,
+};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -188,6 +190,32 @@ fn a_vcan_interface_reports_no_bitrates() {
             data: None
         }
     );
+}
+
+#[test]
+fn a_missing_interface_has_no_health_and_one_that_isnt_can_is_refused() {
+    let missing = socketcan::health("wslib-none").unwrap_err();
+    assert_eq!(missing.to_string(), "cannot find wslib-none");
+    assert!(
+        matches!(&missing, HealthError::Interface { interface, .. } if interface == "wslib-none"),
+        "{missing:?}"
+    );
+    let lo = socketcan::health("lo").unwrap_err();
+    assert!(
+        matches!(&lo, HealthError::NotCan { interface } if interface == "lo"),
+        "{lo:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs vcan: see this file's header"]
+fn a_vcan_interface_reports_only_its_queue_length() {
+    let health = socketcan::health(&vcan()).unwrap();
+    assert_eq!(
+        (health.state, health.restart_ms, health.error_counters),
+        (None, None, None)
+    );
+    assert!(health.tx_queue_len > 0, "{health:?}");
 }
 
 #[tokio::test]

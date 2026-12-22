@@ -394,7 +394,9 @@ pub(crate) mod tests {
 
     use super::*;
 
-    pub(crate) const BUNDLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/spa");
+    fn bundle() -> std::path::PathBuf {
+        Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/spa")
+    }
 
     /// Every spelling of an `/api` path the bundle must not answer.
     const API_SHAPES: [&str; 12] = [
@@ -443,7 +445,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn rules_hold(spa: Spa) {
-        let page = std::fs::read(format!("{BUNDLE}/index.html")).unwrap();
+        let page = std::fs::read(bundle().join("index.html")).unwrap();
         let header = |response: &Response, name| {
             response
                 .headers()
@@ -542,7 +544,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_bundle_on_disk_keeps_every_rule() {
-        rules_hold(Spa::from_dir(BUNDLE)).await;
+        rules_hold(Spa::from_dir(bundle())).await;
     }
 
     /// The base named in `x-base`, a 400 when it is not one.
@@ -562,7 +564,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn the_base_is_the_hooks(spa: Spa) {
-        let page = String::from_utf8(std::fs::read(format!("{BUNDLE}/index.html")).unwrap())
+        let page = String::from_utf8(std::fs::read(bundle().join("index.html")).unwrap())
             .unwrap()
             .replace("<head>", "<head><base href=\"/apps/x/\">");
         let spa = based_on_header(spa);
@@ -586,10 +588,7 @@ pub(crate) mod tests {
         }
 
         let unnamed = get_from(spa.clone(), "/settings", &[]).await.1;
-        assert_eq!(
-            unnamed,
-            std::fs::read(format!("{BUNDLE}/index.html")).unwrap()
-        );
+        assert_eq!(unnamed, std::fs::read(bundle().join("index.html")).unwrap());
 
         for (path, status) in [
             ("/", StatusCode::BAD_REQUEST),
@@ -622,8 +621,7 @@ pub(crate) mod tests {
 
     /// A static base, its stored gzip past the encoder cap, and a hook over it.
     pub(crate) async fn the_static_base_is_made_once_and_the_hook_overrides_it(spa: Spa) {
-        let read =
-            String::from_utf8(std::fs::read(format!("{BUNDLE}/index.html")).unwrap()).unwrap();
+        let read = String::from_utf8(std::fs::read(bundle().join("index.html")).unwrap()).unwrap();
         let under = |base: &str| read.replace("<head>", &format!("<head><base href=\"{base}\">"));
         let spa = spa.base("/static/".parse().unwrap());
 
@@ -670,7 +668,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_bundle_on_disk_makes_its_static_base_once_under_the_hook() {
-        the_static_base_is_made_once_and_the_hook_overrides_it(Spa::from_dir(BUNDLE)).await;
+        the_static_base_is_made_once_and_the_hook_overrides_it(Spa::from_dir(bundle())).await;
     }
 
     #[tokio::test]
@@ -722,7 +720,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_bundle_on_disk_serves_its_page_under_the_hooks_base() {
-        the_base_is_the_hooks(Spa::from_dir(BUNDLE)).await;
+        the_base_is_the_hooks(Spa::from_dir(bundle())).await;
     }
 
     pub(crate) async fn a_bundle_without_its_page_answers_it_404(spa: Spa) {
@@ -740,8 +738,8 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_bundle_on_disk_without_its_page_answers_it_404() {
-        a_bundle_without_its_page_answers_it_404(Spa::from_dir(format!("{BUNDLE}/assets"))).await;
-        assert!(Spa::from_dir(BUNDLE).has_page());
+        a_bundle_without_its_page_answers_it_404(Spa::from_dir(bundle().join("assets"))).await;
+        assert!(Spa::from_dir(bundle()).has_page());
     }
 
     /// Every encoder held by a route, then every stored copy out at once.
@@ -794,7 +792,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_stored_copy_on_disk_passes_the_cap() {
-        a_stored_copy_passes_the_cap(Spa::from_dir(BUNDLE)).await;
+        a_stored_copy_passes_the_cap(Spa::from_dir(bundle())).await;
     }
 
     #[test]
@@ -842,7 +840,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_hashed_asset_answered_304_keeps_its_cache_control() {
-        let spa = Spa::from_dir(BUNDLE);
+        let spa = Spa::from_dir(bundle());
         let (response, _) = get_from(spa.clone(), "/assets/app-abc123.js", &[]).await;
         let modified = response.headers()[header::LAST_MODIFIED]
             .to_str()
@@ -864,7 +862,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_range_is_of_the_plain_file() {
         let (response, body) = get_from(
-            Spa::from_dir(BUNDLE),
+            Spa::from_dir(bundle()),
             "/assets/app-abc123.js",
             &[("accept-encoding", "gzip"), ("range", "bytes=0-6")],
         )
@@ -876,7 +874,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn reserving_replaces_the_default_prefixes() {
-        let spa = Spa::from_dir(BUNDLE).reserving(["auth", "metrics"]);
+        let spa = Spa::from_dir(bundle()).reserving(["auth", "metrics"]);
         assert_eq!(
             get_from(spa.clone(), "/auth/x", &[]).await.0.status(),
             StatusCode::NOT_FOUND

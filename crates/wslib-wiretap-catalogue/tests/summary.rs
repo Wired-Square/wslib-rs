@@ -7,7 +7,7 @@ use wslib_wiretap_catalogue::summary::{FrameRow, MuxRow, SignalRow};
 use wslib_wiretap_catalogue::{CatalogueSummary, Endianness, Protocol};
 
 fn read(name: &str) -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let path = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("tests/fixtures")
         .join(name);
     std::fs::read_to_string(path).unwrap()

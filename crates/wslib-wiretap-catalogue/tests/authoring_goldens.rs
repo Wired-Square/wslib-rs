@@ -21,7 +21,7 @@ const FORM_STATE: [&str; 4] = [
 ];
 
 fn read(name: &str) -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let path = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("tests/fixtures")
         .join(name);
     std::fs::read_to_string(path).unwrap()

@@ -1402,21 +1402,6 @@ signals = [
         let dbc = can_dbc::Dbc::try_from(text.as_str()).unwrap();
         let imported = crate::dbc::convert_dbc_to_toml(&text).unwrap();
         let reimported = crate::Catalogue::parse(&imported).unwrap();
-        // Import drops a root case's signal that has no SG_MUL_VAL_ beside ones that do.
-        let ranged = |name| {
-            dbc.extended_multiplex
-                .iter()
-                .any(|e| &e.signal_name == name)
-        };
-        let imports_whole = dbc.extended_multiplex.is_empty()
-            || (dbc.messages[0].signals.iter())
-                .filter(|s| {
-                    matches!(
-                        s.multiplexer_indicator,
-                        MultiplexIndicator::MultiplexedSignal(_)
-                    )
-                })
-                .all(|s| ranged(&s.name));
         for head in (0..=u16::MAX).step_by(7) {
             let mut bytes = [0, 0, 0x81, 0x32, 0xC4, 0x57, 0x96, 0xEB];
             bytes[..2].copy_from_slice(&head.to_le_bytes());
@@ -1428,15 +1413,13 @@ signals = [
                 .map(|s| (s.name.clone(), dbc_value(s, &bytes)))
                 .collect();
             selected.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            if imports_whole {
-                let read_again = decoded_values(&reimported, &bytes);
-                assert_eq!(
-                    read_again,
-                    selected,
-                    "re-imported {}\n{imported}",
-                    context()
-                );
-            }
+            let read_again = decoded_values(&reimported, &bytes);
+            assert_eq!(
+                read_again,
+                selected,
+                "re-imported {}\n{imported}",
+                context()
+            );
 
             for (name, _) in &mut selected {
                 *name = authored_name(name, &decoded);

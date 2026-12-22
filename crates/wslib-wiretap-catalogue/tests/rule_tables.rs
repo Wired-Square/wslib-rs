@@ -10,7 +10,7 @@ use wslib_checksum::{algorithm_widths, all_algorithm_ids};
 use wslib_wiretap_catalogue::{Catalogue, compare_mux_case_keys, is_mux_case_key};
 
 fn fixture(name: &str) -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let path = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("tests/fixtures")
         .join(name);
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()

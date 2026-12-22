@@ -40,9 +40,10 @@ links.notify();
 - **`start`** gets the row's key, its value and a `CancellationToken`, and
   returns the task's future, or `None` for a row that can't run now, which
   is tried again next pass.
-- **A row's task has ended before its replacement starts**, so two tasks
-  never hold one row's resource. A pass waits for every task it stops, so a
-  task must end promptly once its token is cancelled.
+- **Every task a pass stops has ended before the pass starts any**, so two
+  tasks never hold one resource, even when two rows swap it in one pass. A
+  pass waits for every task it stops, so a task must end promptly once its
+  token is cancelled.
 - **`named(name)`** puts `name` in the `table` field of its log lines;
   `Default` names it `unnamed`. It logs under the target `wslib_tasks`: add
   it to a filter or a log ring that captures by target.

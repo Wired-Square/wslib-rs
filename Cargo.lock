@@ -8586,7 +8586,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-can-socketcan"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "socketcan",
@@ -9159,7 +9159,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-tasks"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tokio",
  "tokio-util",
@@ -9239,7 +9239,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-wiretap-catalogue"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "can-dbc",
  "rust_decimal",

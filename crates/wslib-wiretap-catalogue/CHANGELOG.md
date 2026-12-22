@@ -13,6 +13,8 @@
   message and signal. Both were dropped. A message whose last `M` is placed
   by an `SG_MUL_VAL_` line takes the `M` that no line places as its root. It
   was refused.
+- Fix: DBC import names the same fault every time it refuses a file with
+  several: the first by message id, then by name.
 
 ## 0.6.3
 

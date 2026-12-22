@@ -3,7 +3,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use can_dbc::{ByteOrder, Comment, MultiplexIndicator, ValueDescription, ValueType};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use wslib_wiretap_protocol::format_frame_id;
 
@@ -425,7 +425,7 @@ fn refuse_unrooted_mux(
             .iter()
             .map(|e| (e.signal_name.as_str(), e))
             .collect();
-        for entry in by_name.values() {
+        for entry in by_name.iter().collect::<BTreeMap<_, _>>().into_values() {
             let mut top = entry.multiplexor_name.as_str();
             while let Some(selector) = by_name.get(top) {
                 top = &selector.multiplexor_name;
@@ -458,6 +458,13 @@ impl ExtMuxEntry {
     }
 }
 
+/// So that a file with several faults is always refused for the same one.
+fn by_message_id(
+    ext_mux_map: &HashMap<u32, Vec<ExtMuxEntry>>,
+) -> BTreeMap<&u32, &Vec<ExtMuxEntry>> {
+    ext_mux_map.iter().collect()
+}
+
 /// Four full 16-bit selectors' worth. Each value becomes a mux case of its own.
 const MAX_MUX_VALUES: u64 = 4 << 16;
 
@@ -470,7 +477,7 @@ const MAX_NESTED_SELECTORS: usize = 16;
 /// past [`MAX_NESTED_SELECTORS`], as a loop is, is refused too.
 fn refuse_unbounded_mux(ext_mux_map: &HashMap<u32, Vec<ExtMuxEntry>>) -> Result<(), DocumentError> {
     let mut total: u64 = 0;
-    for (msg_id, entries) in ext_mux_map {
+    for (msg_id, entries) in by_message_id(ext_mux_map) {
         let by_name: HashMap<&str, &ExtMuxEntry> = entries
             .iter()
             .map(|e| (e.signal_name.as_str(), e))
@@ -526,9 +533,9 @@ fn dependents_by_selector(entries: &[ExtMuxEntry]) -> HashMap<&str, Vec<&ExtMuxE
 fn refuse_shared_mux_case(
     ext_mux_map: &HashMap<u32, Vec<ExtMuxEntry>>,
 ) -> Result<(), DocumentError> {
-    for (msg_id, entries) in ext_mux_map {
+    for (msg_id, entries) in by_message_id(ext_mux_map) {
         let dependents = dependents_by_selector(entries);
-        for (selector, entries) in &dependents {
+        for (selector, entries) in dependents.iter().collect::<BTreeMap<_, _>>() {
             let nested: Vec<_> = (entries.iter())
                 .filter(|e| dependents.contains_key(e.signal_name.as_str()))
                 .collect();
@@ -1533,6 +1540,60 @@ SG_MUL_VAL_ 256 Leaf Sub 1-1;
         let message = refused.to_string();
         for named in ["256", "Leaf", "Sub"] {
             assert!(message.contains(named), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_file_with_several_faults_is_refused_for_the_first() {
+        let many = |signals: &str, ranges: &str| {
+            let ids = (256..296).map(|id| id.to_string());
+            let messages: String = (ids.clone())
+                .map(|id| format!("BO_ {id} Data: 8 Vector__XXX\n{signals}\n"))
+                .collect();
+            let ranges: String = ids.map(|id| ranges.replace("{id}", &id)).collect();
+            format!("VERSION \"\"\n\nNS_ :\n\nBS_:\n\nBU_:\n\n{messages}\n{ranges}")
+        };
+        let leaf = |i| format!(" SG_ Leaf{i} m1 : 16|8@1+ (1,0) [0|255] \"\" Vector__XXX\n");
+        let leaf_range = |i| format!("SG_MUL_VAL_ 256 Leaf{i} Sub 1-1;\n");
+        for (fault, dbc, named) in [
+            (
+                "unbounded",
+                many(
+                    " SG_ Sel M : 0|32@1+ (1,0) [0|1] \"\" Vector__XXX\n \
+                     SG_ Muxed m0 : 32|8@1+ (1,0) [0|255] \"\" Vector__XXX\n",
+                    "SG_MUL_VAL_ {id} Muxed Sel 0-262144;\n",
+                ),
+                "SG_MUL_VAL_ 256 Muxed:",
+            ),
+            (
+                "a shared case",
+                many(
+                    " SG_ Sel M : 0|8@1+ (1,0) [0|255] \"\" Vector__XXX\n \
+                     SG_ SubA m0M : 8|8@1+ (1,0) [0|255] \"\" Vector__XXX\n \
+                     SG_ SubB m0M : 16|8@1+ (1,0) [0|255] \"\" Vector__XXX\n \
+                     SG_ LeafA m1 : 24|8@1+ (1,0) [0|255] \"\" Vector__XXX\n \
+                     SG_ LeafB m1 : 32|8@1+ (1,0) [0|255] \"\" Vector__XXX\n",
+                    "SG_MUL_VAL_ {id} LeafA SubA 1-1;\nSG_MUL_VAL_ {id} LeafB SubB 1-1;\n\
+                     SG_MUL_VAL_ {id} SubA Sel 0-3;\nSG_MUL_VAL_ {id} SubB Sel 3-5;\n",
+                ),
+                "BO_ 256 Sel case 3:",
+            ),
+            (
+                "unrooted",
+                format!(
+                    "VERSION \"\"\n\nNS_ :\n\nBS_:\n\nBU_:\n\nBO_ 256 Data: 8 Vector__XXX\n \
+                     SG_ Sel M : 0|8@1+ (1,0) [0|255] \"\" Vector__XXX\n \
+                     SG_ Sub : 8|8@1+ (1,0) [0|255] \"\" Vector__XXX\n{}\n{}",
+                    (0..40).map(leaf).collect::<String>(),
+                    (0..40).map(leaf_range).collect::<String>(),
+                ),
+                "SG_MUL_VAL_ 256 Leaf0:",
+            ),
+        ] {
+            for _ in 0..10 {
+                let refused = convert_dbc_to_toml(&dbc).unwrap_err().to_string();
+                assert!(refused.contains(named), "{fault}: {refused}");
+            }
         }
     }
 

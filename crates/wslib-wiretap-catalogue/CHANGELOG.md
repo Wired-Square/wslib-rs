@@ -7,6 +7,9 @@
   dropped.
 - Fix: DBC import no longer takes many seconds over a file with thousands of
   `SG_MUL_VAL_` lines beside a nested selector with a wide range.
+- Fix: DBC import refuses a file with two nested selectors in one mux case,
+  naming the message, the case and both selectors, as a case holds one. It
+  kept the first and dropped the other with every signal under it.
 
 ## 0.6.1
 

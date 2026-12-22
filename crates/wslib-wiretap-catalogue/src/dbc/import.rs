@@ -119,6 +119,7 @@ pub fn convert_dbc_to_toml(dbc_content: &str) -> Result<String, DocumentError> {
     let mut ext_mux_map = build_extended_mux_map(&dbc.extended_multiplex);
     add_root_cases(&mut ext_mux_map, &dbc.messages);
     refuse_unbounded_mux(&ext_mux_map)?;
+    refuse_shared_mux_case(&ext_mux_map)?;
 
     let default_byte_order = detect_default_byte_order(&dbc.messages);
 
@@ -451,6 +452,50 @@ fn refuse_unbounded_mux(ext_mux_map: &HashMap<u32, Vec<ExtMuxEntry>>) -> Result<
     Ok(())
 }
 
+/// Each selector's dependents, by the signals' last `SG_MUL_VAL_` entries in
+/// the file's order.
+fn dependents_by_selector(entries: &[ExtMuxEntry]) -> HashMap<&str, Vec<&ExtMuxEntry>> {
+    let last: HashMap<&str, usize> = (entries.iter().enumerate())
+        .map(|(i, e)| (e.signal_name.as_str(), i))
+        .collect();
+    let mut dependents: HashMap<&str, Vec<&ExtMuxEntry>> = HashMap::new();
+    for (i, entry) in entries.iter().enumerate() {
+        if last[entry.signal_name.as_str()] == i {
+            (dependents.entry(&entry.multiplexor_name).or_default()).push(entry);
+        }
+    }
+    dependents
+}
+
+/// Refuses two nested selectors in one mux case, as a case holds one.
+fn refuse_shared_mux_case(
+    ext_mux_map: &HashMap<u32, Vec<ExtMuxEntry>>,
+) -> Result<(), DocumentError> {
+    for (msg_id, entries) in ext_mux_map {
+        let dependents = dependents_by_selector(entries);
+        for (selector, entries) in &dependents {
+            let nested: Vec<_> = (entries.iter())
+                .filter(|e| dependents.contains_key(e.signal_name.as_str()))
+                .collect();
+            for (i, a) in nested.iter().enumerate() {
+                for b in &nested[i + 1..] {
+                    let shared = (a.ranges.iter())
+                        .flat_map(|ra| b.ranges.iter().map(|rb| (ra.0.max(rb.0), ra.1.min(rb.1))))
+                        .find(|(min, max)| min <= max);
+                    if let Some((case, _)) = shared {
+                        let (a, b) = (&a.signal_name, &b.signal_name);
+                        return Err(DocumentError::Refused(format!(
+                            "BO_ {msg_id} {selector} case {case}: {a} and {b} both multiplex in it, \
+                             and a case holds one multiplexer"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn convert_signal(
     signal: &can_dbc::Signal,
     msg_id: u32,
@@ -747,29 +792,9 @@ fn build_mux_tree_extended(
 
     // Build a map of signal_name -> ImportedSignal for all signals in this message
     let mut signal_map: HashMap<String, ImportedSignal> = HashMap::new();
-    let mut signal_mux_indicator: HashMap<String, MultiplexIndicator> = HashMap::new();
     for sig in all_signals {
         let imported = convert_signal(sig, msg_id, default_byte_order, comment_map, value_desc_map);
         signal_map.insert(sig.name.clone(), imported);
-        signal_mux_indicator.insert(sig.name.clone(), sig.multiplexer_indicator);
-    }
-
-    // A signal's last entry stands, in the file's order
-    let last: HashMap<&str, usize> = (ext_entries.iter().enumerate())
-        .map(|(i, e)| (e.signal_name.as_str(), i))
-        .collect();
-    let mut dependents: HashMap<&str, Vec<&ExtMuxEntry>> = HashMap::new();
-    for (i, entry) in ext_entries.iter().enumerate() {
-        if last[entry.signal_name.as_str()] == i {
-            (dependents.entry(&entry.multiplexor_name).or_default()).push(entry);
-        }
-    }
-
-    // Identify which signals are multiplexors (have dependents)
-    let mut is_multiplexor: std::collections::HashSet<String> = std::collections::HashSet::new();
-    is_multiplexor.insert(root_selector.name.clone());
-    for entry in ext_entries {
-        is_multiplexor.insert(entry.multiplexor_name.clone());
     }
 
     // Recursively build the mux tree starting from the root selector
@@ -777,9 +802,8 @@ fn build_mux_tree_extended(
         &root_selector.name,
         root_selector.start_bit,
         root_selector.bit_length,
-        &dependents,
+        &dependents_by_selector(ext_entries),
         &signal_map,
-        &is_multiplexor,
     )
 }
 
@@ -789,7 +813,6 @@ fn build_mux_subtree(
     selector_bit_length: u64,
     dependents: &HashMap<&str, Vec<&ExtMuxEntry>>,
     signal_map: &HashMap<String, ImportedSignal>,
-    is_multiplexor: &std::collections::HashSet<String>,
 ) -> MuxTree {
     // Find all signals that depend on this selector
     let mut case_signals: HashMap<u64, Vec<String>> = HashMap::new();
@@ -811,19 +834,14 @@ fn build_mux_subtree(
         let mut nested_mux: Option<Box<MuxTree>> = None;
 
         for sig_name in &sig_names {
-            if is_multiplexor.contains(sig_name) && sig_name != selector_name {
-                // This signal is a nested mux selector. A case holds one, and one
-                // with its own `SG_MUL_VAL_` line comes before one without.
-                if let Some(nested_sig) = signal_map.get(sig_name)
-                    && nested_mux.is_none()
-                {
+            if dependents.contains_key(sig_name.as_str()) {
+                if let Some(nested_sig) = signal_map.get(sig_name) {
                     nested_mux = Some(Box::new(build_mux_subtree(
                         sig_name,
                         nested_sig.start_bit,
                         nested_sig.bit_length,
                         dependents,
                         signal_map,
-                        is_multiplexor,
                     )));
                 }
             } else if let Some(sig) = signal_map.get(sig_name) {
@@ -1210,16 +1228,56 @@ SG_MUL_VAL_ 256 Nested Sub 5-6;
         }
     }
 
+    fn two_nested_selectors(ranges: &str) -> Result<String, DocumentError> {
+        convert_dbc_to_toml(&format!(
+            r#"VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_:
+
+BO_ 256 Data: 8 Vector__XXX
+ SG_ Sel M : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ SubA m0M : 8|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ SubB m0M : 16|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ LeafA m1 : 24|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ LeafB m1 : 32|8@1+ (1,0) [0|255] "" Vector__XXX
+
+SG_MUL_VAL_ 256 LeafA SubA 1-1;
+SG_MUL_VAL_ 256 LeafB SubB 1-1;
+{ranges}
+"#
+        ))
+    }
+
     #[test]
-    fn a_cases_nested_selector_with_ranges_is_kept_over_one_without() {
-        for _ in 0..8 {
-            let toml = ranged_mux(
-                "SG_MUL_VAL_ 256 Muxed Sel 0-0;\nSG_MUL_VAL_ 256 A Sub 1-1;\n\
-                 SG_MUL_VAL_ 256 B Muxed 1-1;",
-            )
-            .unwrap();
-            assert!(toml.contains("mux]\nname = \"Muxed\""), "{toml}");
+    fn two_nested_selectors_in_one_mux_case_are_refused_by_name() {
+        for (why, ranges, case) in [
+            (
+                "ranges that share a value",
+                "SG_MUL_VAL_ 256 SubA Sel 0-3;\nSG_MUL_VAL_ 256 SubB Sel 3-5;",
+                "case 3",
+            ),
+            (
+                "one by its m<n> alone",
+                "SG_MUL_VAL_ 256 SubB Sel 0-0;",
+                "case 0",
+            ),
+            ("both by their m<n> alone", "", "case 0"),
+        ] {
+            let refused = two_nested_selectors(ranges).unwrap_err();
+            assert!(
+                matches!(refused, DocumentError::Refused(_)),
+                "{why}: {refused:?}"
+            );
+            let message = refused.to_string();
+            for named in ["256", "Sel", case, "SubA", "SubB"] {
+                assert!(message.contains(named), "{why}: {message}");
+            }
         }
+        assert!(two_nested_selectors("SG_MUL_VAL_ 256 SubA Sel 1-1;").is_ok());
     }
 
     #[test]

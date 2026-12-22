@@ -38,8 +38,13 @@
   `ERR_VERSION` and any other message with `ERR_UNKNOWN_TYPE`, and hands a
   FRAME_TX or FRAME_TX_BATCH over as a `Transmit` to `accept` or `refuse`
   with a code and an accepted count. `queue_frame` and `flush_frames` send
-  FRAME_RX for streaming interfaces, split within the u16 length.
-  `DeviceProfile::capabilities` describes a device with no board file.
+  FRAME_RX for streaming interfaces, split within the u16 length. A
+  STREAM_START whose config does not fit its interface is refused with
+  `ERR_INVALID_PAYLOAD`, and one that restarts a stream drops the frames
+  queued for it. A session is built infallibly from `EncodedCapabilities`,
+  encoded once and cloned for each client. `DeviceProfile::capabilities`
+  describes a device with no board file; it and `CanInterface`, which may
+  carry a CAN max DLC, are `#[non_exhaustive]` with constructors.
 - The feature's codec: `encode_capabilities`, `build_list_response`,
   `pong`, `ack`, `nack`, `batch_nack`, `parse_stream_start`,
   `parse_stream_stop`, `parse_frame_tx_batch` and `split_frame_rx`, each the

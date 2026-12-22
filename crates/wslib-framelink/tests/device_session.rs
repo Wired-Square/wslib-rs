@@ -8,7 +8,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use wslib_framelink::{Error, FrameLinkSession, SessionConfig};
-use wslib_framelink_protocol::device::{CanInterface, DeviceEvent, DeviceProfile, DeviceSession};
+use wslib_framelink_protocol::device::{
+    CanInterface, DeviceEvent, DeviceProfile, DeviceSession, EncodedCapabilities,
+};
 use wslib_framelink_protocol::stream::{
     BatchFrameEntry, FrameMetadata, StreamFrame, build_frame_tx,
 };
@@ -21,17 +23,16 @@ const QUEUE_DEPTH: u16 = 4;
 const STREAM_FRAMES: usize = 10;
 const REFUSED_FRAME: usize = 6;
 
-fn profile() -> DeviceProfile {
-    DeviceProfile {
-        board_name: "unknown-board".into(),
-        board_revision: "a".into(),
-        device_id: Some("9C1C".into()),
-        tx_queue_depth: Some(QUEUE_DEPTH),
-        interfaces: vec![CanInterface {
-            index: CAN0,
-            fd: false,
-        }],
-    }
+const CAN0_MAX_DLC: u8 = 8;
+
+fn capabilities() -> EncodedCapabilities {
+    let mut can0 = CanInterface::can(CAN0);
+    can0.max_dlc = Some(CAN0_MAX_DLC);
+    let mut profile = DeviceProfile::new("unknown-board", "a");
+    profile.device_id = Some("9C1C".into());
+    profile.tx_queue_depth = Some(QUEUE_DEPTH);
+    profile.interfaces = vec![can0];
+    EncodedCapabilities::new(&profile.capabilities()).unwrap()
 }
 
 /// The transmitted frames from `refuse_at` on are refused with `code`.
@@ -59,9 +60,10 @@ async fn device(policy: Policy, streamed: Vec<StreamFrame>) -> (SocketAddr, Arc<
     let addr = listener.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(Seen::default()));
     let record = seen.clone();
+    let capabilities = capabilities();
     tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
-        let mut session = DeviceSession::new(&profile().capabilities()).unwrap();
+        let mut session = DeviceSession::new(capabilities);
         let mut buf = [0u8; 4096];
         loop {
             let n = match socket.read(&mut buf).await {
@@ -171,6 +173,10 @@ async fn a_host_identifies_the_device_from_its_profile() {
     assert!(identity.board_def.is_none());
     assert!(identity.signals.is_empty());
     assert_eq!(identity.capabilities.iface_type(CAN0), Some(IFACE_CAN));
+    assert_eq!(
+        identity.capabilities.iface_can_max_dlc(CAN0),
+        Some(CAN0_MAX_DLC)
+    );
 }
 
 #[tokio::test]

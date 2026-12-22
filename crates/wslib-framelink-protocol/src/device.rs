@@ -216,6 +216,7 @@ pub fn split_frame_rx(frames: &[StreamFrame]) -> Result<Vec<Vec<u8>>, Error> {
 
 /// What a device with no board file reports of itself.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DeviceProfile {
     pub board_name: String,
     pub board_revision: String,
@@ -227,12 +228,43 @@ pub struct DeviceProfile {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CanInterface {
     pub index: u8,
     pub fd: bool,
+    /// Sent as the interface's `META_CAN_MAX_DLC`, unconverted.
+    pub max_dlc: Option<u8>,
+}
+
+impl CanInterface {
+    pub fn can(index: u8) -> Self {
+        Self {
+            index,
+            fd: false,
+            max_dlc: None,
+        }
+    }
+
+    pub fn can_fd(index: u8) -> Self {
+        Self {
+            fd: true,
+            ..Self::can(index)
+        }
+    }
 }
 
 impl DeviceProfile {
+    /// No device id, queue depth or interfaces; set the fields to add them.
+    pub fn new(board_name: impl Into<String>, board_revision: impl Into<String>) -> Self {
+        Self {
+            board_name: board_name.into(),
+            board_revision: board_revision.into(),
+            device_id: None,
+            tx_queue_depth: None,
+            interfaces: Vec::new(),
+        }
+    }
+
     pub fn capabilities(&self) -> Capabilities {
         let text = |id, value: &str| Meta {
             id,
@@ -244,11 +276,15 @@ impl DeviceProfile {
             text(META_BOARD_REVISION, &self.board_revision),
         ];
         device_meta.extend(self.device_id.as_deref().map(|id| text(META_DEVICE_ID, id)));
-        device_meta.extend(self.tx_queue_depth.map(|depth| Meta {
-            id: META_TX_QUEUE_DEPTH,
+        let count = |id, value: u16| Meta {
+            id,
             quantity: QTY_COUNT,
-            value: MetaValue::Integer(depth.into()),
-        }));
+            value: MetaValue::Integer(value.into()),
+        };
+        device_meta.extend(
+            self.tx_queue_depth
+                .map(|depth| count(META_TX_QUEUE_DEPTH, depth)),
+        );
         Capabilities {
             device_meta,
             interfaces: self
@@ -257,7 +293,11 @@ impl DeviceProfile {
                 .map(|iface| Interface {
                     index: iface.index,
                     iface_type: if iface.fd { IFACE_CANFD } else { IFACE_CAN },
-                    meta: Vec::new(),
+                    meta: iface
+                        .max_dlc
+                        .map(|dlc| count(META_CAN_MAX_DLC, dlc.into()))
+                        .into_iter()
+                        .collect(),
                 })
                 .collect(),
             peripherals: Vec::new(),
@@ -321,10 +361,30 @@ pub struct Transmit {
     ack_requested: bool,
 }
 
+/// Capabilities encoded once, for every session a device serves.
+#[derive(Debug, Clone)]
+pub struct EncodedCapabilities {
+    payload: Vec<u8>,
+    interfaces: Vec<(u8, u8)>,
+}
+
+impl EncodedCapabilities {
+    /// Fails as [`encode_capabilities`] does.
+    pub fn new(capabilities: &Capabilities) -> Result<Self, Error> {
+        Ok(Self {
+            payload: encode_capabilities(capabilities)?,
+            interfaces: capabilities
+                .interfaces
+                .iter()
+                .map(|iface| (iface.index, iface.iface_type))
+                .collect(),
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct DeviceSession {
-    capabilities: Vec<u8>,
-    interfaces: Vec<(u8, u8)>,
+    capabilities: EncodedCapabilities,
     decoder: CobsDecoder,
     events: VecDeque<DeviceEvent>,
     streaming: BTreeSet<u8>,
@@ -333,15 +393,9 @@ pub struct DeviceSession {
 }
 
 impl DeviceSession {
-    /// Fails when `capabilities` do not encode, as `encode_capabilities`.
-    pub fn new(capabilities: &Capabilities) -> Result<Self, Error> {
-        Ok(Self {
-            capabilities: encode_capabilities(capabilities)?,
-            interfaces: capabilities
-                .interfaces
-                .iter()
-                .map(|iface| (iface.index, iface.iface_type))
-                .collect(),
+    pub fn new(capabilities: EncodedCapabilities) -> Self {
+        Self {
+            capabilities,
             decoder: CobsDecoder::with_max_frame_len(cobs::max_stuffed_len(
                 HEADER_SIZE + usize::from(u16::MAX),
             )),
@@ -349,7 +403,7 @@ impl DeviceSession {
             streaming: BTreeSet::new(),
             pending: Vec::new(),
             output: Vec::new(),
-        })
+        }
     }
 
     pub fn receive(&mut self, bytes: &[u8]) {
@@ -435,7 +489,7 @@ impl DeviceSession {
                     MSG_CAPABILITIES_RESP,
                     FLAG_RESPONSE,
                     seq,
-                    &self.capabilities,
+                    &self.capabilities.payload,
                 ));
                 self.events.push_back(DeviceEvent::CapabilitiesAsked);
             }
@@ -445,26 +499,12 @@ impl DeviceSession {
                 seq,
                 &build_list_response(0, 0, &[]),
             )),
-            MSG_STREAM_START => match parse_stream_start(&request.payload) {
-                Err(_) => self.output.extend(nack(seq, ERR_INVALID_PAYLOAD)),
-                Ok((iface_index, _)) if self.iface_type(iface_index).is_none() => {
-                    self.output.extend(nack(seq, ERR_INVALID_INTERFACE));
-                }
-                Ok((iface_index, config)) => {
-                    self.streaming.insert(iface_index);
-                    self.output.extend(ack(seq));
-                    self.events.push_back(DeviceEvent::StreamStarted {
-                        iface_index,
-                        config,
-                    });
-                }
-            },
+            MSG_STREAM_START => self.start_stream(seq, &request.payload),
             MSG_STREAM_STOP => match parse_stream_stop(&request.payload) {
                 Err(_) => self.output.extend(nack(seq, ERR_INVALID_PAYLOAD)),
                 Ok(iface_index) => {
                     if self.streaming.remove(&iface_index) {
-                        self.pending
-                            .retain(|frame| frame.iface_index != iface_index);
+                        self.drop_pending(iface_index);
                         self.events
                             .push_back(DeviceEvent::StreamStopped { iface_index });
                     }
@@ -482,6 +522,42 @@ impl DeviceSession {
             }
             _ => self.output.extend(nack(seq, ERR_UNKNOWN_TYPE)),
         }
+    }
+
+    /// A restart drops what was queued under the old filters, so nothing
+    /// queued before it follows its ACK.
+    fn start_stream(&mut self, seq: u8, payload: &[u8]) {
+        let Ok((iface_index, config)) = parse_stream_start(payload) else {
+            self.output.extend(nack(seq, ERR_INVALID_PAYLOAD));
+            return;
+        };
+        let Some(iface_type) = self.iface_type(iface_index) else {
+            self.output.extend(nack(seq, ERR_INVALID_INTERFACE));
+            return;
+        };
+        let fits = match config {
+            None => true,
+            Some(StreamConfig::Can { .. }) => {
+                matches!(iface_type, IFACE_CAN | IFACE_CANFD | IFACE_HOST)
+            }
+            Some(StreamConfig::Rs485 { .. }) => iface_type == IFACE_RS485,
+        };
+        if !fits {
+            self.output.extend(nack(seq, ERR_INVALID_PAYLOAD));
+            return;
+        }
+        self.streaming.insert(iface_index);
+        self.drop_pending(iface_index);
+        self.output.extend(ack(seq));
+        self.events.push_back(DeviceEvent::StreamStarted {
+            iface_index,
+            config,
+        });
+    }
+
+    fn drop_pending(&mut self, iface_index: u8) {
+        self.pending
+            .retain(|frame| frame.iface_index != iface_index);
     }
 
     fn transmit(
@@ -527,7 +603,8 @@ impl DeviceSession {
     }
 
     fn iface_type(&self, iface_index: u8) -> Option<u8> {
-        self.interfaces
+        self.capabilities
+            .interfaces
             .iter()
             .find(|(index, _)| *index == iface_index)
             .map(|(_, iface_type)| *iface_type)
@@ -550,27 +627,21 @@ mod tests {
     const CANFD1: u8 = 1;
     const ABSENT: u8 = 7;
 
+    const CAN0_MAX_DLC: u8 = 8;
+    const RS485_2: u8 = 2;
+
     fn profile() -> DeviceProfile {
-        DeviceProfile {
-            board_name: "Bench Gateway".into(),
-            board_revision: "r2".into(),
-            device_id: Some("9C1C".into()),
-            tx_queue_depth: Some(16),
-            interfaces: vec![
-                CanInterface {
-                    index: CAN0,
-                    fd: false,
-                },
-                CanInterface {
-                    index: CANFD1,
-                    fd: true,
-                },
-            ],
-        }
+        let mut can0 = CanInterface::can(CAN0);
+        can0.max_dlc = Some(CAN0_MAX_DLC);
+        let mut profile = DeviceProfile::new("Bench Gateway", "r2");
+        profile.device_id = Some("9C1C".into());
+        profile.tx_queue_depth = Some(16);
+        profile.interfaces = vec![can0, CanInterface::can_fd(CANFD1)];
+        profile
     }
 
     fn session() -> DeviceSession {
-        DeviceSession::new(&profile().capabilities()).unwrap()
+        DeviceSession::new(EncodedCapabilities::new(&profile().capabilities()).unwrap())
     }
 
     fn frames_in(wire: &[u8]) -> Vec<Frame> {
@@ -674,7 +745,7 @@ mod tests {
         let mut caps = profile().capabilities();
         caps.device_meta[0].value = MetaValue::Bytes(vec![b'x'; 256]);
         assert!(encode_capabilities(&caps).is_err());
-        assert!(DeviceSession::new(&caps).is_err());
+        assert!(EncodedCapabilities::new(&caps).is_err());
     }
 
     #[test]
@@ -686,6 +757,8 @@ mod tests {
         assert_eq!(caps.tx_queue_depth(), Some(16));
         assert_eq!(caps.iface_type(CAN0), Some(IFACE_CAN));
         assert_eq!(caps.iface_type(CANFD1), Some(IFACE_CANFD));
+        assert_eq!(caps.iface_can_max_dlc(CAN0), Some(CAN0_MAX_DLC));
+        assert_eq!(caps.iface_can_max_dlc(CANFD1), None);
         assert!(caps.peripherals.is_empty());
     }
 
@@ -1142,6 +1215,96 @@ mod tests {
             &build_stream_stop(CAN0),
         );
         assert_eq!(session.pending_frames(), 0);
+    }
+
+    #[test]
+    fn restarting_a_stream_drops_only_its_own_queued_frames() {
+        let mut session = session();
+        started(&mut session, CAN0);
+        started(&mut session, CANFD1);
+        assert!(session.queue_frame(received(CAN0, 8)));
+        assert!(session.queue_frame(received(CANFD1, 8)));
+
+        let restarted = ask(
+            &mut session,
+            MSG_STREAM_START,
+            FLAG_ACK_REQ,
+            &build_stream_start(CAN0, Some(StreamConfig::Can { filters: vec![] })),
+        );
+        assert_eq!(restarted.msg_type, MSG_ACK);
+        assert!(matches!(
+            session.poll(),
+            Some(DeviceEvent::StreamStarted {
+                iface_index: CAN0,
+                ..
+            })
+        ));
+        assert!(session.is_streaming(CAN0));
+
+        session.flush_frames();
+        let rx = frames_in(&session.take_output());
+        assert_eq!(rx.len(), 1);
+        assert_eq!(
+            parse_frame_rx(&rx[0].payload).unwrap(),
+            [received(CANFD1, 8)]
+        );
+    }
+
+    fn with_rs485() -> DeviceSession {
+        let mut caps = profile().capabilities();
+        caps.interfaces.push(Interface {
+            index: RS485_2,
+            iface_type: IFACE_RS485,
+            meta: Vec::new(),
+        });
+        DeviceSession::new(EncodedCapabilities::new(&caps).unwrap())
+    }
+
+    #[test]
+    fn a_stream_config_that_does_not_fit_its_interface_is_refused_and_changes_nothing() {
+        let rs485 = Some(StreamConfig::Rs485 {
+            mode: Rs485FramingMode::IdleLine,
+            param: 0,
+        });
+        let can = Some(StreamConfig::Can { filters: vec![] });
+        let mut session = with_rs485();
+        started(&mut session, CAN0);
+        assert!(session.queue_frame(received(CAN0, 8)));
+
+        for (iface_index, config) in [(CAN0, &rs485), (CANFD1, &rs485), (RS485_2, &can)] {
+            let refused = ask(
+                &mut session,
+                MSG_STREAM_START,
+                FLAG_ACK_REQ,
+                &build_stream_start(iface_index, config.clone()),
+            );
+            assert_nack(&refused, &[ERR_INVALID_PAYLOAD]);
+        }
+        assert!(session.poll().is_none());
+        assert!(session.is_streaming(CAN0));
+        assert!(!session.is_streaming(CANFD1) && !session.is_streaming(RS485_2));
+        assert_eq!(session.pending_frames(), 1);
+
+        let fits = ask(
+            &mut session,
+            MSG_STREAM_START,
+            FLAG_ACK_REQ,
+            &build_stream_start(RS485_2, rs485),
+        );
+        assert_eq!(fits.msg_type, MSG_ACK);
+    }
+
+    #[test]
+    fn one_encoding_serves_a_session_per_client() {
+        let capabilities = EncodedCapabilities::new(&profile().capabilities()).unwrap();
+        for _ in 0..2 {
+            let mut session = DeviceSession::new(capabilities.clone());
+            let caps = ask(&mut session, MSG_CAPABILITIES_REQ, FLAG_ACK_REQ, &[]);
+            assert_eq!(
+                decode_capabilities(&caps.payload).unwrap().board_name(),
+                Some("Bench Gateway")
+            );
+        }
     }
 
     #[test]

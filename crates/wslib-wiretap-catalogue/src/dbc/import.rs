@@ -119,7 +119,9 @@ pub fn convert_dbc_to_toml(dbc_content: &str) -> Result<String, DocumentError> {
     let mut ext_mux_map = build_extended_mux_map(&dbc.extended_multiplex);
     add_root_cases(&mut ext_mux_map, &dbc.messages);
     refuse_unbounded_mux(&ext_mux_map)?;
+    refuse_unrooted_mux(&ext_mux_map, &dbc.messages)?;
     refuse_shared_mux_case(&ext_mux_map)?;
+    refuse_many_roots(&ext_mux_map, &dbc.messages)?;
 
     let default_byte_order = detect_default_byte_order(&dbc.messages);
 
@@ -365,8 +367,7 @@ fn build_extended_mux_map(
 /// `m<n>` under the root selector.
 fn add_root_cases(ext_mux_map: &mut HashMap<u32, Vec<ExtMuxEntry>>, messages: &[can_dbc::Message]) {
     for message in messages {
-        let root = (message.signals.iter())
-            .rfind(|s| s.multiplexer_indicator == MultiplexIndicator::Multiplexor);
+        let root = root_selector(message);
         let (Some(root), Some(entries)) = (root, ext_mux_map.get_mut(&message.id.raw())) else {
             continue;
         };
@@ -385,6 +386,44 @@ fn add_root_cases(ext_mux_map: &mut HashMap<u32, Vec<ExtMuxEntry>>, messages: &[
             }
         }
     }
+}
+
+fn root_selector(message: &can_dbc::Message) -> Option<&can_dbc::Signal> {
+    (message.signals.iter()).rfind(|s| s.multiplexer_indicator == MultiplexIndicator::Multiplexor)
+}
+
+/// Refuses a signal whose chain of multiplexers ends at any signal but the
+/// message's root selector, as nothing would place it in a case. It runs after
+/// [`refuse_unbounded_mux`], which refuses a chain that loops.
+fn refuse_unrooted_mux(
+    ext_mux_map: &HashMap<u32, Vec<ExtMuxEntry>>,
+    messages: &[can_dbc::Message],
+) -> Result<(), DocumentError> {
+    for message in messages {
+        let msg_id = message.id.raw();
+        let Some(entries) = ext_mux_map.get(&msg_id) else {
+            continue;
+        };
+        let root = root_selector(message).map(|s| s.name.as_str());
+        let by_name: HashMap<&str, &ExtMuxEntry> = entries
+            .iter()
+            .map(|e| (e.signal_name.as_str(), e))
+            .collect();
+        for entry in by_name.values() {
+            let mut top = entry.multiplexor_name.as_str();
+            while let Some(selector) = by_name.get(top) {
+                top = &selector.multiplexor_name;
+            }
+            if root != Some(top) {
+                let signal = &entry.signal_name;
+                return Err(DocumentError::Refused(format!(
+                    "SG_MUL_VAL_ {msg_id} {signal}: {top} multiplexes it, and {top} is neither \
+                     the message's multiplexer nor in one of its cases"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -449,14 +488,14 @@ fn refuse_unbounded_mux(ext_mux_map: &HashMap<u32, Vec<ExtMuxEntry>>) -> Result<
 }
 
 /// Each selector's dependents, by the signals' last `SG_MUL_VAL_` entries in
-/// the file's order.
+/// the file's order, leaving out those whose ranges hold no value.
 fn dependents_by_selector(entries: &[ExtMuxEntry]) -> HashMap<&str, Vec<&ExtMuxEntry>> {
     let last: HashMap<&str, usize> = (entries.iter().enumerate())
         .map(|(i, e)| (e.signal_name.as_str(), i))
         .collect();
     let mut dependents: HashMap<&str, Vec<&ExtMuxEntry>> = HashMap::new();
     for (i, entry) in entries.iter().enumerate() {
-        if last[entry.signal_name.as_str()] == i {
+        if last[entry.signal_name.as_str()] == i && entry.value_count() > 0 {
             (dependents.entry(&entry.multiplexor_name).or_default()).push(entry);
         }
     }
@@ -487,6 +526,31 @@ fn refuse_shared_mux_case(
                     }
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses two `M` selectors in a message that no `SG_MUL_VAL_` line places,
+/// as a frame holds one multiplexer.
+fn refuse_many_roots(
+    ext_mux_map: &HashMap<u32, Vec<ExtMuxEntry>>,
+    messages: &[can_dbc::Message],
+) -> Result<(), DocumentError> {
+    for message in messages {
+        let msg_id = message.id.raw();
+        let placed: HashSet<&str> = (ext_mux_map.get(&msg_id).into_iter().flatten())
+            .map(|e| e.signal_name.as_str())
+            .collect();
+        let mut roots = (message.signals.iter()).filter(|s| {
+            s.multiplexer_indicator == MultiplexIndicator::Multiplexor
+                && !placed.contains(s.name.as_str())
+        });
+        if let (Some(a), Some(b)) = (roots.next(), roots.next()) {
+            let (name, a, b) = (&message.name, &a.name, &b.name);
+            return Err(DocumentError::Refused(format!(
+                "BO_ {msg_id} {name}: {a} and {b} are both its multiplexer, and a frame holds one"
+            )));
         }
     }
     Ok(())
@@ -1296,6 +1360,65 @@ BO_ 256 Data: 8 Vector__XXX
         }
     }
 
+    fn one_message(signals: &str) -> Result<String, DocumentError> {
+        convert_dbc_to_toml(&format!(
+            "VERSION \"\"\n\nNS_ :\n\nBS_:\n\nBU_:\n\nBO_ 256 Data: 8 Vector__XXX\n{signals}"
+        ))
+    }
+
+    #[test]
+    fn a_nested_selector_whose_dependents_have_only_empty_ranges_imports_as_a_signal() {
+        let toml = one_message(
+            r#" SG_ Sel M : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ Sub m1M : 8|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ Muxed m1 : 16|8@1+ (1,0) [0|255] "" Vector__XXX
+
+SG_MUL_VAL_ 256 Muxed Sub 1-0;
+"#,
+        )
+        .unwrap();
+        let catalogue = crate::Catalogue::parse(&toml).unwrap();
+        let decoded = crate::decode::decode_by_id(&catalogue, 256, &[1, 5, 7, 0, 0, 0, 0, 0]);
+        let read: Vec<_> = (decoded.unwrap().signals.iter())
+            .map(|s| (s.name.clone(), s.value))
+            .collect();
+        assert!(read.contains(&("Sub".to_string(), 5.0)), "{read:?}\n{toml}");
+    }
+
+    #[test]
+    fn a_message_with_two_root_selectors_is_refused_by_name() {
+        let refused = one_message(
+            r#" SG_ SelA M : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ SelB M : 8|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ Muxed m1 : 16|8@1+ (1,0) [0|255] "" Vector__XXX
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(refused, DocumentError::Refused(_)), "{refused:?}");
+        let message = refused.to_string();
+        for named in ["256", "SelA", "SelB"] {
+            assert!(message.contains(named), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_signal_whose_selector_is_under_no_case_of_the_root_is_refused_by_name() {
+        let refused = one_message(
+            r#" SG_ Sel M : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ Sub : 8|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ Leaf m1 : 16|8@1+ (1,0) [0|255] "" Vector__XXX
+
+SG_MUL_VAL_ 256 Leaf Sub 1-1;
+"#,
+        )
+        .unwrap_err();
+        assert!(matches!(refused, DocumentError::Refused(_)), "{refused:?}");
+        let message = refused.to_string();
+        for named in ["256", "Leaf", "Sub"] {
+            assert!(message.contains(named), "{message}");
+        }
+    }
+
     #[test]
     fn a_full_16_bit_selector_imports() {
         let toml = ranged_mux("SG_MUL_VAL_ 256 Muxed Sel 0-65535;").unwrap();
@@ -1305,9 +1428,8 @@ BO_ 256 Data: 8 Vector__XXX
 
     #[test]
     fn a_wide_nested_selector_beside_many_ranges_imports_in_seconds() {
-        // `Muxed`'s empty range makes `Sub` a selector and adds no values.
         let mut ranges =
-            "SG_MUL_VAL_ 256 Sub Sel 0-149999;\nSG_MUL_VAL_ 256 Muxed Sub 1-0;\n".to_string();
+            "SG_MUL_VAL_ 256 Sub Sel 0-99999;\nSG_MUL_VAL_ 256 Muxed Sub 0-0;\n".to_string();
         for i in 0..50_000 {
             ranges += &format!("SG_MUL_VAL_ 256 R{i} Sel 0-0;\n");
         }

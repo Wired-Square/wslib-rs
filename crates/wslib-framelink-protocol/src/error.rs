@@ -32,6 +32,9 @@ pub enum Error {
     #[error("frame definition id {0:#06x} is reserved for the signal store")]
     ReservedFrameDefId(u16),
 
+    #[error("interface type {0} carries no frame definition header")]
+    HeaderlessInterface(u8),
+
     #[error("generator {0} is periodic with a period of 0 ms")]
     PeriodicWithoutPeriod(u16),
 

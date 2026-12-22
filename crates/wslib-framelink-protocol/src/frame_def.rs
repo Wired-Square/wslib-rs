@@ -122,6 +122,12 @@ pub fn build_frame_def_add(info: &FrameDefInfo) -> Result<Vec<u8>, Error> {
     if RESERVED_IDS.contains(&info.frame_def_id) {
         return Err(Error::ReservedFrameDefId(info.frame_def_id));
     }
+    if !matches!(
+        info.interface_type,
+        IFACE_TYPE_CAN | IFACE_TYPE_CANFD | IFACE_TYPE_RS485 | IFACE_TYPE_RS232 | IFACE_TYPE_LIN
+    ) {
+        return Err(Error::HeaderlessInterface(info.interface_type));
+    }
     let count =
         u8::try_from(info.signals.len()).map_err(|_| Error::TooManySignals(info.signals.len()))?;
     if let Some(sig) = info
@@ -727,6 +733,20 @@ mod tests {
             build_frame_def_add(&can_def_with(over)),
             Err(Error::TooManySignals(MAX_SIGNALS + 1))
         );
+    }
+
+    #[test]
+    fn an_interface_type_without_a_frame_header_is_refused() {
+        for interface_type in [types::IFACE_HOST, 0, 0xFF] {
+            let info = FrameDefInfo {
+                interface_type,
+                ..can_def_with(vec![signal_of(1, 8)])
+            };
+            assert_eq!(
+                build_frame_def_add(&info),
+                Err(Error::HeaderlessInterface(interface_type))
+            );
+        }
     }
 
     #[test]

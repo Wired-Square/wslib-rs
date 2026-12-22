@@ -27,7 +27,9 @@ The page halves of the `dom` and `tauri-bridge` features are the npm package
   schema is only known at runtime.
 - **`http`** (feature `http`) — `bind_with_retry_async` (or the blocking
   `bind_with_retry`, off a runtime) and `serve`: the Streamable-HTTP listener
-  with a bearer token, a `HostPolicy` for the `Host`
+  with `BearerAuth` (`Off`, one fixed `Token`, or a `BearerVerifier` asked on
+  every request, which names the `Caller` a tool reads with `http::caller`),
+  a `HostPolicy` for the `Host`
   header (`Loopback` or `Any`), a `ClientPolicy` for the peer address (`Any`,
   `Loopback`, `Private`, or explicit `Subnets`), an `Origin` allow-list, and a
   `ConnectionObserver` that is told when a client appears and when it has gone
@@ -52,7 +54,7 @@ The page halves of the `dom` and `tauri-bridge` features are the npm package
 From the `wired-square` registry (see the workspace README for its setup):
 
 ```toml
-wslib-mcp = { version = "0.3", registry = "wired-square", features = ["http"] }
+wslib-mcp = { version = "0.4", registry = "wired-square", features = ["http"] }
 ```
 
 rmcp's macros emit `rmcp::` paths into your crate, and the re-export satisfies
@@ -85,9 +87,38 @@ let router = Arc::new(compose(router, [allow_control.then(MyTools::control_route
 let identity = ServerIdentity::new("my-app", env!("CARGO_PKG_VERSION")).with_title("My App");
 
 let listener = http::bind_with_retry_async(([127, 0, 0, 1], 8787).into(), Duration::from_secs(2)).await?;
-let config = HttpConfig { bearer_token: Some(token), allowed_origins: http::loopback_origins(8787), ..Default::default() };
+let config = HttpConfig { auth: BearerAuth::Token(token), allowed_origins: http::loopback_origins(8787), ..Default::default() };
 http::serve(listener, move || ToolServer::new(MyTools { … }, router.clone(), identity.clone()), config, cancel).await?;
 ```
+
+### Many tokens, and who called
+
+`BearerAuth::Verifier` takes your `BearerVerifier` (or a closure), asked on
+every request, so a token issued or revoked takes effect on the next one. It
+returns the `Caller` the token belongs to, or `None` for a 401. Timing-safe
+comparison is the verifier's job: key the stored tokens by a digest, as here,
+or compare in constant time.
+
+```rust
+struct Tokens(Mutex<HashMap<Digest, Caller>>);
+
+impl BearerVerifier for Tokens {
+    fn verify(&self, token: &str) -> Option<Caller> {
+        self.0.lock().unwrap().get(&sha256(token)).cloned()
+    }
+}
+
+let config = HttpConfig { auth: BearerAuth::Verifier(tokens.clone()), ..Default::default() };
+
+#[tool(description = "Names the caller.")]
+async fn whoami(&self, extensions: Extensions) -> Result<CallToolResult, ErrorData> {
+    Ok(ok_text(http::caller(&extensions).map_or("", |c| c.id.as_str())))
+}
+```
+
+Each request carries its own caller, also on a legacy session opened with
+another token. `Token` and `Off` name no caller, and a `dyn_tool` handler
+does not receive one.
 
 ## Driving a webview (`dom`)
 

@@ -1,16 +1,22 @@
 mod fixture;
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rmcp::ServiceExt;
-use rmcp::model::{CacheScope, CallToolRequestParams, JsonObject};
+use rmcp::model::{CacheScope, CallToolRequestParams, CallToolResult, Extensions, JsonObject};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::{ErrorData, ServerHandler, ServiceExt, tool, tool_router};
 use serde_json::json;
 use wslib_mcp::CancellationToken;
-use wslib_mcp::http::{self, ClientPolicy, ConnectionObserver, HostPolicy, HttpConfig, HttpError};
-use wslib_mcp::server::ToolListCache;
+use wslib_mcp::http::{
+    self, BearerAuth, BearerVerifier, Caller, ClientPolicy, ConnectionObserver, HostPolicy,
+    HttpConfig, HttpError,
+};
+use wslib_mcp::result::ok_text;
+use wslib_mcp::server::ToolServer;
 
 const TOKEN: &str = "s3cret";
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"raw","version":"0"}}}"#;
@@ -39,10 +45,13 @@ struct Running {
 
 impl Running {
     async fn start(config: HttpConfig) -> Self {
-        Self::start_with_cache(config, Some(fixture::CACHE)).await
+        Self::start_serving(config, || fixture::server(Some(fixture::CACHE))).await
     }
 
-    async fn start_with_cache(config: HttpConfig, cache: Option<ToolListCache>) -> Self {
+    async fn start_serving<S: ServerHandler + Send + 'static>(
+        config: HttpConfig,
+        factory: impl Fn() -> S + Send + Sync + 'static,
+    ) -> Self {
         let listener =
             http::bind_with_retry("127.0.0.1:0".parse().unwrap(), Duration::ZERO).unwrap();
         let url = format!(
@@ -55,12 +64,7 @@ impl Running {
             ..config
         };
         let cancel = CancellationToken::new();
-        let task = tokio::spawn(http::serve(
-            listener,
-            move || fixture::server(cache),
-            config,
-            cancel.clone(),
-        ));
+        let task = tokio::spawn(http::serve(listener, factory, config, cancel.clone()));
         Self {
             url,
             cancel,
@@ -90,7 +94,7 @@ impl Running {
 
 fn with_token() -> HttpConfig {
     HttpConfig {
-        bearer_token: Some(TOKEN.into()),
+        auth: BearerAuth::Token(TOKEN.into()),
         ..Default::default()
     }
 }
@@ -158,7 +162,7 @@ async fn rmcp_client_round_trip_with_cache_hints_and_annotations() {
 
 #[tokio::test]
 async fn stateless_tools_list_carries_the_required_cache_hints_when_uncached() {
-    let running = Running::start_with_cache(HttpConfig::default(), None).await;
+    let running = Running::start_serving(HttpConfig::default(), || fixture::server(None)).await;
     let body = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/list",
         "params": { "_meta": {
@@ -322,4 +326,235 @@ async fn bind_with_retry_async_reports_a_real_conflict() {
             if *a == addr && source.kind() == std::io::ErrorKind::AddrInUse),
         "{err:?}"
     );
+}
+
+#[derive(Clone)]
+struct WhoAmI;
+
+#[tool_router]
+impl WhoAmI {
+    #[tool(description = "Names the caller the bearer gate admitted.")]
+    async fn whoami(&self, extensions: Extensions) -> Result<CallToolResult, ErrorData> {
+        Ok(ok_text(
+            http::caller(&extensions).map_or("", |c| c.id.as_str()),
+        ))
+    }
+}
+
+#[derive(Default)]
+struct Tokens {
+    callers: Mutex<HashMap<String, Caller>>,
+    asked: AtomicUsize,
+}
+
+impl Tokens {
+    fn with(pairs: &[(&str, &str)]) -> Arc<Self> {
+        let tokens = Self::default();
+        for (token, id) in pairs {
+            tokens.issue(token, id);
+        }
+        Arc::new(tokens)
+    }
+
+    fn issue(&self, token: &str, id: &str) {
+        self.callers
+            .lock()
+            .unwrap()
+            .insert(token.to_string(), Caller::new(id));
+    }
+
+    fn revoke(&self, token: &str) {
+        self.callers.lock().unwrap().remove(token);
+    }
+}
+
+impl BearerVerifier for Tokens {
+    fn verify(&self, token: &str) -> Option<Caller> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        self.callers.lock().unwrap().get(token).cloned()
+    }
+}
+
+impl Running {
+    async fn whoami(auth: BearerAuth) -> Self {
+        let router = Arc::new(WhoAmI::tool_router());
+        let config = HttpConfig {
+            auth,
+            ..Default::default()
+        };
+        Self::start_serving(config, move || {
+            ToolServer::new(WhoAmI, router.clone(), fixture::identity())
+        })
+        .await
+    }
+
+    fn stateless_whoami(&self) -> reqwest::RequestBuilder {
+        let body = json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "whoami", "arguments": {}, "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {}
+            } }
+        });
+        self.raw()
+            .header("MCP-Protocol-Version", "2026-07-28")
+            .header("Mcp-Method", "tools/call")
+            .header("Mcp-Name", "whoami")
+            .body(body.to_string())
+    }
+
+    async fn stateless_caller(&self, token: &str) -> String {
+        let response = self
+            .stateless_whoami()
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{token}");
+        called(&response.json().await.unwrap())
+    }
+
+    async fn session_caller(&self, session: &str, token: &str) -> String {
+        let body = json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "whoami", "arguments": {} }
+        });
+        let response = self
+            .raw()
+            .header("Mcp-Session-Id", session)
+            .bearer_auth(token)
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{token}");
+        let stream = tokio::time::timeout(Duration::from_secs(5), response.text())
+            .await
+            .expect("the request's stream closes after its answer")
+            .unwrap();
+        let answer = stream
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .filter_map(|data| serde_json::from_str::<serde_json::Value>(data.trim()).ok())
+            .find(|message| message["id"] == 2)
+            .expect("an answer on the stream");
+        called(&answer)
+    }
+}
+
+fn called(answer: &serde_json::Value) -> String {
+    answer["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no text in {answer}"))
+        .to_string()
+}
+
+async fn client_caller(url: &str, token: &str) -> String {
+    let transport = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(url).auth_header(token),
+    );
+    let client = ().serve(transport).await.expect("initialise");
+    let answer = client
+        .call_tool(CallToolRequestParams::new("whoami"))
+        .await
+        .unwrap();
+    client.cancel().await.unwrap();
+    answer.content[0].as_text().unwrap().text.clone()
+}
+
+#[tokio::test]
+async fn a_verifier_admits_each_of_its_tokens_as_its_own_caller() {
+    let tokens = Tokens::with(&[("alpha-token", "alpha"), ("beta-token", "beta")]);
+    let running = Running::whoami(BearerAuth::Verifier(tokens)).await;
+
+    assert_eq!(client_caller(&running.url, "alpha-token").await, "alpha");
+    assert_eq!(client_caller(&running.url, "beta-token").await, "beta");
+    assert_eq!(running.stateless_caller("alpha-token").await, "alpha");
+    assert_eq!(running.stateless_caller("beta-token").await, "beta");
+    let stranger = running.stateless_whoami().bearer_auth("gamma-token");
+    assert_eq!(stranger.send().await.unwrap().status(), 401);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_revoked_token_is_refused_on_the_next_request() {
+    let tokens = Tokens::with(&[("alpha-token", "alpha")]);
+    let running = Running::whoami(BearerAuth::Verifier(tokens.clone())).await;
+
+    assert_eq!(running.stateless_caller("alpha-token").await, "alpha");
+    tokens.revoke("alpha-token");
+    let revoked = running.stateless_whoami().bearer_auth("alpha-token");
+    assert_eq!(revoked.send().await.unwrap().status(), 401);
+    tokens.issue("beta-token", "beta");
+    assert_eq!(running.stateless_caller("beta-token").await, "beta");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_verifier_is_not_asked_without_a_bearer_credential() {
+    let tokens = Tokens::with(&[("alpha-token", "alpha")]);
+    let running = Running::whoami(BearerAuth::Verifier(tokens.clone())).await;
+
+    let missing = running.stateless_whoami();
+    assert_eq!(missing.send().await.unwrap().status(), 401);
+    let basic = running
+        .stateless_whoami()
+        .header("Authorization", "Basic YWxwaGEtdG9rZW4=");
+    assert_eq!(basic.send().await.unwrap().status(), 401);
+    assert_eq!(tokens.asked.load(Ordering::SeqCst), 0);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn each_request_on_a_session_carries_its_own_caller() {
+    let tokens = Tokens::with(&[("alpha-token", "alpha"), ("beta-token", "beta")]);
+    let running = Running::whoami(BearerAuth::Verifier(tokens)).await;
+
+    let opened = running
+        .raw()
+        .bearer_auth("alpha-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(opened.status(), 200);
+    let session = opened.headers()["mcp-session-id"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    let initialised = running
+        .raw()
+        .header("Mcp-Session-Id", &session)
+        .bearer_auth("alpha-token")
+        .body(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(initialised.status(), 202);
+
+    assert_eq!(running.session_caller(&session, "beta-token").await, "beta");
+    assert_eq!(
+        running.session_caller(&session, "alpha-token").await,
+        "alpha"
+    );
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_closure_is_a_verifier() {
+    let verifier = |token: &str| (token == "alpha-token").then(|| Caller::new("alpha"));
+    let running = Running::whoami(BearerAuth::Verifier(Arc::new(verifier))).await;
+    assert_eq!(running.stateless_caller("alpha-token").await, "alpha");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_fixed_token_or_no_auth_names_no_caller() {
+    let fixed = Running::whoami(BearerAuth::Token(TOKEN.into())).await;
+    assert_eq!(fixed.stateless_caller(TOKEN).await, "");
+    assert_eq!(client_caller(&fixed.url, TOKEN).await, "");
+    fixed.stop().await;
+
+    let off = Running::whoami(BearerAuth::Off).await;
+    assert_eq!(off.stateless_caller("anything").await, "");
+    off.stop().await;
 }

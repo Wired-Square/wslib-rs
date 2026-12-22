@@ -11,7 +11,7 @@
 //!   failure vs protocol error)
 //! - [`router`] — read-only stamping, permission-gated composition, and tools
 //!   defined at runtime rather than by macro
-//! - [`http`] (feature `http`) — the Streamable-HTTP listener: bearer token,
+//! - [`http`] (feature `http`) — the Streamable-HTTP listener: bearer auth,
 //!   `Host`/`Origin` policy, connection tracking, graceful shutdown
 //! - [`stdio`] (feature `stdio`) — the stdio transport
 //! - [`dom`] (feature `dom`) — tools that drive a webview's DOM through a

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- **Breaking:** `HttpConfig::bearer_token` is gone; `HttpConfig::auth` takes
+  a `BearerAuth`. `bearer_token: Some(t)` becomes `auth: BearerAuth::Token(t)`
+  and `None` becomes `BearerAuth::Off`, with unchanged behaviour.
+- `BearerAuth::Verifier`: a `BearerVerifier` (or a closure) asked on every
+  request, so tokens may be issued and revoked while the listener runs. It
+  names the `Caller`, which a `#[tool]` handler reads from its `Extensions`
+  with `http::caller`, per request, also on a legacy session.
+
 ## 0.3.1
 
 - `http::bind_with_retry_async`: `bind_with_retry` for a tokio runtime. The

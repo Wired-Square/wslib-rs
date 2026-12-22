@@ -63,6 +63,9 @@ pub enum Error {
     #[error("the device's capabilities carry no {0}")]
     MissingIdentity(&'static str),
 
+    #[error("the device listed no new signals from offset {offset}")]
+    SignalListNoProgress { offset: u16 },
+
     #[cfg(feature = "can")]
     #[error("the CAN bus did not open")]
     CanOpen(#[from] wslib_can_bus::OpenError),

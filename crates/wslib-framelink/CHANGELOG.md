@@ -22,6 +22,9 @@
   a stream of mixed frame lengths no longer overruns FrameLink's default
   maximum payload of 1432 bytes; a frame too long for any batch fails the
   call before anything is sent. A `queue_depth` of 0 sends one frame a batch.
+- `list_all_signals` fails with `Error::SignalListNoProgress` when a page
+  of the device's signal list adds no signal past the offset asked for,
+  where it used to ask for that page again for ever.
 
 ## 0.7.2
 

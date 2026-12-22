@@ -16,6 +16,9 @@
 - `generator::build_gen_add` returns `Result`: it refuses a periodic
   generator whose `period_ms` is 0, as `Error::PeriodicWithoutPeriod`, which
   the device NACKs with INVALID_PAYLOAD. Other triggers take any period.
+- `frame_def::build_frame_def_add` refuses a definition whose interface type
+  carries no frame header, `IFACE_HOST` or an unknown type, as
+  `Error::HeaderlessInterface`, as `parse_frame_def_resp` refuses it.
 - `stream::parse_batch_nack` reads a refused FRAME_TX_BATCH's NACK,
   `error(u8) accepted(u16 LE)`, as a `BatchNack`: the error code and how
   many of the batch's frames the device accepted for transmission. A NACK of
@@ -25,6 +28,8 @@
   entry's size in one. A frame that fits no batch is `Error::FrameTooLong`.
 - `types::interface_from_slug` gives the interface type a board-TOML slug
   names.
+- `DsigListChunk::is_complete` and `next_offset` no longer overflow for a
+  page whose offset and length pass 65 535: such a page is complete.
 
 ## 0.2.1
 

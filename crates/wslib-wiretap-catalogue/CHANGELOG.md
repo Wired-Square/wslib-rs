@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.3
+
+- Fix: DBC import keeps a nested selector whose dependents' `SG_MUL_VAL_`
+  ranges hold no value as a plain signal in its case. It was dropped.
+- Fix: DBC import refuses a message with two `M` selectors that no
+  `SG_MUL_VAL_` line places, naming the message and both, as a frame holds
+  one multiplexer. It kept the last and dropped the other.
+- Fix: DBC import refuses a signal whose multiplexer is neither the
+  message's `M` selector nor in one of its cases, naming the signal and that
+  multiplexer. It was dropped with everything under it.
+
 ## 0.6.2
 
 - Fix: DBC import keeps a muxed signal that has no `SG_MUL_VAL_` line in a

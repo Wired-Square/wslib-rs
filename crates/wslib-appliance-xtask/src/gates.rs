@@ -487,7 +487,8 @@ mod tests {
         }
 
         for (name, version) in RENDERS_FOR {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../{name}/Cargo.toml"));
+            let path = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+                .join(format!("../{name}/Cargo.toml"));
             let text = std::fs::read_to_string(&path).expect("a sibling manifest");
             let manifest: Manifest = toml::from_str(&text).expect("parses");
             assert_eq!(manifest.package.version, version, "{name}");

@@ -8,7 +8,8 @@ use wslib_quantity::{Precision, format_decimal};
 
 #[test]
 fn every_magnitude_vector_formats_to_its_output() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/magnitude.json");
+    let path = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("tests/vectors/magnitude.json");
     let vectors: Vec<Value> =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     assert!(vectors.len() >= 20);

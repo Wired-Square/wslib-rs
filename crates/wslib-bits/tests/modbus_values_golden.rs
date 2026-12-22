@@ -10,8 +10,8 @@ use wslib_bits::Endianness;
 use wslib_bits::register::{interpret_pair, interpret_register};
 
 fn cases() -> Vec<Value> {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/modbus_values_golden.json");
+    let path = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("tests/fixtures/modbus_values_golden.json");
     let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     golden["cases"].as_array().unwrap().clone()
 }

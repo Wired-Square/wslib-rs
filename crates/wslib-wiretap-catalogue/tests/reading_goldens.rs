@@ -17,7 +17,7 @@ use wslib_wiretap_catalogue::{
 
 fn read(name: &str) -> String {
     let name = name.trim_start_matches("catalog/");
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let path = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("tests/fixtures")
         .join(name);
     std::fs::read_to_string(path).unwrap()

@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use wslib_bits::frame_id::{matched_id_count, matched_range};
 
 fn cases() -> Vec<Value> {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/can_mask_golden.json");
+    let path = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("tests/fixtures/can_mask_golden.json");
     let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     golden["cases"].as_array().unwrap().clone()
 }

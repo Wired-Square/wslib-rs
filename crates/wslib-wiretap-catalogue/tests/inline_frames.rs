@@ -9,7 +9,7 @@ use toml_edit::{DocumentMut, Item};
 use wslib_wiretap_catalogue::edit::{EditOp, apply_edit};
 
 fn fixtures() -> impl Iterator<Item = (PathBuf, String)> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/fixtures");
     std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())

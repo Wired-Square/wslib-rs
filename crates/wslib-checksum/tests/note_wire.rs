@@ -26,7 +26,8 @@ fn every_note_serialises_as_pinned() {
             ChecksumNote::new(spec.code, &values)
         })
         .collect();
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/note_wire.json");
+    let path = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("tests/fixtures/note_wire.json");
     let pinned: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(serde_json::to_value(&notes).unwrap(), pinned);

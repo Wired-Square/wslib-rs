@@ -15,7 +15,8 @@ use wslib_wiretap_catalogue::validate::validate;
 use wslib_wiretap_catalogue::{Catalogue, CatalogueSummary, Protocol};
 
 fn fixture() -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/uds.toml");
+    let path =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/fixtures/uds.toml");
     std::fs::read_to_string(path).unwrap()
 }
 
@@ -183,7 +184,7 @@ fn what_it_holds(c: &Catalogue) -> Vec<EditOp> {
 
 #[test]
 fn each_fixture_is_left_byte_for_byte_by_every_op_restating_what_it_holds() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/fixtures");
     let mut restated = 0;
     for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
         if path.extension().is_none_or(|e| e != "toml") {

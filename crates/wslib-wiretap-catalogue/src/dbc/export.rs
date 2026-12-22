@@ -3,6 +3,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use rust_decimal::Decimal;
+use rust_decimal::prelude::FromPrimitive;
+
 use crate::DocumentError;
 use crate::decode::parse_mux_case_values;
 use crate::model::{EffectiveDefaults, Endianness};
@@ -212,6 +215,15 @@ fn escape_dbc(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// A DBC identifier may not start with a digit.
+fn dbc_identifier(name: &str) -> String {
+    if name.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("_{name}")
+    } else {
+        name.to_string()
+    }
+}
+
 /// Generate DBC header with node list
 fn render_header(nodes: &[&str]) -> String {
     let mut out = String::new();
@@ -254,28 +266,23 @@ fn dbc_start_bit(lsb0_start: i32, _length: i32, endc: char) -> i32 {
     }
 }
 
-/// Calculate raw min/max from bit length and signedness
-fn raw_min_max(bit_length: i32, signed: bool) -> (i64, i64) {
-    // Clamp to valid range for i64 operations
-    let bits = bit_length.clamp(1, 63) as u32;
-
+fn raw_min_max(bit_length: i32, signed: bool) -> (i128, i128) {
+    let bits = bit_length.clamp(1, 64) as u32;
     if signed {
-        let hi = (1_i64 << (bits - 1)) - 1;
-        let lo = -(1_i64 << (bits - 1));
-        (lo, hi)
-    } else if bits >= 63 {
-        // For 63+ bits unsigned, use i64::MAX as approximation
-        (0, i64::MAX)
+        (-(1 << (bits - 1)), (1 << (bits - 1)) - 1)
     } else {
-        (0, (1_i64 << bits) - 1)
+        (0, (1 << bits) - 1)
     }
 }
 
-/// Calculate physical min/max from signal parameters
-fn phys_min_max(signal: &SignalDoc) -> (f64, f64) {
-    // Prefer explicit min/max if present
+fn ascending<T: PartialOrd>(a: T, b: T) -> (T, T) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+/// The explicit min/max, else the raw range scaled, exactly where `Decimal` can.
+fn phys_min_max(signal: &SignalDoc) -> (String, String) {
     if let (Some(min), Some(max)) = (signal.min, signal.max) {
-        return (min, max);
+        return (min.to_string(), max.to_string());
     }
 
     let factor = signal.factor.unwrap_or(1.0);
@@ -283,14 +290,16 @@ fn phys_min_max(signal: &SignalDoc) -> (f64, f64) {
     let signed = signal.signed.unwrap_or(false);
     let (lo, hi) = raw_min_max(signal.bit_length, signed);
 
-    let lo_p = lo as f64 * factor + offset;
-    let hi_p = hi as f64 * factor + offset;
-
-    if lo_p <= hi_p {
-        (lo_p, hi_p)
-    } else {
-        (hi_p, lo_p)
+    let exact = |raw: i128| {
+        let scaled = Decimal::from_i128(raw)?.checked_mul(Decimal::from_f64(factor)?)?;
+        Some(scaled.checked_add(Decimal::from_f64(offset)?)?.normalize())
+    };
+    if let (Some(lo), Some(hi)) = (exact(lo), exact(hi)) {
+        let (lo, hi) = ascending(lo, hi);
+        return (lo.to_string(), hi.to_string());
     }
+    let (lo, hi) = ascending(lo as f64 * factor + offset, hi as f64 * factor + offset);
+    (lo.to_string(), hi.to_string())
 }
 
 /// Render a single signal line
@@ -311,7 +320,7 @@ fn render_signal(
     let unit = signal.unit.as_deref().unwrap_or("");
     let factor = signal.factor.unwrap_or(1.0);
     let offset = signal.offset.unwrap_or(0.0);
-    let receiver = signal.receiver.as_deref().unwrap_or(default_receiver);
+    let receiver = dbc_identifier(signal.receiver.as_deref().unwrap_or(default_receiver));
 
     let mtag = multiplex.map(|m| format!(" {}", m)).unwrap_or_default();
 
@@ -519,19 +528,39 @@ struct SignalNames<'a> {
 }
 
 impl<'a> SignalNames<'a> {
-    fn new(plain: &'a [SignalDoc], mux: &'a MuxDoc) -> Self {
+    fn new(plain: &'a [SignalDoc], mux: Option<&'a MuxDoc>) -> Self {
         let mut authored: HashSet<&str> = plain.iter().map(|s| s.name.as_str()).collect();
         let used = authored.iter().map(|name| name.to_string()).collect();
-        authored_names(mux, &mut authored);
+        if let Some(mux) = mux {
+            authored_names(mux, &mut authored);
+        }
         Self { authored, used }
+    }
+
+    /// `name` as a DBC identifier, and whether that makes it another signal's name.
+    fn legal(&self, name: &str) -> (String, bool) {
+        let legal = dbc_identifier(name);
+        let taken = legal != name && self.authored.contains(&*legal);
+        (legal, taken)
+    }
+
+    /// `name` for every signal that asks, as plain signals may share one.
+    fn plain(&mut self, name: &str) -> String {
+        let (legal, taken) = self.legal(name);
+        if taken {
+            return self.derive(&legal, "");
+        }
+        self.used.insert(legal.clone());
+        legal
     }
 
     /// `name` itself for the first to ask, then `name` with `suffix`.
     fn claim(&mut self, name: &str, suffix: &str) -> String {
-        if self.used.insert(name.to_string()) {
-            return name.to_string();
+        let (legal, taken) = self.legal(name);
+        if !taken && self.used.insert(legal.clone()) {
+            return legal;
         }
-        self.derive(name, suffix)
+        self.derive(&legal, suffix)
     }
 
     /// `base` with `first_suffix`, then with `_2`, `_3` and so on after it, until no
@@ -723,7 +752,7 @@ fn render(
 
     // Collect unique nodes (transmitters and receivers) - use owned Strings
     let mut nodes_set: HashSet<String> = HashSet::new();
-    nodes_set.insert(default_receiver.to_string());
+    nodes_set.insert(dbc_identifier(default_receiver));
 
     // Parse all frames first, each resolved against the frame it names
     let mut frames: Vec<(u32, CanFrameDoc)> = Vec::new();
@@ -793,12 +822,12 @@ fn render(
 
                 // Collect transmitters
                 if let Some(tx) = &frame.transmitter {
-                    nodes_set.insert(tx.clone());
+                    nodes_set.insert(dbc_identifier(tx));
                 }
                 // Collect receivers from signals
                 for signal in &frame.signals {
                     if let Some(rx) = &signal.receiver {
-                        nodes_set.insert(rx.clone());
+                        nodes_set.insert(dbc_identifier(rx));
                     }
                 }
 
@@ -818,8 +847,8 @@ fn render(
     for (frame_id, frame) in &frames {
         let dlc = dlc_from_usage(frame);
         let default_name = format!("MSG_{:03X}", frame_id);
-        let name = frame.name.as_deref().unwrap_or(&default_name);
-        let transmitter = frame.transmitter.as_deref().unwrap_or("WireTAP");
+        let name = dbc_identifier(frame.name.as_deref().unwrap_or(&default_name));
+        let transmitter = dbc_identifier(frame.transmitter.as_deref().unwrap_or("WireTAP"));
 
         out.push_str(&format!(
             "BO_ {} {}: {} {}\n",
@@ -835,7 +864,12 @@ fn render(
         let mut sorted_signals: Vec<_> = frame.signals.iter().collect();
         sorted_signals.sort_by_key(|s| s.start_bit);
 
+        let mut names = SignalNames::new(&frame.signals, frame.mux.as_ref());
         for signal in sorted_signals {
+            let signal = &SignalDoc {
+                name: names.plain(&signal.name),
+                ..signal.clone()
+            };
             out.push_str(&render_signal(
                 signal,
                 None,
@@ -870,6 +904,7 @@ fn render(
                     *frame_id,
                     mux,
                     flattened,
+                    &mut names,
                     default_receiver,
                     default_endianness,
                 );
@@ -880,7 +915,7 @@ fn render(
                     &mut sg_mul_val_lines,
                     &mut comment_lines,
                     *frame_id,
-                    &frame.signals,
+                    &mut names,
                     mux,
                     default_receiver,
                     default_endianness,
@@ -926,13 +961,13 @@ fn render_mux_flattened(
     frame_id: u32,
     mux: &MuxDoc,
     flattened: FlattenedMux,
+    names: &mut SignalNames,
     default_receiver: &str,
     default_endianness: Endianness,
 ) {
     // Create synthetic selector signal
-    let selector_name = mux.name.as_deref().unwrap_or("MUX");
     let selector = SignalDoc {
-        name: selector_name.to_string(),
+        name: names.plain(mux.name.as_deref().unwrap_or("MUX")),
         start_bit: mux.start_bit,
         bit_length: flattened.bit_length,
         factor: Some(1.0),
@@ -955,6 +990,9 @@ fn render_mux_flattened(
 
     let mut signals = flattened.signals;
     signals.sort_by_key(|(value, signal)| (*value, signal.start_bit));
+    for (_, signal) in &mut signals {
+        signal.name = names.plain(&signal.name);
+    }
 
     for (value, signal) in &signals {
         let mtag = format!("m{value}");
@@ -986,12 +1024,11 @@ fn render_mux_extended(
     sg_mul_val_lines: &mut Vec<String>,
     comment_lines: &mut Vec<String>,
     frame_id: u32,
-    plain_signals: &[SignalDoc],
+    names: &mut SignalNames,
     mux: &MuxDoc,
     default_receiver: &str,
     default_endianness: Endianness,
 ) {
-    let mut names = SignalNames::new(plain_signals, mux);
     let root_selector_name = match &mux.name {
         Some(name) => names.claim(name, "_M"),
         None => names.derive("MUX", ""),
@@ -1004,7 +1041,7 @@ fn render_mux_extended(
         mux,
         &root_selector_name,
         default_endianness,
-        &mut names,
+        names,
         &mut ext_signals,
         &mut nested_selectors,
     );
@@ -1156,6 +1193,37 @@ mod tests {
     fn test_raw_min_max_signed() {
         assert_eq!(raw_min_max(8, true), (-128, 127));
         assert_eq!(raw_min_max(16, true), (-32768, 32767));
+    }
+
+    #[test]
+    fn a_wide_signal_exports_its_exact_range() {
+        for (bit_length, keys, range) in [
+            (64, "", "[0|18446744073709551615]"),
+            (56, "", "[0|72057594037927935]"),
+            (
+                64,
+                "signed = true",
+                "[-9223372036854775808|9223372036854775807]",
+            ),
+            (
+                63,
+                "signed = true",
+                "[-4611686018427387904|4611686018427387903]",
+            ),
+            (64, "factor = 0.5\noffset = 1", "[1|9223372036854775808.5]"),
+            (8, "factor = 0.1\noffset = -40", "[-40|-14.5]"),
+            (8, "factor = -1", "[-255|0]"),
+        ] {
+            let toml = format!(
+                "[frame.can.0x100]\nlength = 8\n[[ frame.can.0x100.signals ]]\n\
+                 name = \"V\"\nstart_bit = 0\nbit_length = {bit_length}\n{keys}\n"
+            );
+            let dbc = render_catalogue_as_dbc(&toml, "Vector__XXX").unwrap();
+            assert!(
+                dbc.contains(&format!(" {range} ")),
+                "{bit_length} {keys}\n{dbc}"
+            );
+        }
     }
 
     #[test]
@@ -1611,6 +1679,54 @@ signals = [
                 assert!(!dbc.contains("SG_MUL_VAL_ 256"), "{dbc}");
             }
         }
+    }
+
+    #[test]
+    fn a_digit_led_name_exports_with_an_underscore() {
+        let frame = "[meta]\nname = \"x\"\n[frame.can.0x100]\nname = \"70d_Frame\"\n\
+                     transmitter = \"1Tx\"\nlength = 8\n";
+        let toml = frame.to_string()
+            + &signal_at(
+                "",
+                "70d_x",
+                0,
+                "receiver = \"2Rx\"\nnotes = \"Lead\"\nenum = { 1 = \"One\" }",
+            )
+            + &signal_at("", "_70d_x", 8, "")
+            + &named_mux("mux", "9Sel", 16)
+            + &signal_at(".mux.1", "70d_y", 24, "enum = { 2 = \"Two\" }")
+            + &signal_at(".mux.2", "70d_y", 32, "notes = \"Second\"")
+            + &named_mux("mux.3.mux", "4Sub", 20)
+            + &signal_at(".mux.3.mux.1", "5Leaf", 40, "");
+        let dbc = render_catalogue_as_dbc(&toml, "0Default").unwrap();
+        for line in [
+            "BU_: _0Default _1Tx _2Rx",
+            "BO_ 256 _70d_Frame: 8 _1Tx",
+            "  SG_ _70d_x_2 : 0|8@1+ (1,0) [0|255] \"\" _2Rx",
+            "  SG_ _70d_x : 8|8@1+",
+            "  SG_ _9Sel M : 16|4@1+",
+            "  SG_ _4Sub m3M : 20|4@1+",
+            "  SG_ _70d_y m1 : 24|8@1+ (1,0) [0|255] \"\" _0Default",
+            "  SG_ _70d_y_m2 m2 : 32|8@1+",
+            "  SG_ _5Leaf m1 : 40|8@1+",
+            "SG_MUL_VAL_ 256 _4Sub _9Sel 3-3;",
+            "SG_MUL_VAL_ 256 _5Leaf _4Sub 1-1;",
+            "VAL_ 256 _70d_x_2 1 \"One\" ;",
+            "VAL_ 256 _70d_y 2 \"Two\" ;",
+            "CM_ SG_ 256 _70d_x_2 \"Lead\";",
+            "CM_ SG_ 256 _70d_y_m2 \"Second\";",
+        ] {
+            assert!(dbc.lines().any(|l| l.starts_with(line)), "{line}\n{dbc}");
+        }
+        crate::dbc::convert_dbc_to_toml(&dbc).unwrap();
+
+        let flat =
+            frame.to_string() + &named_mux("mux", "9Sel", 0) + &signal_at(".mux.1", "70d_z", 8, "");
+        let dbc = render_catalogue_as_dbc_with_mode(&flat, "Rx", MuxExportMode::Flattened).unwrap();
+        for line in ["  SG_ _9Sel M : 0|4@1+", "  SG_ _70d_z m1 : 8|8@1+"] {
+            assert!(dbc.lines().any(|l| l.starts_with(line)), "{line}\n{dbc}");
+        }
+        crate::dbc::convert_dbc_to_toml(&dbc).unwrap();
     }
 
     #[test]

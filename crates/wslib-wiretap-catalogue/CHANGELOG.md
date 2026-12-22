@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.4
+
+- Fix: DBC export writes a signal, message or node name that starts with a
+  digit with `_` before it, as a DBC identifier may not start with one. A
+  signal that the prefix gives another signal's name takes a suffix.
+
 ## 0.6.3
 
 - Fix: DBC import keeps a nested selector whose dependents' `SG_MUL_VAL_`

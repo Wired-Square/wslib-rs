@@ -502,11 +502,15 @@ impl FrameLinkSession {
                 .await?;
             let chunk = dsig::parse_list_response(&frame.payload)?;
             let complete = chunk.is_complete();
-            offset = chunk.next_offset();
+            let next_offset = chunk.next_offset();
             all_signals.extend(chunk.signals);
             if complete {
                 break;
             }
+            if next_offset <= offset {
+                return Err(Error::SignalListNoProgress { offset });
+            }
+            offset = next_offset;
         }
         Ok(all_signals)
     }

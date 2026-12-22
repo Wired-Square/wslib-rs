@@ -364,6 +364,26 @@ async fn a_nack_to_a_typed_request_is_the_devices_error() {
 }
 
 #[tokio::test]
+async fn a_signal_page_that_makes_no_progress_ends_the_listing_with_an_error() {
+    let mut page = Vec::new();
+    for half in [10u16, 0, 2] {
+        page.extend(half.to_le_bytes());
+    }
+    let addr = device(move |request| reply(request, MSG_DSIG_LIST_RESP, &page)).await;
+    let session = FrameLinkSession::connect(addr).await.unwrap();
+
+    let err = tokio::time::timeout(PROMPTLY, session.list_all_signals())
+        .await
+        .expect("the listing ends")
+        .unwrap_err();
+
+    assert!(
+        matches!(err, Error::SignalListNoProgress { offset: 0 }),
+        "{err}"
+    );
+}
+
+#[tokio::test]
 async fn a_reply_of_the_wrong_type_is_named() {
     let addr = device(|request| reply(request, MSG_PONG, &[])).await;
     let session = FrameLinkSession::connect(addr).await.unwrap();

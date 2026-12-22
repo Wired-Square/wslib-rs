@@ -469,11 +469,11 @@ pub fn parse_list_response(payload: &[u8]) -> Result<DsigListChunk, Error> {
 
 impl DsigListChunk {
     pub fn is_complete(&self) -> bool {
-        self.offset + self.signals.len() as u16 >= self.total
+        usize::from(self.offset) + self.signals.len() >= usize::from(self.total)
     }
 
     pub fn next_offset(&self) -> u16 {
-        self.offset + self.signals.len() as u16
+        self.offset.saturating_add(self.signals.len() as u16)
     }
 }
 
@@ -701,6 +701,17 @@ mod tests {
         assert_eq!(s1.bounds(), None); // min == max = unbounded
         assert!(!s1.is_writable());
         assert!(chunk.is_complete());
+    }
+
+    #[test]
+    fn a_page_reaching_past_the_last_offset_is_complete_without_overflow() {
+        let chunk = DsigListChunk {
+            total: u16::MAX,
+            offset: u16::MAX,
+            signals: vec![bitrate_signal()],
+        };
+        assert!(chunk.is_complete());
+        assert_eq!(chunk.next_offset(), u16::MAX);
     }
 
     #[test]

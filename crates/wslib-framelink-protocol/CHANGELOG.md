@@ -25,6 +25,8 @@
   entry's size in one. A frame that fits no batch is `Error::FrameTooLong`.
 - `types::interface_from_slug` gives the interface type a board-TOML slug
   names.
+- `DsigListChunk::is_complete` and `next_offset` no longer overflow for a
+  page whose offset and length pass 65 535: such a page is complete.
 
 ## 0.2.1
 

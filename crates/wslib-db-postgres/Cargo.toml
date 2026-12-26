@@ -1,0 +1,25 @@
+[package]
+name = "wslib-db-postgres"
+version = "0.1.0"
+description = "One Postgres database for an app: a pool from a URL kept secret, and migration chains applied in one transaction under an advisory lock."
+readme = "README.md"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = ["wired-square"]
+
+[features]
+default = []
+# sqlx 0.8 reads the system's roots only with ring; its aws-lc-rs build bundles webpki's.
+tls-ring = ["sqlx/tls-rustls-ring-native-roots"]
+
+[dependencies]
+sqlx = { version = "0.8.5", default-features = false, features = ["migrate", "runtime-tokio", "postgres"] }
+thiserror = "2"
+tokio = { version = "1.47", default-features = false, features = ["time"] }
+wslib-secret = { path = "../wslib-secret", version = "0.1.1", registry = "wired-square" }
+
+[dev-dependencies]
+tokio = { version = "1.47", features = ["macros", "rt"] }

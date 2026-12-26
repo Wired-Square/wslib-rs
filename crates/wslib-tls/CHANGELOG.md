@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.2
+
+- Floors raised to what a graph with wslib-backoff and rumqttc needs: tokio
+  1.53.3, rustls-native-certs 0.8.1, thiserror 2.0.8.
+
 ## 0.3.1
 
 - `Outbound::judge(target)`: `inspect`'s look and, from the same dial, the

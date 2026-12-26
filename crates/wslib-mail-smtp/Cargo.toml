@@ -1,0 +1,32 @@
+[package]
+name = "wslib-mail-smtp"
+version = "0.1.0"
+description = "SMTP submission on tokio: a message with its envelope, handed to the server a URL names, and the server's answer told apart as accepted, refused, deferred or failed in transit."
+readme = "README.md"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = ["wired-square"]
+
+[features]
+default = []
+# STARTTLS and implicit TLS on rustls, verified against the system's roots, on the provider the app installs.
+tls = ["dep:rustls", "lettre/tokio1-rustls", "lettre/rustls-no-provider", "lettre/rustls-native-certs"]
+
+[dependencies]
+fastrand = "2.0"
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1"] }
+percent-encoding = "2.3.1"
+rustls = { version = "0.23.27", default-features = false, optional = true }
+tokio = { version = "1.47", default-features = false, features = ["time"] }
+url = "2.5.4"
+wslib-secret = { path = "../wslib-secret", version = "0.1.1", registry = "wired-square" }
+
+[dev-dependencies]
+base64 = "0.23"
+rustls = { version = "0.23.27", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1.47", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false }
+wslib-tls = { path = "../wslib-tls", version = "0.3", registry = "wired-square", features = ["testing"] }

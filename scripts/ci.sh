@@ -3,8 +3,8 @@
 # Everyday: workspace-wide cheap gates, then per-crate checks on crates changed
 # since their last release tag plus their reverse dependencies. --tag: every crate,
 # once per clean commit. A crate whose inputs already passed in this mode is
-# skipped; --no-cache reruns it. --postgres also runs wslib-auth's and
-# wslib-db-postgres's Postgres tests, TLS included, against a throwaway Docker container.
+# skipped; --no-cache reruns it. --postgres also runs the Postgres tests of wslib-auth,
+# wslib-auth-email and wslib-db-postgres, TLS included, against a throwaway Docker container.
 #
 #   scripts/ci.sh [--tag] [--no-cache] [--dry-run] [--postgres]
 set -euo pipefail
@@ -434,7 +434,7 @@ while read -r crate key <&3; do
 done 3<<<"$pending"
 
 if $postgres; then
-  step "wslib-auth and wslib-db-postgres against PostgreSQL"
+  step "wslib-auth, wslib-auth-email and wslib-db-postgres against PostgreSQL"
   postgres_container=wslib-ci-postgres-$$
   password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   # TLS on with the image's self-signed snakeoil certificate.
@@ -449,7 +449,9 @@ if $postgres; then
   port=$(docker port "$postgres_container" 5432/tcp | sed -n '1s/.*://p')
   export WSLIB_TEST_POSTGRES_URL="postgres://postgres:$password@127.0.0.1:$port/postgres"
   export WSLIB_TEST_POSTGRES_TLS_URL=$WSLIB_TEST_POSTGRES_URL
-  cargo test -p wslib-auth --features postgres --locked
+  for crate in wslib-auth wslib-auth-email; do
+    cargo test -p "$crate" --features postgres --locked
+  done
   cargo test -p wslib-db-postgres --locked
   cargo test -p wslib-db-postgres --features tls-ring --locked
 fi

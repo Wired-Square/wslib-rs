@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.4
+
+- A proxied restore made while a capture or restore runs is refused before
+  its bundle is opened, so it no longer waits out a key derivation, holding
+  the derivation permit, to be refused. A bundle that would not open is now
+  refused as busy (409) rather than as unopenable while one runs.
+
 ## 0.3.3
 
 - On wslib-appliance-core 0.2.3.

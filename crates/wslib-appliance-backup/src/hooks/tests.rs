@@ -720,13 +720,16 @@ async fn a_proxied_take_or_restore_is_refused_while_the_hooks_capture_runs() {
     .await;
     let first = tokio::spawn(app.hook("POST", "/v1/backup/capture").send());
     held.0.notified().await;
-    let restore = json!({
-        "passphrase": PASSPHRASE, "bundle": bundle,
-        "sections": { "app": ["gauges"] }
-    });
+    let restore = |bundle: &str| {
+        json!({
+            "passphrase": PASSPHRASE, "bundle": bundle,
+            "sections": { "app": ["gauges"] }
+        })
+    };
     for (path, body) in [
         ("/api/backup", take_body()),
-        ("/api/backup/restore", restore),
+        ("/api/backup/restore", restore(&bundle)),
+        ("/api/backup/restore", restore("{}")),
     ] {
         let refused = proxied(&app, path, &fresh(Role::Admin), body).send();
         let refused = tokio::time::timeout(std::time::Duration::from_secs(5), refused)
@@ -888,11 +891,13 @@ mod socket {
         stream
     }
 
+    /// A backstop against a hang, not a measure: an answer may carry a seal,
+    /// whose key derivation takes seconds in an unoptimised build.
     async fn status_line(stream: &mut UnixStream) -> String {
         let mut line = [0; 12];
-        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut line))
+        tokio::time::timeout(Duration::from_secs(60), stream.read_exact(&mut line))
             .await
-            .expect("answered before the body is read")
+            .expect("answered")
             .unwrap();
         String::from_utf8_lossy(&line).into_owned()
     }

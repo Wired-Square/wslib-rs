@@ -668,9 +668,11 @@ pub(crate) struct Turn {
     _held: OwnedSemaphorePermit,
 }
 
+const CAPTURING_OR_RESTORING: &str = "capturing or restoring its sections";
+
 impl Turn {
     pub(crate) fn take<S, H>(engine: &Engine<S, H>) -> Result<Self, ApiError> {
-        let _held = try_take(&engine.busy, "capturing or restoring its sections")?;
+        let _held = try_take(&engine.busy, CAPTURING_OR_RESTORING)?;
         Ok(Self { _held })
     }
 }
@@ -679,6 +681,11 @@ impl Turn {
 /// once its caller is proved and its file opened.
 trait Holds: Sized + Send + 'static {
     fn hold<S, H>(engine: &Engine<S, H>) -> Result<Self, ApiError>;
+
+    /// Refuses as `hold` would, holding nothing.
+    fn free<S, H>(_: &Engine<S, H>) -> Result<(), ApiError> {
+        Ok(())
+    }
 }
 
 impl Holds for () {
@@ -691,17 +698,26 @@ impl Holds for Turn {
     fn hold<S, H>(engine: &Engine<S, H>) -> Result<Self, ApiError> {
         Self::take(engine)
     }
+
+    fn free<S, H>(engine: &Engine<S, H>) -> Result<(), ApiError> {
+        match engine.busy.available_permits() {
+            0 => Err(already(CAPTURING_OR_RESTORING)),
+            _ => Ok(()),
+        }
+    }
 }
 
 pub(crate) fn try_take(
     busy: &Arc<Semaphore>,
     doing: &str,
 ) -> Result<OwnedSemaphorePermit, ApiError> {
-    busy.clone().try_acquire_owned().map_err(|_| {
-        ApiError::Conflict(format!(
-            "this app is already {doing}; try again when it has finished"
-        ))
-    })
+    busy.clone().try_acquire_owned().map_err(|_| already(doing))
+}
+
+fn already(doing: &str) -> ApiError {
+    ApiError::Conflict(format!(
+        "this app is already {doing}; try again when it has finished"
+    ))
 }
 
 fn at<S, H, R>() -> Router<BackupsState<S, H>>
@@ -1034,6 +1050,9 @@ async fn restore<S: Sections, H: HostHalf, R: Caller, T: Holds>(
         .refuse_blocked(&app.store, &body.sections.app)
         .await?;
     caller.prove(&app, &reached, body.proof, "restore").await?;
+    // Before the key derivation, which a busy refusal would otherwise wait out
+    // while holding the one derivation permit.
+    T::free(&backups)?;
     let open = OpenBundle {
         passphrase: body.passphrase,
         bundle: body.bundle,

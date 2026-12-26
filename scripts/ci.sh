@@ -380,6 +380,17 @@ if grep -qx wslib-wiretap-gateway <<<"$todo"; then
   ! grep -E '^(ring|aws-lc-rs|openssl) ' <<<"$tree" || die "wslib-wiretap-gateway's client pulls in a TLS backend"
 fi
 
+# A configured broker needs no HTTP client, and the Supervisor is plain HTTP.
+if grep -qx wslib-homeassistant-mqtt <<<"$todo"; then
+  step "wslib-homeassistant-mqtt has no HTTP or TLS stack by default, and its supervisor no TLS"
+  tree=$(normal_tree wslib-homeassistant-mqtt --target all)
+  ! grep -E '^(reqwest|hyper|rustls|ring|aws-lc-rs) ' <<<"$tree" \
+    || die "wslib-homeassistant-mqtt's default build pulls in an HTTP or TLS stack"
+  tree=$(normal_tree wslib-homeassistant-mqtt --features supervisor --target all)
+  ! grep -E '^(rustls|ring|aws-lc-rs|openssl|native-tls) ' <<<"$tree" \
+    || die "wslib-homeassistant-mqtt's supervisor pulls in TLS"
+fi
+
 # gs_usb is the kernel's on Linux and nusb's elsewhere, never libusb's.
 if grep -qx wslib-can-gsusb <<<"$todo"; then
   step "wslib-can-gsusb has no libusb, and no nusb on Linux"

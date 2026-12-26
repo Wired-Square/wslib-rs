@@ -37,9 +37,13 @@ pub use lookup::{
     Answer, DnssecStatus, Ds, Lookup, LookupError, Mx, RecordType, Tlsa, Txt, present,
 };
 pub use name::{
-    HostnameError, IdnaError, normalise, public_suffix, registrable_domain, reverse_name,
-    reversed_labels, to_ascii, to_unicode, validate_hostname, validate_service_name,
+    HostnameError, normalise, reverse_name, reversed_labels, validate_hostname,
+    validate_service_name,
 };
+#[cfg(feature = "idna")]
+pub use name::{IdnaError, to_ascii, to_unicode};
+#[cfg(feature = "psl")]
+pub use name::{public_suffix, registrable_domain};
 #[cfg(feature = "hickory")]
 pub use public::{PUBLIC_RESOLVERS, PublicAnswer, PublicProbe, PublicResolver, probe_public};
 pub use resolver::{CnameChain, CnameChainError, DEFAULT_MAX_CNAME_HOPS, Resolver};

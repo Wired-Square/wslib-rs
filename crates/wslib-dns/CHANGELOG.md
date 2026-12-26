@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1
+
+- `idna` and `psl` are optional, behind features of the same names, both on
+  by default. With default features off, the crate has no dependencies; add
+  feature `idna` for `to_ascii`, `to_unicode` and `IdnaError`, and `psl` for
+  `public_suffix` and `registrable_domain`. `hickory` and `testing` turn on
+  `idna`.
+- `validate_service_name`'s docs say that one trailing dot is accepted, as
+  `validate_hostname`'s do.
+
 ## 0.3.0
 
 - `LookupError::Failed { why, source }`: the exchange or hickory failed,

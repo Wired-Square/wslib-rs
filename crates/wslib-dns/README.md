@@ -77,8 +77,9 @@ match dns.txt("_dmarc.example.com").await {
   `LookupError::Bogus`. Without validation, `Answer::dnssec` is `None` and
   nothing changes. `tlsa` and `ds` look up TLSA and DS records.
 - **Names**: `normalise`, `validate_hostname` (RFC 1035/1123) and
-  `validate_service_name` (which also allows `_`), `to_ascii`/`to_unicode`
-  (IDNA, UTS #46), `public_suffix` and `registrable_domain` (the Public Suffix
+  `validate_service_name` (which also allows `_`), both accepting one trailing
+  dot, `to_ascii`/`to_unicode` (feature `idna`; IDNA, UTS #46),
+  `public_suffix` and `registrable_domain` (feature `psl`; the Public Suffix
   List, ICANN and private sections, compiled in), and `reverse_name` for PTR
   and DNSBL names.
 
@@ -86,14 +87,17 @@ match dns.txt("_dmarc.example.com").await {
 
 | Feature   | Adds                                                      |
 | --------- | --------------------------------------------------------- |
-| `hickory` | `HickoryResolver` and `AuthoritativeResolver`, with tokio |
+| `idna`    | `to_ascii`, `to_unicode` and `IdnaError`; on by default   |
+| `psl`     | `public_suffix` and `registrable_domain`; on by default   |
+| `hickory` | `HickoryResolver` and `AuthoritativeResolver`, with tokio; turns on `idna` |
 | `dnssec-ring` | `HickoryOptions::validate`, with ring                 |
 | `dnssec-aws-lc-rs` | The same, with aws-lc-rs                         |
-| `testing` | `FakeResolver`                                            |
+| `testing` | `FakeResolver`; turns on `idna`                           |
 | `serde`   | `Serialize`/`Deserialize` on every public type            |
 
-None are on by default. No rustls provider is pulled in: hickory is built
-without TLS transports.
+With default features off the crate has no dependencies, and
+`LoggingResolver` records names normalised but not as A-labels. No rustls
+provider is pulled in: hickory is built without TLS transports.
 
 The Public Suffix List comes from the `psl` crate, which publishes the list as
 it changes. `cargo update -p psl` picks up a newer list.

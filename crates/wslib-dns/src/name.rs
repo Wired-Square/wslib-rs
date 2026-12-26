@@ -71,7 +71,8 @@ pub fn validate_hostname(name: &str) -> Result<(), HostnameError> {
 }
 
 /// As [`validate_hostname`], but labels may also contain `_`, as service names
-/// such as `_dmarc.example.com` and `s1._domainkey.example.com` do.
+/// such as `_dmarc.example.com` and `s1._domainkey.example.com` do. One
+/// trailing dot is allowed here too.
 pub fn validate_service_name(name: &str) -> Result<(), HostnameError> {
     validate(name, true)
 }
@@ -116,19 +117,23 @@ fn validate(name: &str, allow_underscore: bool) -> Result<(), HostnameError> {
 }
 
 /// A name that IDNA processing (UTS #46) rejected.
+#[cfg(feature = "idna")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdnaError(String);
 
+#[cfg(feature = "idna")]
 impl fmt::Display for IdnaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?} is not a valid internationalised name", self.0)
     }
 }
 
+#[cfg(feature = "idna")]
 impl std::error::Error for IdnaError {}
 
 /// The normalised A-label form of a name, converting any U-labels:
 /// `bücher.example` becomes `xn--bcher-kva.example`.
+#[cfg(feature = "idna")]
 pub fn to_ascii(name: &str) -> Result<String, IdnaError> {
     let name = normalise(name);
     idna::domain_to_ascii(&name).map_err(|_| IdnaError(name))
@@ -137,11 +142,16 @@ pub fn to_ascii(name: &str) -> Result<String, IdnaError> {
 /// The form a query is made and keyed in: A-labels where IDNA accepts the
 /// name, else just normalised, so the backend reports what's wrong with it.
 pub(crate) fn query_name(name: &str) -> String {
-    to_ascii(name).unwrap_or_else(|_| normalise(name))
+    #[cfg(feature = "idna")]
+    if let Ok(ascii) = to_ascii(name) {
+        return ascii;
+    }
+    normalise(name)
 }
 
 /// The U-label form of a name, for display. Labels that fail to decode are
 /// left as they were.
+#[cfg(feature = "idna")]
 pub fn to_unicode(name: &str) -> String {
     idna::domain_to_unicode(&normalise(name)).0
 }
@@ -149,6 +159,7 @@ pub fn to_unicode(name: &str) -> String {
 /// The public suffix of a name per the Public Suffix List, ICANN and private
 /// sections both: `com.au` for `mail.example.com.au`. A TLD missing from the
 /// list counts as a suffix, per the list's default rule.
+#[cfg(feature = "psl")]
 pub fn public_suffix(name: &str) -> Option<String> {
     let name = normalise(name);
     let suffix = psl::suffix(name.as_bytes())?;
@@ -159,6 +170,7 @@ pub fn public_suffix(name: &str) -> Option<String> {
 
 /// The registrable domain, DMARC's organisational domain (RFC 7489 §3.2): the
 /// public suffix plus one label. `None` when the name is itself a suffix.
+#[cfg(feature = "psl")]
 pub fn registrable_domain(name: &str) -> Option<String> {
     let name = normalise(name);
     let domain = psl::domain(name.as_bytes())?;
@@ -266,6 +278,17 @@ mod tests {
     }
 
     #[test]
+    fn one_trailing_dot_is_allowed_and_a_second_is_an_empty_label() {
+        for validate in [validate_hostname, validate_service_name] {
+            assert_eq!(validate("example.com."), Ok(()));
+            assert_eq!(
+                validate("example.com.."),
+                Err(HostnameError::EmptyLabel { index: 2 })
+            );
+        }
+    }
+
+    #[test]
     fn underscores_are_allowed_only_in_service_names() {
         assert_eq!(validate_service_name("_dmarc.example.com"), Ok(()));
         assert_eq!(validate_service_name("s1._domainkey.example.com"), Ok(()));
@@ -278,6 +301,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "idna")]
     #[test]
     fn idna_converts_u_labels_both_ways() {
         assert_eq!(to_ascii("Bücher.Example").unwrap(), "xn--bcher-kva.example");
@@ -286,6 +310,7 @@ mod tests {
         assert!(to_ascii("xn--a.example").is_err());
     }
 
+    #[cfg(feature = "psl")]
     #[test]
     fn registrable_domain_follows_the_public_suffix_list() {
         assert_eq!(
@@ -307,6 +332,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "psl")]
     #[test]
     fn private_suffixes_count_as_suffixes() {
         assert_eq!(

@@ -12,7 +12,7 @@
 //! let bridge = Bridge::new(id("pump_house")).manufacturer("Example Maker");
 //! let shed = Device::new(id("shed"), "Shed")
 //!     .entity(Entity::new(id("lamp"), "Lamp", Light))
-//!     .entity(Entity::new(id("door"), "Door", BinarySensor::new().device_class("door")));
+//!     .entity(Entity::new(id("door"), "Door", BinarySensor::new().with_device_class("door")));
 //! let mut session = Session::builder(bridge, "pump-house", Endpoint::new("broker.lan", 1883)).build();
 //! loop {
 //!     match session.next().await {
@@ -53,9 +53,11 @@ pub use endpoint::{Endpoint, Resolve};
 pub use error::{ConnectError, ConnectErrorKind, PublishError, PublishErrorKind};
 pub use id::{Id, IdError};
 pub use model::{
-    Availability, BinarySensor, Device, Entity, EntityCategory, EnumSensor, Kind, Light, Sensor,
-    State,
+    Availability, BinarySensor, Component, Device, Entity, EntityCategory, EnumSensor, Kind, Light,
+    Sensor, State,
 };
 pub use session::{Command, Event, Session, SessionBuilder};
 #[cfg(feature = "supervisor")]
 pub use supervisor::{Supervisor, SupervisorError, SupervisorErrorKind};
+pub use wslib_backoff::Backoff;
+pub use wslib_secret::Secret;

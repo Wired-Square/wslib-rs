@@ -1,9 +1,10 @@
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 
 use rumqttc::{ConnectionError, StateError};
 
-type Cause = Box<dyn Error + Send + Sync>;
+type Cause = Arc<dyn Error + Send + Sync>;
 
 /// Why a connection attempt failed or a connection was lost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +41,7 @@ impl fmt::Display for ConnectErrorKind {
     }
 }
 
-/// A connection attempt that failed, or a connection lost.
+/// A connection attempt that failed, or a connection lost; its source is the innermost cause.
 #[derive(Debug)]
 pub struct ConnectError {
     kind: ConnectErrorKind,
@@ -48,35 +49,67 @@ pub struct ConnectError {
 }
 
 impl ConnectError {
-    pub(crate) fn resolve(cause: impl Error + Send + Sync + 'static) -> Self {
+    fn caused(kind: ConnectErrorKind, cause: Cause) -> Self {
         Self {
-            kind: ConnectErrorKind::Resolve,
-            cause: Some(Box::new(cause)),
+            kind,
+            cause: Some(cause),
         }
     }
 
-    pub(crate) fn connection(cause: ConnectionError) -> Self {
-        let kind = match &cause {
+    pub(crate) fn resolve(cause: Box<dyn Error + Send + Sync>) -> Self {
+        Self::caused(ConnectErrorKind::Resolve, cause.into())
+    }
+
+    pub(crate) fn connection(error: ConnectionError) -> Self {
+        use ConnectErrorKind::*;
+        match error {
             ConnectionError::NetworkTimeout | ConnectionError::FlushTimeout => {
-                ConnectErrorKind::Timeout
+                Self::caused(Timeout, Arc::new(error))
             }
             #[cfg(feature = "tls")]
-            ConnectionError::Tls(_) => ConnectErrorKind::Tls,
-            ConnectionError::ConnectionRefused(_) => ConnectErrorKind::Refused,
-            ConnectionError::MqttState(StateError::ConnectionAborted) => ConnectErrorKind::Closed,
-            ConnectionError::Io(_) | ConnectionError::MqttState(StateError::Io(_)) => {
-                ConnectErrorKind::Io
+            ConnectionError::Tls(tls) => Self::caused(Tls, tls_cause(tls)),
+            ConnectionError::ConnectionRefused(_) => Self::caused(Refused, Arc::new(error)),
+            ConnectionError::MqttState(StateError::ConnectionAborted) => {
+                Self::caused(Closed, Arc::new(StateError::ConnectionAborted))
             }
-            _ => ConnectErrorKind::Protocol,
-        };
-        Self {
-            kind,
-            cause: Some(Box::new(cause)),
+            ConnectionError::Io(io) | ConnectionError::MqttState(StateError::Io(io)) => {
+                Self::caused(Io, Arc::new(io))
+            }
+            ConnectionError::MqttState(StateError::Deserialization(codec)) => {
+                Self::caused(Protocol, Arc::new(codec))
+            }
+            ConnectionError::MqttState(state) => Self::caused(Protocol, Arc::new(state)),
+            other => Self::caused(Protocol, Arc::new(other)),
         }
     }
 
     pub fn kind(&self) -> ConnectErrorKind {
         self.kind
+    }
+}
+
+#[cfg(feature = "tls")]
+fn tls_cause(error: rumqttc::TlsError) -> Cause {
+    use rumqttc::TlsError;
+    match error {
+        TlsError::TLS(tls) => rustls_cause(tls),
+        TlsError::Io(io) => match io.downcast::<rustls::Error>() {
+            Ok(tls) => rustls_cause(tls),
+            Err(io) => Arc::new(io),
+        },
+        TlsError::Addr(addr) => Arc::new(addr),
+        TlsError::DNSName(name) => Arc::new(name),
+        TlsError::WebPki(webpki) => Arc::new(webpki),
+        other => Arc::new(other),
+    }
+}
+
+// `rustls::Error::Other` writes its inner error into its own text and hides it from `source()`.
+#[cfg(feature = "tls")]
+fn rustls_cause(error: rustls::Error) -> Cause {
+    match error {
+        rustls::Error::Other(rustls::OtherError(other)) => other,
+        error => Arc::new(error),
     }
 }
 
@@ -122,29 +155,37 @@ impl fmt::Display for PublishErrorKind {
     }
 }
 
-/// A message that was not queued.
+/// A message, subscription or unsubscription that was not queued.
 #[derive(Debug)]
 pub struct PublishError {
     kind: PublishErrorKind,
+    topic: String,
     cause: Option<rumqttc::ClientError>,
 }
 
 impl PublishError {
-    pub(crate) fn full(cause: rumqttc::ClientError) -> Self {
+    pub(crate) fn new(kind: PublishErrorKind, topic: String) -> Self {
         Self {
-            kind: PublishErrorKind::QueueFull,
+            kind,
+            topic,
+            cause: None,
+        }
+    }
+
+    pub(crate) fn full(topic: String, cause: rumqttc::ClientError) -> Self {
+        Self {
             cause: Some(cause),
+            ..Self::new(PublishErrorKind::QueueFull, topic)
         }
     }
 
     pub fn kind(&self) -> PublishErrorKind {
         self.kind
     }
-}
 
-impl From<PublishErrorKind> for PublishError {
-    fn from(kind: PublishErrorKind) -> Self {
-        Self { kind, cause: None }
+    /// The topic refused: the one published to, or the command topic subscribed to.
+    pub fn topic(&self) -> &str {
+        &self.topic
     }
 }
 

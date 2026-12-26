@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::error::Error;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
@@ -12,7 +13,7 @@ use wslib_backoff::Backoff;
 
 use crate::model::OFFLINE;
 use crate::{
-    Availability, Bridge, ConnectError, ConnectErrorKind, Device, Endpoint, Entity, Id,
+    Availability, Bridge, Component, ConnectError, ConnectErrorKind, Device, Endpoint, Id, Kind,
     PublishError, PublishErrorKind, Resolve, State,
 };
 
@@ -22,6 +23,7 @@ const DEFAULT_QUEUE: usize = 1024;
 
 type Boxed<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 type Polled = (EventLoop, Result<rumqttc::Event, ConnectionError>);
+type Resolved = Result<Endpoint, Box<dyn Error + Send + Sync>>;
 
 /// What the session has to tell its consumer, one per [`Session::next`].
 #[derive(Debug)]
@@ -61,9 +63,20 @@ impl Command {
     }
 }
 
-enum Step<E> {
+trait ErasedResolve: Send {
+    fn resolve(&mut self) -> Boxed<Resolved>;
+}
+
+impl<R: Resolve> ErasedResolve for R {
+    fn resolve(&mut self) -> Boxed<Resolved> {
+        let resolving = Resolve::resolve(self);
+        Box::pin(async move { resolving.await.map_err(Into::into) })
+    }
+}
+
+enum Step {
     Waiting(Boxed<EventLoop>),
-    Resolving(Boxed<(EventLoop, Result<Endpoint, E>)>),
+    Resolving(Boxed<(EventLoop, Resolved)>),
     Polling(Boxed<Polled>),
 }
 
@@ -72,34 +85,36 @@ enum Step<E> {
 /// [`next`](Self::next) drives the connection, and reconnects with backoff after a failure,
 /// asking the resolver again each time. Each publishing call queues its messages and refuses
 /// while there is no connection.
-pub struct Session<R: Resolve> {
+pub struct Session {
     bridge: Bridge,
     client_id: String,
-    resolver: R,
+    resolver: Box<dyn ErasedResolve>,
     client: AsyncClient,
-    step: Step<R::Error>,
+    step: Step,
+    endpoint: Option<Endpoint>,
     connected: bool,
     commands: HashMap<String, (Id, Id)>,
+    shared_state: HashSet<Id>,
     backoff: Backoff,
     #[cfg(feature = "tls")]
     tls: Option<TlsConfig>,
 }
 
 #[cfg(feature = "tls")]
-type TlsConfig = std::sync::Arc<rumqttc::tokio_rustls::rustls::ClientConfig>;
+type TlsConfig = std::sync::Arc<rustls::ClientConfig>;
 
 /// A [`Session`] being configured.
-pub struct SessionBuilder<R> {
+pub struct SessionBuilder {
     bridge: Bridge,
     client_id: String,
-    resolver: R,
+    resolver: Box<dyn ErasedResolve>,
     queue: usize,
     backoff: Backoff,
     #[cfg(feature = "tls")]
     tls: Option<TlsConfig>,
 }
 
-impl<R: Resolve> SessionBuilder<R> {
+impl SessionBuilder {
     /// How many messages may wait to be sent; 1024 by default, and at least 1.
     pub fn queue(mut self, capacity: usize) -> Self {
         self.queue = capacity.max(1);
@@ -120,7 +135,7 @@ impl<R: Resolve> SessionBuilder<R> {
     }
 
     /// The session, which does nothing until it is first polled.
-    pub fn build(self) -> Session<R> {
+    pub fn build(self) -> Session {
         let (client, eventloop) =
             AsyncClient::new(MqttOptions::new(&self.client_id, "", 0), self.queue);
         Session {
@@ -129,8 +144,10 @@ impl<R: Resolve> SessionBuilder<R> {
             resolver: self.resolver,
             client,
             step: Step::Waiting(Box::pin(std::future::ready(eventloop))),
+            endpoint: None,
             connected: false,
             commands: HashMap::new(),
+            shared_state: HashSet::new(),
             backoff: self.backoff,
             #[cfg(feature = "tls")]
             tls: self.tls,
@@ -138,14 +155,18 @@ impl<R: Resolve> SessionBuilder<R> {
     }
 }
 
-impl<R: Resolve> Session<R> {
+impl Session {
     /// `client_id` is what the broker knows the session by: MQTT 3.1.1 brokers need
     /// accept no more than 23 characters of `[0-9a-zA-Z]`.
-    pub fn builder(bridge: Bridge, client_id: impl Into<String>, resolver: R) -> SessionBuilder<R> {
+    pub fn builder(
+        bridge: Bridge,
+        client_id: impl Into<String>,
+        resolver: impl Resolve,
+    ) -> SessionBuilder {
         SessionBuilder {
             bridge,
             client_id: client_id.into(),
-            resolver,
+            resolver: Box::new(resolver),
             queue: DEFAULT_QUEUE,
             backoff: Backoff::default(),
             #[cfg(feature = "tls")]
@@ -163,6 +184,11 @@ impl<R: Resolve> Session<R> {
         self.connected
     }
 
+    /// The broker connected to, from its `Event::Connected` until the connection is lost.
+    pub fn endpoint(&self) -> Option<&Endpoint> {
+        self.endpoint.as_ref().filter(|_| self.connected)
+    }
+
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Event> {
         loop {
             match &mut self.step {
@@ -176,10 +202,11 @@ impl<R: Resolve> Session<R> {
                     let (mut eventloop, resolved) = ready!(resolving.as_mut().poll(cx));
                     match resolved
                         .map_err(ConnectError::resolve)
-                        .and_then(|endpoint| self.options(&endpoint))
+                        .and_then(|endpoint| Ok((self.options(&endpoint)?, endpoint)))
                     {
-                        Ok(options) => {
+                        Ok((options, endpoint)) => {
                             eventloop.mqtt_options = options;
+                            self.endpoint = Some(endpoint);
                             self.step = polling(eventloop);
                         }
                         Err(error) => return Poll::Ready(self.retry(eventloop, error)),
@@ -282,11 +309,11 @@ impl<R: Resolve> Session<R> {
 
     fn send(&self, topic: String, payload: impl Into<Vec<u8>>) -> Result<(), PublishError> {
         if !self.connected {
-            return Err(PublishErrorKind::NotConnected.into());
+            return Err(PublishError::new(PublishErrorKind::NotConnected, topic));
         }
         self.client
-            .try_publish(topic, QoS::AtLeastOnce, true, payload)
-            .map_err(PublishError::full)
+            .try_publish(topic.clone(), QoS::AtLeastOnce, true, payload)
+            .map_err(|cause| PublishError::full(topic, cause))
     }
 
     /// The bridge's availability, which every entity follows; its last will is `Offline`.
@@ -312,16 +339,26 @@ impl<R: Resolve> Session<R> {
     }
 
     /// The discovery config of every entity of `device`, and a subscription to each command
-    /// topic.
+    /// topic not yet subscribed to.
     pub fn publish_discovery(&mut self, device: &Device) -> Result<(), PublishError> {
+        if device.shared_state {
+            self.shared_state.insert(device.id.clone());
+        } else {
+            self.shared_state.remove(&device.id);
+        }
         for entity in &device.entities {
             let payload = self.bridge.discovery_payload(device, entity).to_string();
-            self.send(self.bridge.discovery_topic(&device.id, entity), payload)?;
+            let component = entity.kind.component();
+            self.send(
+                self.bridge
+                    .discovery_topic(&device.id, &entity.id, component),
+                payload,
+            )?;
             let topic = self.bridge.topics.command(&device.id, &entity.id);
-            if entity.kind.takes_commands() && !self.commands.contains_key(&topic) {
+            if matches!(entity.kind, Kind::Light(_)) && !self.commands.contains_key(&topic) {
                 self.client
                     .try_subscribe(&topic, QoS::AtLeastOnce)
-                    .map_err(PublishError::full)?;
+                    .map_err(|cause| PublishError::full(topic.clone(), cause))?;
                 self.commands
                     .insert(topic, (device.id.clone(), entity.id.clone()));
             }
@@ -336,8 +373,11 @@ impl<R: Resolve> Session<R> {
         entity: &Id,
         state: impl Into<State>,
     ) -> Result<(), PublishError> {
-        let payload = state.into().payload().ok_or(PublishErrorKind::NotFinite)?;
-        self.send(self.bridge.topics.entity_state(device, entity), payload)
+        let topic = self.bridge.topics.entity_state(device, entity);
+        match state.into().payload() {
+            Some(payload) => self.send(topic, payload),
+            None => Err(PublishError::new(PublishErrorKind::NotFinite, topic)),
+        }
     }
 
     /// The JSON state of a [`Device::shared_state`] device. An entity without a state or with
@@ -360,31 +400,41 @@ impl<R: Resolve> Session<R> {
         )
     }
 
-    /// Removes the entity from Home Assistant, and its retained state from the broker.
-    pub fn remove_entity(&mut self, device: &Device, entity: &Entity) -> Result<(), PublishError> {
-        self.send(self.bridge.discovery_topic(&device.id, entity), "")?;
-        if !device.shared_state {
-            self.send(self.bridge.topics.entity_state(&device.id, &entity.id), "")?;
+    /// Removes the entity from Home Assistant and stops its commands. Its retained state is
+    /// emptied too, unless this session last published its device's discovery with a shared
+    /// state.
+    pub fn remove_entity(
+        &mut self,
+        device: &Id,
+        entity: &Id,
+        component: Component,
+    ) -> Result<(), PublishError> {
+        self.send(self.bridge.discovery_topic(device, entity, component), "")?;
+        if !self.shared_state.contains(device) {
+            self.send(self.bridge.topics.entity_state(device, entity), "")?;
         }
-        self.forget_commands(&device.id, entity)
+        self.forget_command(device, entity)
     }
 
     /// Removes every entity of the device from Home Assistant, and every retained message the
     /// device has on the broker: discovery, state and availability.
     pub fn remove_device(&mut self, device: &Device) -> Result<(), PublishError> {
+        let id = &device.id;
         for entity in &device.entities {
-            self.send(self.bridge.discovery_topic(&device.id, entity), "")?;
+            let component = entity.kind.component();
+            self.send(self.bridge.discovery_topic(id, &entity.id, component), "")?;
         }
         if device.shared_state {
-            self.send(self.bridge.topics.device_state(&device.id), "")?;
+            self.send(self.bridge.topics.device_state(id), "")?;
         } else {
             for entity in &device.entities {
-                self.send(self.bridge.topics.entity_state(&device.id, &entity.id), "")?;
+                self.send(self.bridge.topics.entity_state(id, &entity.id), "")?;
             }
         }
-        self.send(self.bridge.topics.device_availability(&device.id), "")?;
+        self.send(self.bridge.topics.device_availability(id), "")?;
+        self.shared_state.remove(id);
         for entity in &device.entities {
-            self.forget_commands(&device.id, entity)?;
+            self.forget_command(id, &entity.id)?;
         }
         Ok(())
     }
@@ -394,12 +444,12 @@ impl<R: Resolve> Session<R> {
         self.send(self.bridge.topics.bridge_availability(), "")
     }
 
-    fn forget_commands(&mut self, device: &Id, entity: &Entity) -> Result<(), PublishError> {
-        let topic = self.bridge.topics.command(device, &entity.id);
+    fn forget_command(&mut self, device: &Id, entity: &Id) -> Result<(), PublishError> {
+        let topic = self.bridge.topics.command(device, entity);
         if self.commands.remove(&topic).is_some() {
             self.client
-                .try_unsubscribe(topic)
-                .map_err(PublishError::full)?;
+                .try_unsubscribe(topic.clone())
+                .map_err(|cause| PublishError::full(topic, cause))?;
         }
         Ok(())
     }
@@ -427,7 +477,7 @@ impl<R: Resolve> Session<R> {
     }
 }
 
-fn polling<E>(mut eventloop: EventLoop) -> Step<E> {
+fn polling(mut eventloop: EventLoop) -> Step {
     Step::Polling(Box::pin(async move {
         let outcome = eventloop.poll().await;
         (eventloop, outcome)

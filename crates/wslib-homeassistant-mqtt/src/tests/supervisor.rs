@@ -137,6 +137,26 @@ async fn a_supervisor_that_does_not_answer_is_unreachable() {
 }
 
 #[tokio::test]
+async fn a_closure_resolver_can_return_the_supervisors_lookup() {
+    let mut broker = Broker::start().await;
+    let port = broker.endpoint().port;
+    let (mut supervisor, _) =
+        fake(200, offering(json!({ "host": "127.0.0.1", "port": port }))).await;
+    let asked = Arc::new(AtomicUsize::new(0));
+    let resolver = {
+        let asked = asked.clone();
+        move || {
+            asked.fetch_add(1, Ordering::SeqCst);
+            supervisor.resolve()
+        }
+    };
+    let mut session = session(resolver);
+    expect_connected(&mut session).await;
+    assert!(matches!(broker.next().await, Seen::Connected { .. }));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn a_session_connects_to_the_broker_the_supervisor_names() {
     let mut broker = Broker::start().await;
     let port = broker.endpoint().port;

@@ -66,13 +66,25 @@ impl Entity {
         }
     }
 
-    pub fn category(mut self, category: EntityCategory) -> Self {
+    pub fn with_category(mut self, category: EntityCategory) -> Self {
         self.category = Some(category);
         self
     }
 
     pub fn id(&self) -> &Id {
         &self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn kind(&self) -> &Kind {
+        &self.kind
+    }
+
+    pub fn category(&self) -> Option<EntityCategory> {
+        self.category
     }
 }
 
@@ -87,16 +99,31 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub(crate) fn component(&self) -> &'static str {
+    pub fn component(&self) -> Component {
         match self {
-            Self::Light(_) => "light",
-            Self::BinarySensor(_) => "binary_sensor",
-            Self::Sensor(_) | Self::EnumSensor(_) => "sensor",
+            Self::Light(_) => Component::Light,
+            Self::BinarySensor(_) => Component::BinarySensor,
+            Self::Sensor(_) | Self::EnumSensor(_) => Component::Sensor,
         }
     }
+}
 
-    pub(crate) fn takes_commands(&self) -> bool {
-        matches!(self, Self::Light(_))
+/// The discovery component an entity is filed under: `light`, `binary_sensor` or `sensor`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Component {
+    Light,
+    BinarySensor,
+    Sensor,
+}
+
+impl Component {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::BinarySensor => "binary_sensor",
+            Self::Sensor => "sensor",
+        }
     }
 }
 
@@ -116,9 +143,13 @@ impl BinarySensor {
     }
 
     /// Home Assistant's class for it, such as `door`, `lock` or `problem`.
-    pub fn device_class(mut self, class: impl Into<String>) -> Self {
+    pub fn with_device_class(mut self, class: impl Into<String>) -> Self {
         self.device_class = Some(class.into());
         self
+    }
+
+    pub fn device_class(&self) -> Option<&str> {
+        self.device_class.as_deref()
     }
 }
 
@@ -135,19 +166,31 @@ impl Sensor {
         Self::default()
     }
 
-    pub fn device_class(mut self, class: impl Into<String>) -> Self {
+    pub fn with_device_class(mut self, class: impl Into<String>) -> Self {
         self.device_class = Some(class.into());
         self
     }
 
-    pub fn unit(mut self, unit: impl Into<String>) -> Self {
+    pub fn with_unit(mut self, unit: impl Into<String>) -> Self {
         self.unit = Some(unit.into());
         self
     }
 
-    pub fn state_class(mut self, class: impl Into<String>) -> Self {
+    pub fn with_state_class(mut self, class: impl Into<String>) -> Self {
         self.state_class = Some(class.into());
         self
+    }
+
+    pub fn device_class(&self) -> Option<&str> {
+        self.device_class.as_deref()
+    }
+
+    pub fn unit(&self) -> Option<&str> {
+        self.unit.as_deref()
+    }
+
+    pub fn state_class(&self) -> Option<&str> {
+        self.state_class.as_deref()
     }
 }
 
@@ -162,6 +205,10 @@ impl EnumSensor {
         Self {
             options: options.into_iter().map(Into::into).collect(),
         }
+    }
+
+    pub fn options(&self) -> &[String] {
+        &self.options
     }
 }
 

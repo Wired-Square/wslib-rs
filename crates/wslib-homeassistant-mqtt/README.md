@@ -8,7 +8,7 @@ Assistant sends. On rumqttc (MQTT 3.1.1), whose types stay out of the API.
 let bridge = Bridge::new(Id::new("pump_house")?).manufacturer("Example Maker");
 let shed = Device::new(Id::new("shed")?, "Shed")
     .entity(Entity::new(Id::new("lamp")?, "Lamp", Light))
-    .entity(Entity::new(Id::new("door")?, "Door", BinarySensor::new().device_class("door")));
+    .entity(Entity::new(Id::new("door")?, "Door", BinarySensor::new().with_device_class("door")));
 let mut session = Session::builder(bridge, "pump-house", endpoint).build();
 loop {
     match session.next().await {
@@ -32,8 +32,11 @@ loop {
   a command topic), `BinarySensor` (with or without a `device_class`),
   `Sensor` (`unit_of_measurement`, `device_class` and `state_class`, each an
   optional string) or `EnumSensor` (`device_class: enum` and its `options`).
-  `Kind` is non-exhaustive, so kinds can be added. An `Id` is
-  `[A-Za-z0-9_-]+`, chosen by the app and kept across a rename.
+  `Kind` is non-exhaustive, so kinds can be added, and its `component()` is
+  the discovery `Component`. What each was given reads back through a
+  getter of that name; the builders it would clash with are `with_*`. An
+  `Id` is `[A-Za-z0-9_-]+`,
+  chosen by the app and kept across a rename.
 - **The topics.** `Bridge::new(base)` uses `Layout`: `<base>/availability`
   for the bridge, `<base>/<device>/availability`,
   `<base>/<device>/<entity>/state` and `/set`, node id `<base>_<device>`,
@@ -49,30 +52,43 @@ loop {
   non-finite number. `true` is `ON`, `false` is `OFF`.
 - **Availability.** Every entity follows both the bridge's topic and its
   device's, with `availability_mode: all`, `online` and `offline`. The
-  bridge's `offline` is the session's last will.
+  bridge's `offline` is the session's last will, and it is always set: a
+  connection dropped uncleanly leaves a retained `offline` on the bridge's
+  topic, even from an app that has published nothing.
 - **The session.** `Session::builder(bridge, client_id, resolver)` with
   `queue(capacity)` (1024), `backoff(..)` (wslib-backoff, 1 s to 30 s) and,
   with `tls`, `tls(&outbound)`. The consumer polls `next()` from its own
   task; it is cancel-safe, and nothing is spawned. Each event is `Connected`
   (each ConnAck), `Disconnected { error, retry_in }` (each failed attempt or
-  lost connection, typed by `ConnectErrorKind`, the cause as `source()`) or
-  `Command` (the device and entity ids, the payload, whether it was
-  retained). The resolver is asked before every connect: an `Endpoint`, a
-  closure returning a future of one, or `Supervisor`.
+  lost connection, typed by `ConnectErrorKind`, the innermost cause as
+  `source()`) or `Command` (the device and entity ids, the payload, whether
+  it was retained). Render a `ConnectError` with `wslib_error::Chain`, which
+  writes each layer once. The resolver is asked before every connect: an
+  `Endpoint`, a closure returning a future of one, or `Supervisor`. The
+  future borrows nothing, so a closure may return another resolver's.
+  `endpoint()` is the broker connected to. `Secret` and `Backoff` are
+  re-exported.
 - **Publishing.** Every message is retained at QoS 1 and refused with a
-  typed `PublishError` when it cannot be queued: `NotConnected` or
-  `QueueFull`. The session never echoes a command to state and never
-  republishes by itself: at `Connected`, publish discovery, then
-  availability, then state. `remove_entity` and `remove_device` empty the
-  discovery configs and the retained state and availability;
-  `clear_bridge` empties the bridge's availability. `close()` disconnects
+  typed `PublishError`, naming its topic, when it cannot be queued:
+  `NotConnected` or `QueueFull`. The session never echoes a command to
+  state and never republishes by itself: at `Connected`, publish discovery,
+  then availability, then state. `remove_entity(device, entity, component)`
+  takes ids alone, so an entity gone from the app's config is still
+  removed; it empties the discovery config and the entity's retained state,
+  unless the session published the device with a shared state, and stops
+  its commands. `remove_device` empties every config of the device and its
+  retained state and availability; `clear_bridge` empties the bridge's
+  availability. `close()` disconnects
   cleanly, so no last will is sent, after what was queued, and returns when
   the broker closes the connection.
 - **Features.**
   - `tls`: a broker on TLS, verified through the app's
     `wslib_tls::Outbound` on its own provider and `Trust`. A refused
     certificate reaches `wslib_tls::cause` through `source()`. A TLS
-    endpoint for a session given none is `TlsUnavailable`.
+    endpoint for a session given none is `TlsUnavailable`. It brings
+    wslib-tls into the build, and through it the crypto crates, and
+    rumqttc's rustls-webpki 0.102, which builds the `ring` crate; `ring`
+    there is not a rustls provider, and the app still installs its own.
   - `supervisor`: `Supervisor::new(Supervisor::URL, token)` and
     `mqtt_service()`, the Supervisor's `GET /services/mqtt` over plain HTTP,
     callable without a session. An error status is `None`; a `port` may be
@@ -82,8 +98,10 @@ loop {
   - `testing`: `testing::Broker`, a loopback broker recording each
     connect (client id, credentials, will), publish (topic, payload,
     retained) and subscription, sending a command and dropping every
-    connection. With `tls`, `Broker::start_tls(provider)` serves a test
-    authority's certificate, and `outbound()` trusts it.
+    connection. `Broker::start_refusing()` refuses every CONNECT with a
+    return code. With `tls`, `Broker::start_tls(provider)` takes the rustls
+    provider `wslib_tls::Outbound::new` takes, serves a test authority's
+    certificate, and `outbound()` trusts it.
 
 ## What isn't
 

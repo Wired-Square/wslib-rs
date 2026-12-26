@@ -26,9 +26,16 @@ impl Endpoint {
         }
     }
 
-    pub fn credentials(mut self, username: impl Into<String>, password: Secret) -> Self {
+    pub fn credentials(self, username: impl Into<String>, password: Secret) -> Self {
+        Self {
+            password: Some(password),
+            ..self.username(username)
+        }
+    }
+
+    /// A user name with no password, as MQTT allows.
+    pub fn username(mut self, username: impl Into<String>) -> Self {
         self.username = Some(username.into());
-        self.password = Some(password);
         self
     }
 
@@ -41,16 +48,21 @@ impl Endpoint {
 /// Where the broker is, asked again before every connect.
 ///
 /// An [`Endpoint`] is always itself; a closure returning a future of one is asked each time.
+/// The future borrows nothing from the resolver, so a closure can return another resolver's.
 pub trait Resolve: Send + 'static {
     type Error: Error + Send + Sync + 'static;
 
-    fn resolve(&mut self) -> impl Future<Output = Result<Endpoint, Self::Error>> + Send + 'static;
+    fn resolve(
+        &mut self,
+    ) -> impl Future<Output = Result<Endpoint, Self::Error>> + Send + 'static + use<Self>;
 }
 
 impl Resolve for Endpoint {
     type Error = Infallible;
 
-    fn resolve(&mut self) -> impl Future<Output = Result<Endpoint, Infallible>> + Send + 'static {
+    fn resolve(
+        &mut self,
+    ) -> impl Future<Output = Result<Endpoint, Infallible>> + Send + 'static + use<> {
         std::future::ready(Ok(self.clone()))
     }
 }
@@ -63,7 +75,9 @@ where
 {
     type Error = E;
 
-    fn resolve(&mut self) -> impl Future<Output = Result<Endpoint, E>> + Send + 'static {
+    fn resolve(
+        &mut self,
+    ) -> impl Future<Output = Result<Endpoint, E>> + Send + 'static + use<F, Fut, E> {
         self()
     }
 }

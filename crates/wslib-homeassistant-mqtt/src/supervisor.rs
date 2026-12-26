@@ -73,7 +73,7 @@ impl Resolve for Supervisor {
 
     fn resolve(
         &mut self,
-    ) -> impl Future<Output = Result<Endpoint, SupervisorError>> + Send + 'static {
+    ) -> impl Future<Output = Result<Endpoint, SupervisorError>> + Send + 'static + use<> {
         let supervisor = self.clone();
         async move {
             supervisor

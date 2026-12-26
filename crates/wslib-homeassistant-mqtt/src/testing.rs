@@ -80,16 +80,20 @@ pub struct Broker {
 
 impl Broker {
     pub async fn start() -> Self {
-        Self::listen(None).await
+        Self::listen(None, ConnectReturnCode::Success).await
+    }
+
+    /// A broker that records each CONNECT and refuses it with "bad user name or password".
+    pub async fn start_refusing() -> Self {
+        Self::listen(None, ConnectReturnCode::BadUserNamePassword).await
     }
 
     /// A broker on TLS, presenting a certificate for `127.0.0.1` from a test authority that
     /// [`outbound`](Self::outbound) trusts.
     #[cfg(feature = "tls")]
-    pub async fn start_tls(
-        provider: Arc<rumqttc::tokio_rustls::rustls::crypto::CryptoProvider>,
-    ) -> Self {
-        use rumqttc::tokio_rustls::{TlsAcceptor, rustls::ServerConfig};
+    pub async fn start_tls(provider: Arc<rustls::crypto::CryptoProvider>) -> Self {
+        use rumqttc::tokio_rustls::TlsAcceptor;
+        use rustls::ServerConfig;
 
         let authority = wslib_tls::testing::Authority::new(provider.clone(), "MQTT test authority");
         let pair = authority.sign(&["127.0.0.1"]);
@@ -102,12 +106,13 @@ impl Broker {
         let mut trust = wslib_tls::Trust::default();
         trust.anchor(&authority.certificate).expect("an authority");
         let outbound = wslib_tls::Outbound::new(provider, trust).expect("a TLS client");
-        let mut broker = Self::listen(Some(TlsAcceptor::from(Arc::new(config)))).await;
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let mut broker = Self::listen(Some(acceptor), ConnectReturnCode::Success).await;
         broker.outbound = Some(Arc::new(outbound));
         broker
     }
 
-    async fn listen(tls: Option<Acceptor>) -> Self {
+    async fn listen(tls: Option<Acceptor>, answer: ConnectReturnCode) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a loopback port");
@@ -120,7 +125,8 @@ impl Broker {
             tokio::spawn(async move {
                 while let Ok((stream, _)) = listener.accept().await {
                     let control = register(&connections);
-                    tokio::spawn(connection(stream, tls.clone(), seen_tx.clone(), control));
+                    let seen = seen_tx.clone();
+                    tokio::spawn(connection(stream, tls.clone(), answer, seen, control));
                 }
             })
         };
@@ -233,15 +239,16 @@ enum Acceptor {}
 async fn connection(
     stream: tokio::net::TcpStream,
     tls: Option<Acceptor>,
+    answer: ConnectReturnCode,
     seen: mpsc::UnboundedSender<Seen>,
     control: mpsc::UnboundedReceiver<Control>,
 ) {
     match tls {
-        None => serve(stream, seen, control).await,
+        None => serve(stream, answer, seen, control).await,
         #[cfg(feature = "tls")]
         Some(tls) => {
             if let Ok(stream) = tls.accept(stream).await {
-                serve(stream, seen, control).await;
+                serve(stream, answer, seen, control).await;
             }
         }
         #[cfg(not(feature = "tls"))]
@@ -251,6 +258,7 @@ async fn connection(
 
 async fn serve(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    answer: ConnectReturnCode,
     seen: mpsc::UnboundedSender<Seen>,
     mut control: mpsc::UnboundedReceiver<Control>,
 ) {
@@ -285,20 +293,26 @@ async fn serve(
         let mut reply = BytesMut::new();
         let saw = match packet {
             Packet::Connect(connect) => {
-                ConnAck::new(ConnectReturnCode::Success, false)
+                ConnAck::new(answer, false)
                     .write(&mut reply)
                     .expect("a ConnAck");
                 let login = connect.login;
-                Some(Seen::Connected {
+                let connected = Seen::Connected {
                     client_id: connect.client_id,
                     username: login.as_ref().map(|l| l.username.clone()),
-                    password: login.map(|l| l.password),
+                    password: login.map(|l| l.password).filter(|p| !p.is_empty()),
                     will: connect.last_will.map(|will| Message {
                         topic: will.topic,
                         payload: will.message.to_vec(),
                         retained: will.retain,
                     }),
-                })
+                };
+                if answer != ConnectReturnCode::Success {
+                    let _ = seen.send(connected);
+                    let _ = stream.write_all(&reply).await;
+                    return;
+                }
+                Some(connected)
             }
             Packet::Publish(publish) => {
                 if publish.qos == QoS::AtLeastOnce {

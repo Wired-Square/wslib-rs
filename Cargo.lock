@@ -8961,6 +8961,8 @@ dependencies = [
  "serde_json",
  "tokio",
  "wslib-backoff",
+ "wslib-crypto",
+ "wslib-error",
  "wslib-secret",
  "wslib-tls",
 ]

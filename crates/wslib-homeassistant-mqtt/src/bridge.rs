@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use crate::model::{OFF, OFFLINE, ON, ONLINE};
-use crate::{Device, Entity, Id, Kind, State};
+use crate::{Component, Device, Entity, Id, Kind, State};
 
 /// Where everything is published and what Home Assistant keys it by. [`Layout`] is the
 /// default; an app reproducing a layout it already has live implements its own.
@@ -111,9 +111,9 @@ impl Bridge {
         self
     }
 
-    pub(crate) fn discovery_topic(&self, device: &Id, entity: &Entity) -> String {
+    pub(crate) fn discovery_topic(&self, device: &Id, entity: &Id, component: Component) -> String {
         self.topics
-            .discovery(&self.prefix, entity.kind.component(), device, &entity.id)
+            .discovery(&self.prefix, component.as_str(), device, entity)
     }
 
     /// The retained discovery config for one of `device`'s entities.

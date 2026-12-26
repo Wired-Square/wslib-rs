@@ -17,8 +17,8 @@ testing = []
 
 [dependencies]
 wslib-error = { path = "../wslib-error", version = "0.1", registry = "wired-square" }
-thiserror = "2"
-tokio = { version = "1.47", default-features = false, features = ["macros", "rt-multi-thread", "signal", "time"] }
+thiserror = "2.0.8"
+tokio = { version = "1.53.3", default-features = false, features = ["macros", "rt-multi-thread", "signal", "time"] }
 tokio-util = { version = "0.7.19", default-features = false }
 tracing = "0.1.41"
 
@@ -48,7 +48,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
-tokio = { version = "1.47", features = ["macros", "rt", "time"] }
+tokio = { version = "1.53.3", features = ["macros", "rt", "time"] }
 wslib-telemetry = { version = "0.1.9", path = "../wslib-telemetry", registry = "wired-square", default-features = false, features = ["setup-core"] }
 
 # The DACL read-backs.

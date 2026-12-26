@@ -13,8 +13,8 @@ publish = ["wired-square"]
 # A desktop app takes this crate alone, or the facade with only `client`, so
 # nothing here may bring in axum, sqlx or rustls; scripts/ci.sh checks.
 [target.'cfg(windows)'.dependencies]
-thiserror = "2"
-tokio = { version = "1.47", features = ["net", "time"] }
+thiserror = "2.0.8"
+tokio = { version = "1.53.3", features = ["net", "time"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -23,5 +23,5 @@ windows-sys = { version = "0.61.2", features = [
 wslib-host = { path = "../wslib-host", version = "0.1.1", registry = "wired-square" }
 
 [target.'cfg(windows)'.dev-dependencies]
-tokio = { version = "1.47", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Security_Authorization", "Win32_System_Threading"] }

@@ -20,13 +20,13 @@ fastrand = "2.0"
 lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1"] }
 percent-encoding = "2.3.1"
 rustls = { version = "0.23.27", default-features = false, optional = true }
-tokio = { version = "1.47", default-features = false, features = ["time"] }
+tokio = { version = "1.53.3", default-features = false, features = ["time"] }
 url = "2.5.4"
 wslib-secret = { path = "../wslib-secret", version = "0.1.1", registry = "wired-square" }
 
 [dev-dependencies]
 base64 = "0.23"
 rustls = { version = "0.23.27", default-features = false, features = ["ring", "std"] }
-tokio = { version = "1.47", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio = { version = "1.53.3", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false }
 wslib-tls = { path = "../wslib-tls", version = "0.3", registry = "wired-square", features = ["testing"] }

@@ -23,4 +23,4 @@ wslib-auth = { path = "../wslib-auth", version = "0.1.6", registry = "wired-squa
 wslib-secret = { path = "../wslib-secret", version = "0.1.6", registry = "wired-square", features = ["token"] }
 
 [dev-dependencies]
-tokio = { version = "1.47", features = ["macros", "rt"] }
+tokio = { version = "1.53.3", features = ["macros", "rt"] }

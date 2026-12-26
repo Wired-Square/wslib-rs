@@ -16,8 +16,8 @@ chrono = { version = "0.4.39", default-features = false }
 getrandom = "0.3"
 sha2 = "0.10.9"
 subtle = { version = "2.5", default-features = false }
-thiserror = "2"
-tokio = { version = "1.47", default-features = false, features = ["rt"] }
+thiserror = "2.0.8"
+tokio = { version = "1.53.3", default-features = false, features = ["rt"] }
 tracing = "0.1.41"
 wslib-appliance-store = { path = "../wslib-appliance-store", version = "0.2", registry = "wired-square" }
 wslib-appliance-types = { path = "../wslib-appliance-types", version = "0.1.1", registry = "wired-square" }
@@ -29,6 +29,6 @@ wslib-secret = { path = "../wslib-secret", version = "0.1.1", registry = "wired-
 
 [dev-dependencies]
 tempfile = "3.10.1"
-tokio = { version = "1.47", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread", "time"] }
 wslib-auth-passkey = { path = "../wslib-auth-passkey", version = "0.1.0", registry = "wired-square", features = ["testing"] }
 wslib-db-sqlite = { path = "../wslib-db-sqlite", version = "0.3", registry = "wired-square" }

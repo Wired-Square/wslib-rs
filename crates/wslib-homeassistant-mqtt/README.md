@@ -63,8 +63,9 @@ loop {
   lost connection, typed by `ConnectErrorKind`, the innermost cause as
   `source()`) or `Command` (the device and entity ids, the payload, whether
   it was retained). Render a `ConnectError` with `wslib_error::Chain`, which
-  writes each layer once. The resolver is asked before every connect: an
-  `Endpoint`, a closure returning a future of one, or `Supervisor`. The
+  writes each layer once. A `Refused` connect's source is a `ConnectRefusal`,
+  the broker's CONNACK return code. The resolver is asked before every
+  connect: an `Endpoint`, a closure returning a future of one, or `Supervisor`. The
   future borrows nothing, so a closure may return another resolver's.
   `endpoint()` is the broker connected to. `Secret` and `Backoff` are
   re-exported.
@@ -77,10 +78,12 @@ loop {
   removed; it empties the discovery config and the entity's retained state,
   unless the session published the device with a shared state, and stops
   its commands. `remove_device` empties every config of the device and its
-  retained state and availability; `clear_bridge` empties the bridge's
-  availability. `close()` disconnects
-  cleanly, so no last will is sent, after what was queued, and returns when
-  the broker closes the connection.
+  retained state and availability, and the session forgets it: a
+  `remove_entity` for that device afterwards takes it as not sharing state,
+  and empties the entity's own state topic too. `clear_bridge` empties the
+  bridge's availability. `close()` disconnects cleanly, so no last will is
+  sent, after what was queued, and returns when the broker closes the
+  connection.
 - **Features.**
   - `tls`: a broker on TLS, verified through the app's
     `wslib_tls::Outbound` on its own provider and `Trust`. A refused

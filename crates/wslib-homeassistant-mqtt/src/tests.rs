@@ -497,7 +497,44 @@ async fn a_refused_connect_is_refused() {
     assert_eq!(error.kind(), ConnectErrorKind::Refused);
     assert!(matches!(broker.next().await, Seen::Connected { .. }));
     assert!(!session.is_connected());
-    rendered_with_each_layer_once(&error);
+    assert_eq!(
+        error
+            .source()
+            .and_then(|e| e.downcast_ref::<ConnectRefusal>()),
+        Some(&ConnectRefusal::BadUserNameOrPassword)
+    );
+    assert_eq!(
+        rendered_with_each_layer_once(&error),
+        "the MQTT broker refused the connection: bad user name or password"
+    );
+}
+
+#[test]
+fn every_refusal_code_is_its_own_cause() {
+    use rumqttc::{ConnectReturnCode as Code, ConnectionError};
+    for (code, refusal) in [
+        (
+            Code::RefusedProtocolVersion,
+            ConnectRefusal::UnacceptableProtocolVersion,
+        ),
+        (Code::BadClientId, ConnectRefusal::IdentifierRejected),
+        (Code::ServiceUnavailable, ConnectRefusal::ServerUnavailable),
+        (
+            Code::BadUserNamePassword,
+            ConnectRefusal::BadUserNameOrPassword,
+        ),
+        (Code::NotAuthorized, ConnectRefusal::NotAuthorised),
+    ] {
+        let error = ConnectError::connection(ConnectionError::ConnectionRefused(code));
+        assert_eq!(error.kind(), ConnectErrorKind::Refused);
+        assert_eq!(
+            error
+                .source()
+                .and_then(|e| e.downcast_ref::<ConnectRefusal>()),
+            Some(&refusal)
+        );
+        rendered_with_each_layer_once(&error);
+    }
 }
 
 #[tokio::test]

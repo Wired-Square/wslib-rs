@@ -14,7 +14,8 @@
   backoff, asking its resolver before each connect; the endpoint connected
   to is readable. `Endpoint` with credentials or a user name alone.
 - `ConnectError`'s source is the innermost typed cause, so
-  `wslib_error::Chain` writes each layer once.
+  `wslib_error::Chain` writes each layer once; a refused CONNECT's is a
+  `ConnectRefusal`, the broker's return code.
 - Discovery, bridge and device availability (the bridge's being the last
   will), state per entity or one JSON message per device, removal of an
   entity by its ids or of a device, and a clean close; a message that

@@ -50,7 +50,7 @@ mod tests;
 
 pub use bridge::{Bridge, Layout, Topics};
 pub use endpoint::{Endpoint, Resolve};
-pub use error::{ConnectError, ConnectErrorKind, PublishError, PublishErrorKind};
+pub use error::{ConnectError, ConnectErrorKind, ConnectRefusal, PublishError, PublishErrorKind};
 pub use id::{Id, IdError};
 pub use model::{
     Availability, BinarySensor, Component, Device, Entity, EntityCategory, EnumSensor, Kind, Light,

@@ -2,7 +2,7 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
-use rumqttc::{ConnectionError, StateError};
+use rumqttc::{ConnectReturnCode, ConnectionError, StateError};
 
 type Cause = Arc<dyn Error + Send + Sync>;
 
@@ -14,7 +14,7 @@ pub enum ConnectErrorKind {
     Resolve,
     /// The broker asks for TLS, and the session was given no `wslib_tls::Outbound`.
     TlsUnavailable,
-    /// The broker answered CONNECT with a refusal, such as bad credentials.
+    /// The broker answered CONNECT with a refusal; its [`ConnectRefusal`] is the source.
     Refused,
     Timeout,
     /// The handshake failed; `wslib_tls::cause` finds a refused certificate in the source.
@@ -68,7 +68,10 @@ impl ConnectError {
             }
             #[cfg(feature = "tls")]
             ConnectionError::Tls(tls) => Self::caused(Tls, tls_cause(tls)),
-            ConnectionError::ConnectionRefused(_) => Self::caused(Refused, Arc::new(error)),
+            ConnectionError::ConnectionRefused(code) => match ConnectRefusal::from_code(code) {
+                Some(refusal) => Self::caused(Refused, Arc::new(refusal)),
+                None => Self::caused(Protocol, Arc::new(error)),
+            },
             ConnectionError::MqttState(StateError::ConnectionAborted) => {
                 Self::caused(Closed, Arc::new(StateError::ConnectionAborted))
             }
@@ -132,6 +135,44 @@ impl Error for ConnectError {
             .map(|cause| cause as &(dyn Error + 'static))
     }
 }
+
+/// The MQTT 3.1.1 CONNACK return code a broker refused a CONNECT with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConnectRefusal {
+    UnacceptableProtocolVersion,
+    IdentifierRejected,
+    ServerUnavailable,
+    BadUserNameOrPassword,
+    NotAuthorised,
+}
+
+impl ConnectRefusal {
+    fn from_code(code: ConnectReturnCode) -> Option<Self> {
+        match code {
+            ConnectReturnCode::Success => None,
+            ConnectReturnCode::RefusedProtocolVersion => Some(Self::UnacceptableProtocolVersion),
+            ConnectReturnCode::BadClientId => Some(Self::IdentifierRejected),
+            ConnectReturnCode::ServiceUnavailable => Some(Self::ServerUnavailable),
+            ConnectReturnCode::BadUserNamePassword => Some(Self::BadUserNameOrPassword),
+            ConnectReturnCode::NotAuthorized => Some(Self::NotAuthorised),
+        }
+    }
+}
+
+impl fmt::Display for ConnectRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnacceptableProtocolVersion => "unacceptable protocol version",
+            Self::IdentifierRejected => "client id rejected",
+            Self::ServerUnavailable => "server unavailable",
+            Self::BadUserNameOrPassword => "bad user name or password",
+            Self::NotAuthorised => "not authorised",
+        })
+    }
+}
+
+impl Error for ConnectRefusal {}
 
 /// Why a message was not queued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

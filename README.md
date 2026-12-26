@@ -19,6 +19,7 @@ appliance chassis and every app beside it.
 | `wslib-appliance-types`  | An appliance's wire contract, shared by daemon and browser    |
 | `wslib-appliance-xtask`† | Packaging, CI gates, a stand-in console, signed app archives  |
 | `wslib-auth`             | Server-side sessions and their cookie, re-auth, attempts      |
+| `wslib-auth-email`       | Single-use email links: magic-link sign-in, address checks    |
 | `wslib-auth-oidc`        | OIDC ID-token checks against a cached, rotation-aware JWKS    |
 | `wslib-auth-passkey`     | WebAuthn passkey ceremonies, none attestation, ES256/EdDSA    |
 | `wslib-auth-password`    | Argon2id password hashes, a dummy verify, rehash, policy      |

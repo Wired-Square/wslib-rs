@@ -8443,6 +8443,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wslib-auth-email"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "getrandom 0.4.3",
+ "sqlx",
+ "tokio",
+ "wslib-auth",
+ "wslib-secret",
+]
+
+[[package]]
 name = "wslib-auth-oidc"
 version = "0.2.0"
 dependencies = [

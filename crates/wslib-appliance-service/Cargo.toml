@@ -17,8 +17,8 @@ testing = ["wslib-appliance-core/testing", "dep:serde_json", "dep:tempfile", "de
 axum = { version = "0.8.7", default-features = false }
 serde_json = { version = "1.0.85", optional = true }
 tempfile = { version = "3.10.1", optional = true }
-thiserror = "2"
-tokio = { version = "1.47", default-features = false, features = ["sync", "time"] }
+thiserror = "2.0.8"
+tokio = { version = "1.53.3", default-features = false, features = ["sync", "time"] }
 wslib-appliance-core = { path = "../wslib-appliance-core", version = "=0.2.3", registry = "wired-square" }
 wslib-appliance-store = { path = "../wslib-appliance-store", version = "0.2", registry = "wired-square" }
 wslib-appliance-types = { path = "../wslib-appliance-types", version = "0.1.1", registry = "wired-square" }
@@ -35,7 +35,7 @@ wslib-file-atomic = { path = "../wslib-file-atomic", version = "0.2", registry =
 rustls = { version = "0.23.27", default-features = false, features = ["ring"] }
 serde_json = "1.0.85"
 tempfile = "3.10.1"
-tokio = { version = "1.47", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+tokio = { version = "1.53.3", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 tracing = "0.1.41"
 wslib-appliance-core = { path = "../wslib-appliance-core", version = "=0.2.3", registry = "wired-square", features = ["testing"] }
 

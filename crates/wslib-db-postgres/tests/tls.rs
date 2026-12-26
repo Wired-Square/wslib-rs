@@ -15,7 +15,7 @@ async fn without_a_tls_feature_sslmode_require_is_refused_as_a_tls_error() {
     let url = format!("postgres://app@{}/app", listener.local_addr().unwrap());
     let refused = Database::connect(&config(&url, "require"), &[]).await;
     assert!(
-        matches!(&refused, Err(Error::Db(sqlx::Error::Tls(_)))),
+        matches!(&refused, Err(Error::Connect(sqlx::Error::Tls(_)))),
         "{refused:?}"
     );
 }
@@ -51,7 +51,7 @@ mod with_tls_ring {
         assert!(
             matches!(
                 &refused,
-                Err(Error::Db(sqlx::Error::Io(e)))
+                Err(Error::Connect(sqlx::Error::Io(e)))
                     if e.kind() == std::io::ErrorKind::InvalidData
                         && e.to_string().contains("UnknownIssuer")
             ),

@@ -70,9 +70,74 @@ async fn sqlx_refuses_libpqs_user_at_empty_host_form() {
 }
 
 #[tokio::test]
-async fn a_connect_that_fails_never_carries_the_password() {
-    let refused = Database::connect(&unreachable(), &[]).await.unwrap_err();
-    assert!(matches!(refused, Error::Db(_)), "{refused:?}");
+async fn a_url_of_another_scheme_is_refused_without_repeating_it() {
+    for url in [
+        format!("mysql://app:{PASSWORD}@127.0.0.1/app"),
+        format!("http://app:{PASSWORD}@127.0.0.1/app"),
+    ] {
+        let refused = Database::connect(&Config::new(Secret::new(url)), &[])
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, Error::Url(None)), "{refused:?}");
+        assert!(!rendered(&refused).contains(PASSWORD), "{refused:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_connection_fails_at_once_as_a_connect_error_without_the_password() {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let config = Config::new(Secret::new(format!(
+        "postgresql://app:{PASSWORD}@127.0.0.1:{port}/app"
+    )))
+    .acquire_timeout(Duration::from_secs(10));
+    let started = std::time::Instant::now();
+    let refused = Database::connect(&config, &[]).await.unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(
+        matches!(&refused, Error::Connect(sqlx::Error::Io(e))
+            if e.kind() == std::io::ErrorKind::ConnectionRefused),
+        "{refused:?}"
+    );
+    assert_eq!(refused.to_string(), "could not connect to the database");
+    assert!(!rendered(&refused).contains(PASSWORD), "{refused:?}");
+}
+
+#[tokio::test]
+async fn a_server_that_never_answers_is_a_connect_timeout() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("postgres://app@{}/app", silent.local_addr().unwrap());
+    let config = Config::new(Secret::new(url)).acquire_timeout(Duration::from_millis(200));
+    let refused = Database::connect_existing(&config, &[]).await.unwrap_err();
+    assert!(
+        matches!(&refused, Error::Connect(sqlx::Error::Io(e))
+            if e.kind() == std::io::ErrorKind::TimedOut),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_password_is_a_connect_error_carrying_the_servers_sqlstate() {
+    let Some(url) = common::server(common::URL) else {
+        return;
+    };
+    let (scheme, rest) = url.split_once("://").unwrap();
+    let (user_info, host) = rest.rsplit_once('@').unwrap();
+    let user = user_info.split(':').next().unwrap();
+    let wrong = format!("{scheme}://{user}:{PASSWORD}@{host}");
+    let refused = Database::connect(&Config::new(Secret::new(wrong)), &[])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, Error::Connect(sqlx::Error::Database(e))
+            if e.code().as_deref() == Some("28P01")),
+        "{refused:?}"
+    );
     assert!(!rendered(&refused).contains(PASSWORD), "{refused:?}");
 }
 

@@ -26,7 +26,7 @@
 use std::collections::BTreeMap;
 
 use sqlx::migrate::{MigrateError, Migration, Migrator};
-use sqlx::postgres::{PgConnection, PgPool};
+use sqlx::postgres::PgConnection;
 use sqlx::{Connection, Executor};
 
 use crate::Error;
@@ -105,8 +105,7 @@ fn is_plain_name(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-pub(crate) async fn verify(pool: &PgPool, chains: &[Chain]) -> Result<(), Error> {
-    let mut conn = pool.acquire().await?;
+pub(crate) async fn verify(conn: &mut PgConnection, chains: &[Chain]) -> Result<(), Error> {
     let mut tx = conn
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
@@ -131,8 +130,8 @@ pub(crate) async fn verify(pool: &PgPool, chains: &[Chain]) -> Result<(), Error>
     Ok(())
 }
 
-pub(crate) async fn apply(pool: &PgPool, chains: &[Chain]) -> Result<(), Error> {
-    let mut tx = pool.begin().await?;
+pub(crate) async fn apply(conn: &mut PgConnection, chains: &[Chain]) -> Result<(), Error> {
+    let mut tx = conn.begin().await?;
     let conn = &mut *tx;
     sqlx::query("SET LOCAL statement_timeout = 0")
         .execute(&mut *conn)

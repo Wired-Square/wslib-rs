@@ -24,13 +24,26 @@ db.close().await?;
 
 Queries use sqlx's runtime API (`sqlx::query`), never the `query!` macros.
 The crate re-exports `sqlx`, but `sqlx::migrate!` needs `sqlx` in the app's
-own manifest, pinned to the same version as this crate's.
+own manifest, pinned to the same version as this crate's and with `macros`:
+
+```toml
+sqlx = { version = "0.8.5", default-features = false, features = ["macros", "migrate", "postgres"] }
+```
+
+There is no helper for a unique violation; sqlx's own API tells it:
+`e.as_database_error().is_some_and(|e| e.is_unique_violation())`.
 
 ## Connecting
 
 - `Config::new(url)` takes a libpq-style URL as a `wslib_secret::Secret`.
   Neither `Config`'s `Debug` nor any `Error` carries it; a URL that does not
-  parse is `Url`.
+  parse, or whose scheme is not `postgres` or `postgresql`, is `Url`.
+- The first connection is made directly, within the acquire timeout, and does
+  the migrations or their check. A failure to make it is `Connect`, with
+  sqlx's error as its source at once: a refused connection is an I/O
+  `ConnectionRefused`, a wrong password carries SQLSTATE `28P01`, and the
+  timeout is an I/O `TimedOut`. The pool opens its own connections as they
+  are needed.
 - A unix socket with peer auth is
   `postgres:///app?host=/var/run/postgresql&user=app`. sqlx refuses libpq's
   `postgres://app@/app?host=…` as `Url`.
@@ -53,7 +66,7 @@ own manifest, pinned to the same version as this crate's.
 
 The default build has no TLS. The URL's `sslmode` chooses the mode, and
 `prefer`, sqlx's default, connects in plain text; `require`, `verify-ca` and
-`verify-full` fail with `Error::Db(sqlx::Error::Tls(_))`, "TLS upgrade
+`verify-full` fail with `Error::Connect(sqlx::Error::Tls(_))`, "TLS upgrade
 required by connect options but SQLx was built without TLS support enabled".
 
 | Feature    | What it turns on                                              |
@@ -61,7 +74,7 @@ required by connect options but SQLx was built without TLS support enabled".
 | `tls-ring` | rustls with ring, verifying against the system's root store   |
 
 `sslrootcert` in the URL adds a private CA. A certificate that fails to
-verify is `Error::Db(sqlx::Error::Io(_))`, of kind `InvalidData`, wrapping
+verify is `Error::Connect(sqlx::Error::Io(_))`, of kind `InvalidData`, wrapping
 rustls's error. sqlx 0.8 builds rustls with its own ring provider, not the
 process default.
 

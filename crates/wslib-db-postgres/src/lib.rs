@@ -17,8 +17,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::migrate::MigrateError;
-use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
-use sqlx::{Postgres, Transaction};
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions};
+use sqlx::{Connection, Postgres, Transaction};
 use wslib_secret::Secret;
 
 pub mod migrate;
@@ -41,8 +41,15 @@ pub enum Error {
     #[error("database query failed")]
     Db(#[from] sqlx::Error),
 
+    /// The URL does not parse, or, with no source, its scheme is not
+    /// `postgres` or `postgresql`.
     #[error("the database URL is not a Postgres URL")]
-    Url(#[source] sqlx::Error),
+    Url(#[source] Option<sqlx::Error>),
+
+    /// The first connection could not be made within the acquire timeout; a
+    /// timeout's source is an I/O error of kind `TimedOut`.
+    #[error("could not connect to the database")]
+    Connect(#[source] sqlx::Error),
 
     /// A migration of `chain` failed, an applied one was modified
     /// (`VersionMismatch`), or one applied is not in the chain (`VersionMissing`).
@@ -136,16 +143,33 @@ impl Config {
         }
     }
 
-    async fn pool(&self) -> Result<PgPool, Error> {
-        let mut options: PgConnectOptions = self.url.expose().parse().map_err(Error::Url)?;
+    fn connect_options(&self) -> Result<PgConnectOptions, Error> {
+        let url = self.url.expose();
+        let mut options: PgConnectOptions = url.parse().map_err(|e| Error::Url(Some(e)))?;
+        let scheme = url.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
+        if !matches!(scheme.as_deref(), Some("postgres" | "postgresql")) {
+            return Err(Error::Url(None));
+        }
         if let Some(timeout) = self.statement_timeout {
             options = options.options([("statement_timeout", timeout.as_millis())]);
         }
-        Ok(PgPoolOptions::new()
+        Ok(options)
+    }
+
+    // Not through the pool, whose connect retries a refused connection until
+    // the acquire timeout and then reports only the timeout.
+    async fn first_connection(&self, options: &PgConnectOptions) -> Result<PgConnection, Error> {
+        tokio::time::timeout(self.acquire_timeout, PgConnection::connect_with(options))
+            .await
+            .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
+            .map_err(Error::Connect)
+    }
+
+    fn pool(&self, options: PgConnectOptions) -> PgPool {
+        PgPoolOptions::new()
             .max_connections(self.max_connections)
             .acquire_timeout(self.acquire_timeout)
-            .connect_with(options)
-            .await?)
+            .connect_lazy_with(options)
     }
 }
 
@@ -190,15 +214,16 @@ impl Database {
 
     async fn connect_as(config: &Config, chains: &[Chain], schema: Schema) -> Result<Self, Error> {
         migrate::check_names(chains)?;
-        let pool = config.pool().await?;
+        let options = config.connect_options()?;
+        let mut first = config.first_connection(&options).await?;
         let ready = match schema {
-            Schema::Migrate => migrate::apply(&pool, chains).await,
-            Schema::Verify => migrate::verify(&pool, chains).await,
+            Schema::Migrate => migrate::apply(&mut first, chains).await,
+            Schema::Verify => migrate::verify(&mut first, chains).await,
         };
-        if let Err(e) = ready {
-            pool.close().await;
-            return Err(e);
-        }
+        // Its work is committed or rolled back either way.
+        first.close().await.ok();
+        ready?;
+        let pool = config.pool(options);
         let chain_versions = chains
             .iter()
             .filter_map(|chain| Some((chain.name().to_string(), chain.version()?)))

@@ -190,7 +190,8 @@ async fn two_sign_ins_racing_one_re_hash_both_take_their_code() {
     let held = store.begin().await.expect("a write lock");
     let release = async move {
         // Both re-hashes blocked on the lock, beside it: so both read the old hash.
-        let deadline = Instant::now() + Duration::from_secs(4);
+        // A backstop against a hang: two password verifications come first, seconds under load.
+        let deadline = Instant::now() + Duration::from_secs(60);
         let mut blocked_since = None;
         while blocked_since.is_none_or(|at: Instant| at.elapsed() < Duration::from_millis(100)) {
             assert!(Instant::now() < deadline, "the re-hashes never blocked");

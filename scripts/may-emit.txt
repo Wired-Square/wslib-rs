@@ -1,0 +1,21 @@
+wslib-telemetry  # the consumer's own tool
+wslib-cli  # exit::fail renders its own command's failure
+wslib-build-id  # prints cargo: directives for the build script that calls it
+# Debt: each comes off when its last tracing call or print goes.
+wslib-1password
+wslib-db-sqlite
+wslib-framelink
+wslib-http-error
+wslib-http-server
+wslib-mcp
+wslib-mcumgr
+wslib-serial-console
+wslib-service
+wslib-tasks
+wslib-tls
+wslib-appliance-auth
+wslib-appliance-backup
+wslib-appliance-config
+wslib-appliance-core
+wslib-appliance-https
+wslib-appliance-server

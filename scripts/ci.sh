@@ -204,6 +204,22 @@ step "No control socket reaches every rung"
 step "Format"
 cargo fmt --all --check
 
+# Clippy on lib targets alone leaves tests, examples, binaries and build scripts out.
+step "A library emits nothing unless scripts/may-emit.txt lets it"
+emitters=$({
+  jq -r '.packages[] | select(all(.targets[].kind[]; IN("bin", "test", "bench", "example", "custom-build")) | not)
+    | select(any(.dependencies[]; .kind == null and (.name | IN("tracing", "log")))) | .name' <<<"$metadata"
+  cargo clippy --workspace --lib --all-features --locked --message-format=json \
+    -- -A clippy::all -W clippy::print_stdout -W clippy::print_stderr \
+    | jq -r 'select(.message.code.code // "" | IN("clippy::print_stdout", "clippy::print_stderr"))
+      | .target.name | gsub("_"; "-")'
+} | sort -u)
+allowed=$(sed 's/#.*//; s/[[:space:]]//g; /^$/d' scripts/may-emit.txt | sort -u)
+refused=$(comm -23 <(echo "$emitters") <(echo "$allowed") | xargs)
+stale=$(comm -13 <(echo "$emitters") <(echo "$allowed") | xargs)
+[[ -z $refused ]] || die "a tracing or log dependency, or a print in library code: $refused"
+[[ -z $stale ]] || die "scripts/may-emit.txt lists crates that do not emit: $stale"
+
 if $all; then
   step "Docs"
   RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked

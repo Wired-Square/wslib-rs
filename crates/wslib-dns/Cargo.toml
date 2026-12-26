@@ -1,6 +1,6 @@
 [package]
 name = "wslib-dns"
-version = "0.3.0"
+version = "0.3.1"
 description = "DNS lookups that keep NXDOMAIN, NODATA, SERVFAIL, REFUSED and timeout apart, with hostname, IDNA and Public Suffix List helpers."
 readme = "README.md"
 edition.workspace = true
@@ -11,18 +11,22 @@ repository.workspace = true
 publish = ["wired-square"]
 
 [features]
-default = []
-hickory = ["dep:hickory-resolver", "dep:tokio"]
+default = ["idna", "psl"]
+# `to_ascii`, `to_unicode` and `IdnaError`, and the A-labels every resolver here queries.
+idna = ["dep:idna"]
+# `public_suffix` and `registrable_domain`.
+psl = ["dep:psl"]
+hickory = ["idna", "dep:hickory-resolver", "dep:tokio"]
 # DNSSEC validation, with the named crypto; the caller picks one.
 dnssec-ring = ["hickory", "__dnssec", "hickory-resolver/dnssec-ring"]
 dnssec-aws-lc-rs = ["hickory", "__dnssec", "hickory-resolver/dnssec-aws-lc-rs"]
 __dnssec = []
 serde = ["dep:serde"]
-testing = []
+testing = ["idna"]
 
 [dependencies]
-idna = "1.1"
-psl = "2.1"
+idna = { version = "1.1", optional = true }
+psl = { version = "2.1", optional = true }
 hickory-resolver = { version = "0.26.3", default-features = false, features = ["system-config", "tokio"], optional = true }
 serde = { version = "1.0.225", features = ["derive"], optional = true }
 tokio = { version = "1.47", default-features = false, features = ["io-util", "net", "time"], optional = true }

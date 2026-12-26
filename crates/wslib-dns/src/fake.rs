@@ -339,6 +339,7 @@ mod tests {
         assert_eq!(dns.total_queries(), 3);
     }
 
+    #[cfg(feature = "idna")]
     #[test]
     fn internationalised_names_are_queried_as_a_labels() {
         let dns = FakeResolver::new().with_txt("bücher.example", ["v=spf1 -all"]);

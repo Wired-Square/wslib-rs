@@ -59,6 +59,7 @@ appliance chassis and every app beside it.
 | `wslib-instruments`      | Blocking bench-instrument probes: a 121GW, a WiredReflow      |
 | `wslib-isotp`            | ISO-TP on CAN and CAN FD: codec, link, tap, detection, a peer |
 | `wslib-label`†           | Labels: text and QR codes, a printer trait, P-touch over USB  |
+| `wslib-mail-smtp`        | SMTP submission: a message, its envelope, the server's answer |
 | `wslib-mcp`              | Hosting layer for tools-only MCP servers over rmcp            |
 | `wslib-mcu-flash`        | ESP32 and STM32 flashing: tty lookup, images, six backends    |
 | `wslib-mcumgr`           | SMP (mcumgr): image upload, test and confirm, files, UDP, BLE |

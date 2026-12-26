@@ -8147,7 +8147,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "wslib-appliance-auth",
  "wslib-appliance-backup",
@@ -8186,7 +8186,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-backup"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "argon2",
  "axum",

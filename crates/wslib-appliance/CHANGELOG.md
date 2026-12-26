@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4
+
+- Pins `wslib-appliance-backup` at 0.3.4.
+
 ## 0.2.3
 
 - On wslib-appliance-core 0.2.3, and the backup, https, server and service

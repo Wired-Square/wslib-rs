@@ -3,8 +3,8 @@
 # Everyday: workspace-wide cheap gates, then per-crate checks on crates changed
 # since their last release tag plus their reverse dependencies. --tag: every crate,
 # once per clean commit. A crate whose inputs already passed in this mode is
-# skipped; --no-cache reruns it. --postgres also runs wslib-auth's Postgres tests
-# against a throwaway Docker container.
+# skipped; --no-cache reruns it. --postgres also runs wslib-auth's and
+# wslib-db-postgres's Postgres tests, TLS included, against a throwaway Docker container.
 #
 #   scripts/ci.sh [--tag] [--no-cache] [--dry-run] [--postgres]
 set -euo pipefail
@@ -434,18 +434,24 @@ while read -r crate key <&3; do
 done 3<<<"$pending"
 
 if $postgres; then
-  step "wslib-auth against PostgreSQL"
+  step "wslib-auth and wslib-db-postgres against PostgreSQL"
   postgres_container=wslib-ci-postgres-$$
   password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  # TLS on with the image's self-signed snakeoil certificate.
   docker run -d --rm --name "$postgres_container" -e POSTGRES_PASSWORD="$password" \
-    -p 127.0.0.1::5432 postgres:17 >/dev/null
+    -p 127.0.0.1::5432 postgres:17 -c ssl=on \
+    -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
+    -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key >/dev/null
   # The image's first start runs a socket-only server before the real one listens on TCP.
   postgres_ready() { docker exec "$postgres_container" pg_isready -q -h 127.0.0.1 -U postgres; }
   for _ in {1..60}; do postgres_ready && break; sleep 1; done
   postgres_ready || die "PostgreSQL not ready in 60 s"
   port=$(docker port "$postgres_container" 5432/tcp | sed -n '1s/.*://p')
-  WSLIB_TEST_POSTGRES_URL="postgres://postgres:$password@127.0.0.1:$port/postgres" \
-    cargo test -p wslib-auth --features postgres --locked
+  export WSLIB_TEST_POSTGRES_URL="postgres://postgres:$password@127.0.0.1:$port/postgres"
+  export WSLIB_TEST_POSTGRES_TLS_URL=$WSLIB_TEST_POSTGRES_URL
+  cargo test -p wslib-auth --features postgres --locked
+  cargo test -p wslib-db-postgres --locked
+  cargo test -p wslib-db-postgres --features tls-ring --locked
 fi
 
 [[ -z $stamp ]] || { mkdir -p "$(dirname "$stamp")" && touch "$stamp"; }

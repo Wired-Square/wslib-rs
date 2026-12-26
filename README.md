@@ -40,6 +40,7 @@ appliance chassis and every app beside it.
 | `wslib-crypto-ca`        | A CA: requests, issuing under a profile, revocation lists     |
 | `wslib-crypto-jose`      | ACME's JWS: flattened JSON, JWK thumbprints, verify only      |
 | `wslib-crypto-x509`      | Certificates read, examined, chain-checked and self-signed    |
+| `wslib-db-postgres`      | One Postgres database: migration chains under a lock, TLS     |
 | `wslib-db-sqlite`        | One SQLite database: WAL, migration chains, settings          |
 | `wslib-dns`              | DNS lookups that keep NXDOMAIN, NODATA and failures apart     |
 | `wslib-dns-mail`         | SPF, DMARC, DKIM, BIMI, MTA-STS and TLS-RPT records in DNS    |

@@ -6047,6 +6047,8 @@ dependencies = [
  "memchr",
  "once_cell",
  "percent-encoding",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -8673,6 +8675,16 @@ dependencies = [
  "x509-cert",
  "x509-parser",
  "zeroize",
+]
+
+[[package]]
+name = "wslib-db-postgres"
+version = "0.1.0"
+dependencies = [
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "wslib-secret",
 ]
 
 [[package]]

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.5
+
+- Fix: DBC export declares in `BU_` a receiver named only on a signal inside
+  a mux, at any depth. It was written on the signal's `SG_` line alone.
+
 ## 0.6.4
 
 - Fix: DBC export writes a signal, message or node name that starts with a

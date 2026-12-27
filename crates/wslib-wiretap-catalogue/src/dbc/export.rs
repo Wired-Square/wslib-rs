@@ -518,6 +518,16 @@ fn authored_names<'a>(mux: &'a MuxDoc, names: &mut HashSet<&'a str>) {
     }
 }
 
+fn mux_receivers(mux: &MuxDoc, nodes: &mut HashSet<String>) {
+    for case in &mux.cases {
+        let receivers = case.signals.iter().filter_map(|s| s.receiver.as_deref());
+        nodes.extend(receivers.map(dbc_identifier));
+        if let Some(nested) = &case.nested_mux {
+            mux_receivers(nested, nodes);
+        }
+    }
+}
+
 /// DBC's limit, as `validate` applies it.
 const MAX_NAME_LENGTH: usize = 32;
 
@@ -829,6 +839,9 @@ fn render(
                     if let Some(rx) = &signal.receiver {
                         nodes_set.insert(dbc_identifier(rx));
                     }
+                }
+                if let Some(mux) = &frame.mux {
+                    mux_receivers(mux, &mut nodes_set);
                 }
 
                 frames.push((frame_id, frame));
@@ -1727,6 +1740,22 @@ signals = [
             assert!(dbc.lines().any(|l| l.starts_with(line)), "{line}\n{dbc}");
         }
         crate::dbc::convert_dbc_to_toml(&dbc).unwrap();
+    }
+
+    #[test]
+    fn a_receiver_named_only_inside_a_mux_is_declared_as_a_node() {
+        let toml = "[frame.can.0x100]\nlength = 8\n".to_string()
+            + &mux_table("mux", 0, 4)
+            + &signal_at(".mux.1", "Outer", 8, "receiver = \"CaseRx\"")
+            + &mux_table("mux.2.mux", 4, 4)
+            + &signal_at(".mux.2.mux.3", "Inner", 16, "receiver = \"NestedRx\"");
+        for mode in [MuxExportMode::Extended, MuxExportMode::Flattened] {
+            let dbc = render_catalogue_as_dbc_with_mode(&toml, "Rx", mode).unwrap();
+            assert!(
+                dbc.lines().any(|l| l == "BU_: CaseRx NestedRx Rx"),
+                "{mode:?}\n{dbc}"
+            );
+        }
     }
 
     #[test]

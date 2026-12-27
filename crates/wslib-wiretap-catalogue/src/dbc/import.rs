@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use wslib_wiretap_protocol::format_frame_id;
 
+use super::export::default_phys_min_max;
 use crate::DocumentError;
 
 /// Format an f64 as a TOML float, ensuring a decimal point is always present.
@@ -41,28 +42,12 @@ fn convert_start_bit(dbc_start: u64, byte_order: &ByteOrder) -> i32 {
     }
 }
 
-fn raw_min_max(bit_length: u64, signed: bool) -> (i64, i64) {
-    let bits = (bit_length as u32).clamp(1, 63);
-    if signed {
-        let hi = (1_i64 << (bits - 1)) - 1;
-        let lo = -(1_i64 << (bits - 1));
-        (lo, hi)
-    } else if bits >= 63 {
-        (0, i64::MAX)
-    } else {
-        (0, (1_i64 << bits) - 1)
-    }
-}
-
+/// The range export writes for a signal without one, read as `can_dbc` reads it.
 fn calculated_phys_min_max(bit_length: u64, signed: bool, factor: f64, offset: f64) -> (f64, f64) {
-    let (lo, hi) = raw_min_max(bit_length, signed);
-    let lo_p = lo as f64 * factor + offset;
-    let hi_p = hi as f64 * factor + offset;
-    if lo_p <= hi_p {
-        (lo_p, hi_p)
-    } else {
-        (hi_p, lo_p)
-    }
+    let bit_length = bit_length.min(64) as i32;
+    let (lo, hi) = default_phys_min_max(bit_length, signed, factor, offset);
+    let read = |bound: String| bound.parse().unwrap_or(f64::NAN);
+    (read(lo), read(hi))
 }
 
 fn approx_eq(a: f64, b: f64) -> bool {
@@ -1810,5 +1795,22 @@ bit_length = 16
             toml_output.contains("name = \"Signal_B\""),
             "Signal_B missing"
         );
+    }
+
+    #[test]
+    fn a_64_bit_signal_without_a_range_imports_without_one() {
+        for keys in ["", "signed = true"] {
+            let toml_input = format!(
+                "[frame.can.0x100]\nlength = 8\n[[ frame.can.0x100.signals ]]\n\
+                 name = \"V\"\nstart_bit = 0\nbit_length = 64\n{keys}\n"
+            );
+            let dbc =
+                crate::dbc::export::render_catalogue_as_dbc(&toml_input, "Vector__XXX").unwrap();
+            let toml_output = convert_dbc_to_toml(&dbc).unwrap();
+            assert!(
+                !toml_output.contains("min =") && !toml_output.contains("max ="),
+                "{keys}\n{toml_output}"
+            );
+        }
     }
 }

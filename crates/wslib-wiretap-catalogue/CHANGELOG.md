@@ -4,6 +4,9 @@
 
 - Fix: DBC export declares in `BU_` a receiver named only on a signal inside
   a mux, at any depth. It was written on the signal's `SG_` line alone.
+- Fix: DBC import leaves out `min` and `max` on a signal whose range is the
+  one its bit length, scale and offset give, as export writes it. A 64-bit
+  signal took an explicit `min` and `max`.
 
 ## 0.6.4
 

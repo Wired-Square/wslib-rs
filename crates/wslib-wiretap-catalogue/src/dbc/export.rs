@@ -279,16 +279,26 @@ fn ascending<T: PartialOrd>(a: T, b: T) -> (T, T) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
-/// The explicit min/max, else the raw range scaled, exactly where `Decimal` can.
 fn phys_min_max(signal: &SignalDoc) -> (String, String) {
     if let (Some(min), Some(max)) = (signal.min, signal.max) {
         return (min.to_string(), max.to_string());
     }
+    default_phys_min_max(
+        signal.bit_length,
+        signal.signed.unwrap_or(false),
+        signal.factor.unwrap_or(1.0),
+        signal.offset.unwrap_or(0.0),
+    )
+}
 
-    let factor = signal.factor.unwrap_or(1.0);
-    let offset = signal.offset.unwrap_or(0.0);
-    let signed = signal.signed.unwrap_or(false);
-    let (lo, hi) = raw_min_max(signal.bit_length, signed);
+/// The raw range scaled, exactly where `Decimal` can.
+pub(super) fn default_phys_min_max(
+    bit_length: i32,
+    signed: bool,
+    factor: f64,
+    offset: f64,
+) -> (String, String) {
+    let (lo, hi) = raw_min_max(bit_length, signed);
 
     let exact = |raw: i128| {
         let scaled = Decimal::from_i128(raw)?.checked_mul(Decimal::from_f64(factor)?)?;

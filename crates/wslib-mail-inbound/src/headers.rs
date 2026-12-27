@@ -9,6 +9,15 @@ pub struct Mailbox {
     pub address: String,
 }
 
+impl Mailbox {
+    pub(crate) fn read(mailbox: mail_parser::Mailbox<'_>) -> Option<Self> {
+        Some(Self {
+            name: mailbox.name().map(str::to_owned),
+            address: mailbox.address()?.to_owned(),
+        })
+    }
+}
+
 /// When a message says it was written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Date {
@@ -68,6 +77,9 @@ impl InboundMessage<'_> {
     }
 
     /// Every value of the headers named `name`, in order, unfolded and trimmed but not decoded.
+    ///
+    /// Header fields past the parser's limit, 1 MiB of a header block or 65,536
+    /// in a message, are not seen here or by any other accessor.
     pub fn header_values(&self, name: &str) -> Vec<String> {
         self.named(name)
             .map(|header| unfold(header.raw_value()))
@@ -76,6 +88,7 @@ impl InboundMessage<'_> {
 
     /// The first address in the headers named `name`, lower-cased, groups skipped.
     ///
+    /// [`InboundMessage::from`], `to` and `cc` keep an address's case as written.
     /// `None` when there is no such header or none holds an address, so callers can chain.
     pub fn header_address(&self, name: &str) -> Option<String> {
         self.named(name).find_map(|header| {
@@ -98,6 +111,8 @@ impl InboundMessage<'_> {
 
     /// The address the message was delivered to: `Delivered-To`, then
     /// `X-Original-To`, then [`InboundMessage::received_for`]; never `To`.
+    ///
+    /// Lower-cased, where [`InboundMessage::from`], `to` and `cc` are as written.
     pub fn delivered_to(&self) -> Option<String> {
         self.header_address("Delivered-To")
             .or_else(|| self.header_address("X-Original-To"))
@@ -112,12 +127,7 @@ impl InboundMessage<'_> {
 fn mailboxes<'m>(lists: impl Iterator<Item = AddressList<'m>>) -> Vec<Mailbox> {
     lists
         .flat_map(|list| list.mailboxes())
-        .filter_map(|mailbox| {
-            Some(Mailbox {
-                name: mailbox.name().map(str::to_owned),
-                address: mailbox.address()?.to_owned(),
-            })
-        })
+        .filter_map(Mailbox::read)
         .collect()
 }
 

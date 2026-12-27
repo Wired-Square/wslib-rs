@@ -29,6 +29,10 @@ fn read_everything(raw: &[u8]) {
         for marker in [None, Some("Reply above"), Some("\n"), Some("é")] {
             assert!(text.whole.starts_with(text.reply(marker)));
         }
+        for marker in text.whole.lines().filter(|line| !line.trim().is_empty()) {
+            let above = &text.whole[..text.whole.find(marker).unwrap()];
+            assert!(above.starts_with(text.reply(Some(marker))));
+        }
     }
     for part in message.parts() {
         part.content_type();
@@ -42,7 +46,7 @@ fn read_everything(raw: &[u8]) {
         verdict.domain();
         verdict.property("header.i");
     }
-    message.dmarc_passes("mx.example.org");
+    message.dmarc_sender("mx.example.org");
     if let Bounce::Report(report) = message.bounce() {
         assert!(!report.recipients.is_empty());
     }

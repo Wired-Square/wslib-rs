@@ -10,7 +10,10 @@ use crate::part::content_type;
 pub enum Bounce {
     NotABounce,
     /// A delivery-status report that names no recipient this crate can read.
-    Unreadable,
+    Unreadable {
+        /// As [`BounceReport::original_message_id`].
+        original_message_id: Option<String>,
+    },
     Report(BounceReport),
 }
 
@@ -119,7 +122,9 @@ impl InboundMessage<'_> {
             }
         }
         if recipients.is_empty() {
-            return Bounce::Unreadable;
+            return Bounce::Unreadable {
+                original_message_id,
+            };
         }
         Bounce::Report(BounceReport {
             recipients,

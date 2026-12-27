@@ -1,7 +1,7 @@
 use mail_parser::{HeaderName, PartFlags};
 
-use crate::InboundMessage;
 use crate::headers::domain_of;
+use crate::{InboundMessage, Mailbox};
 
 /// One result in an Authentication-Results header (RFC 8601 section 2.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,38 +67,39 @@ impl InboundMessage<'_> {
             .collect()
     }
 
-    /// Whether `authserv_id` says DMARC passes for the domain of the one From address.
+    /// The one From mailbox, when `authserv_id` says DMARC passes for its domain.
     ///
-    /// Several From addresses, or a DMARC verdict of the same server that
-    /// disagrees, make it false.
-    pub fn dmarc_passes(&self, authserv_id: &str) -> bool {
+    /// `None` when there are several From addresses, or when any DMARC verdict
+    /// of the same server disagrees.
+    pub fn dmarc_sender(&self, authserv_id: &str) -> Option<Mailbox> {
         let headers = self.inner.headers();
         let root = self.inner.root_part();
         // Past the parser's header limit, a second From header may have been skipped.
         if headers.all(HeaderName::From).count() != 1
             || root.flags().contains(PartFlags::HEADER_LIMIT)
         {
-            return false;
+            return None;
         }
         let mut senders = headers.all_from().flat_map(|list| list.mailboxes());
         let (Some(sender), None) = (senders.next(), senders.next()) else {
-            return false;
+            return None;
         };
-        let Some(from) = sender.address().and_then(domain_of) else {
-            return false;
-        };
+        let sender = Mailbox::read(sender)?;
+        let from = domain_of(&sender.address)?;
         let mut dmarc = self
             .authentication(authserv_id)
             .into_iter()
             .filter(|verdict| verdict.method == AuthMethod::Dmarc)
             .peekable();
-        dmarc.peek().is_some()
-            && dmarc.all(|verdict| {
+        dmarc.peek()?;
+        dmarc
+            .all(|verdict| {
                 verdict.result == AuthResult::Pass
                     && verdict
                         .domain()
                         .is_some_and(|domain| domain.eq_ignore_ascii_case(from))
             })
+            .then_some(sender)
     }
 }
 

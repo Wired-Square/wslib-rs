@@ -143,15 +143,133 @@ fn a_reply_loses_its_signature_quote_and_wrapped_attribution() {
     assert_eq!(html.reply(None), "Yes please.");
 }
 
+const MARK: &str = "##- Reply above this line -##";
+
+fn above_mark(above: &str, source: TextSource) -> String {
+    let text = Text {
+        whole: format!("{above}{MARK}\n> Shall I?\n"),
+        source,
+    };
+    text.reply(Some(MARK)).to_owned()
+}
+
+const HEADINGS: &[(&str, &str)] = &[
+    (
+        "gmail",
+        "On Mon, 1 Dec 2025 at 10:02, Bob <bob@example.org> wrote:\n\n> ",
+    ),
+    (
+        "gmail, wrapped",
+        "On Mon, 1 Dec 2025 at 10:02, A Rather Long Name\n<bob@example.org> wrote:\n\n> ",
+    ),
+    (
+        "four lines",
+        "On Mon, 1 Dec 2025\nat 10:02,\nBob\n<bob@example.org> wrote:\n> ",
+    ),
+    (
+        "apple",
+        "> On 1 Dec 2025, at 10:02, Bob <bob@example.org> wrote:\n> \n> ",
+    ),
+    (
+        "apple, wrapped",
+        "> On 1 Dec 2025, at 10:02, A Rather Long Name\n> <bob@example.org> wrote:\n>\n> ",
+    ),
+    (
+        "unquoted marker",
+        "On 1 Dec 2025, at 10:02, Bob <bob@example.org> wrote:\n\n",
+    ),
+    (
+        "outlook",
+        "From: Bob <bob@example.org>\nSent: Monday, 1 December 2025 10:02\nTo: Ann\nSubject: Tea\n\n",
+    ),
+    (
+        "outlook with its rule",
+        "________________________________\nFrom: Bob <bob@example.org>\n\
+         Sent: Monday, 1 December 2025 10:02\nTo: Ann\nSubject: Tea\n\u{a0}\n",
+    ),
+    ("original message", "-----Original Message-----\n"),
+    (
+        "original message and block",
+        "-----Original Message-----\nFrom: Bob\nSent: Monday\nTo: Ann\nSubject: Tea\n\n",
+    ),
+    ("bare quote", "> \n> "),
+    ("nothing", ""),
+];
+
 #[test]
-fn a_marker_cuts_exactly_before_its_line_even_when_quoted() {
-    let text = parse(REPLY).text().unwrap();
+fn a_marker_takes_the_quote_heading_and_signature_above_it() {
+    for (client, heading) in HEADINGS {
+        for own in ["STOP", "Yes.\n\nOn Monday, then."] {
+            for signature in ["", "-- \nAnn\n\nExample Pty Ltd\n\n"] {
+                let above = format!("{own}\n\n{signature}{heading}");
+                assert_eq!(above_mark(&above, TextSource::Plain), own, "{above}");
+            }
+        }
+        assert_eq!(above_mark(heading, TextSource::Plain), "", "{client}");
+    }
+    assert_eq!(above_mark("Yes.\n--\nAnn\n", TextSource::Html), "Yes.");
+}
+
+#[test]
+fn a_reply_below_the_marker_leaves_nothing() {
+    let text = plain(&format!(
+        "On Mon, 1 Dec 2025, Bob wrote:\n> {MARK}\n> Shall I?\n\nYes.\n"
+    ));
+    assert_eq!(text.reply(Some(MARK)), "");
+}
+
+#[test]
+fn only_the_end_above_a_marker_is_touched() {
+    let heading = "\n\nOn Mon, 1 Dec 2025 at 10:02, Bob wrote:\n\n> ";
+    let long_signature = format!("Yes.\n-- \n{}Ann", "line\n".repeat(10));
+    for own in [
+        "On 3 May the committee wrote:\n\nWe will replace the pump.\n\nI disagree.",
+        "On 3 May the committee wrote:",
+        "On 3 May the committee wrote:\n> We will.\nI disagree.",
+        "> One?\nYes.\n> Two?\nNo.",
+        "From: Bob\nSent: Monday\nSubject: Tea\nis what I got.",
+        "-----Original Message-----\nis what it said.",
+        "-----Original Message-----\nis what I sent\nto: Bob",
+        "-- \nAnn\n> Two?\nNo.",
+        "--\nnot a signature without its space",
+        &long_signature,
+    ] {
+        assert_eq!(
+            above_mark(&format!("{own}{heading}"), TextSource::Plain),
+            own
+        );
+    }
+}
+
+#[test]
+fn one_heading_is_taken_above_a_marker_whether_quoted_or_not() {
+    let own = "On 3 May the committee wrote:";
+    let apple = format!("{own}\n\n> On 1 Dec 2025, at 10:02, Bob wrote:\n>\n> ");
+    assert_eq!(above_mark(&apple, TextSource::Plain), own);
     assert_eq!(
-        text.reply(Some("##- Reply above this line -##")),
-        "Yes, on Monday.\n\nAnn\n\nOn Mon, 1 Dec 2025 at 10:02, A Rather Long Name\n\
-         <bob@example.org> wrote:"
+        above_mark(
+            "On 5 May I can.\nOn 1 Dec 2025, Bob wrote:\n> ",
+            TextSource::Plain
+        ),
+        "On 5 May I can."
     );
-    assert_eq!(plain("MARK\nold").reply(Some("MARK")), "");
+}
+
+#[test]
+fn a_heading_above_the_signature_is_the_senders() {
+    let own = "Yes.\n\nOn 3 May the committee wrote:";
+    assert_eq!(
+        above_mark(&format!("{own}\n\n-- \nAnn\n\n> "), TextSource::Plain),
+        own
+    );
+}
+
+#[test]
+fn prose_shaped_like_a_heading_just_above_a_marker_is_lost() {
+    assert_eq!(
+        above_mark("Yes.\nOn 3 May the committee wrote:\n", TextSource::Plain),
+        "Yes."
+    );
 }
 
 #[test]
@@ -387,9 +505,12 @@ fn only_the_named_servers_verdicts_are_read() {
     assert_eq!(verdicts[0].property("smtp.helo"), Some("out.example.com"));
     assert_eq!(verdicts[1].property("header.i"), Some("@example.com"));
     assert_eq!(verdicts[1].property("reason"), Some("good; signature"));
-    assert!(message.dmarc_passes("mx.example.org"));
-    assert!(!message.dmarc_passes("mx.attacker.example"));
-    assert!(!message.dmarc_passes("mx.elsewhere.example"));
+    assert_eq!(
+        message.dmarc_sender("mx.example.org"),
+        Some(mailbox(Some("Ann"), "ann@example.com"))
+    );
+    assert_eq!(message.dmarc_sender("mx.attacker.example"), None);
+    assert_eq!(message.dmarc_sender("mx.elsewhere.example"), None);
 }
 
 #[test]
@@ -420,7 +541,7 @@ fn an_unknown_result_is_kept_as_written() {
 }
 
 #[test]
-fn dmarc_passes_only_for_the_one_from_address() {
+fn dmarc_proves_only_the_one_from_address() {
     let pass = "Authentication-Results: mx.example.org; dmarc=pass header.from=example.com";
     let fail = "Authentication-Results: mx.example.org; dmarc=fail header.from=example.com";
     for (headers, passes) in [
@@ -453,7 +574,9 @@ fn dmarc_passes_only_for_the_one_from_address() {
         ),
     ] {
         let raw = format!("{headers}\r\n\r\n");
-        assert_eq!(parse(&raw).dmarc_passes("mx.example.org"), passes, "{raw}");
+        let message = parse(&raw);
+        let sender = message.dmarc_sender("mx.example.org");
+        assert_eq!(sender, passes.then(|| message.from().remove(0)), "{raw}");
     }
 }
 
@@ -512,9 +635,17 @@ fn an_encoded_report_with_headers_alone_is_read() {
 
 #[test]
 fn a_report_without_a_machine_part_is_unreadable_and_other_mail_is_no_bounce() {
-    assert_eq!(parse(NO_MACHINE_PART).bounce(), Bounce::Unreadable);
+    let unreadable = |id: Option<&str>| Bounce::Unreadable {
+        original_message_id: id.map(str::to_owned),
+    };
+    assert_eq!(parse(NO_MACHINE_PART).bounce(), unreadable(None));
     let unopened = "Content-Type: multipart/report; report-type=delivery-status\r\n\r\nx";
-    assert_eq!(parse(unopened).bounce(), Bounce::Unreadable);
+    assert_eq!(parse(unopened).bounce(), unreadable(None));
+    let unaddressed = FAILED.replace("Final-Recipient", "X-Recipient");
+    assert_eq!(
+        parse(&unaddressed).bounce(),
+        unreadable(Some("sent@example.com"))
+    );
     for raw in [PLAIN, VACATION, ATTACHMENTS] {
         assert_eq!(parse(raw).bounce(), Bounce::NotABounce);
     }

@@ -324,7 +324,8 @@ fn validation_inputs_may_leave_out_what_serde_defaults() {
         decl::<FrameInput>(),
         "type FrameInput = { protocol?: string, key?: string, length?: number | null, \
          transmitter?: string | null, interval?: number | null, maxLength?: number | null, \
-         extended?: boolean | null, registerNumber?: number | null, \
+         extended?: boolean | null, defaultExtended?: boolean | null, \
+         registerNumber?: number | null, \
          deviceAddress?: number | null, registerType?: string | null, \
          registerBase?: number | null, nodeAddress?: number | null, \
          delimiter?: Array<number> | null, existingKeys?: Array<string>, \

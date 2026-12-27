@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.9
+
+- Fix: `validate_frame_fields` takes the catalogue's `default_extended`
+  (`defaultExtended` in JSON and TS) for a CAN frame that does not set
+  `extended`, before the id's width. With `default_extended = false` it
+  passed `0x800`, which no standard frame has. A caller that does not send it
+  sees no change. A Rust struct literal of `FrameInput` that names every
+  field needs the new one.
+
 ## 0.6.8
 
 - Fix: DBC import refuses an id over 16 bits without bit 31, naming the line

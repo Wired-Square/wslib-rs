@@ -1102,6 +1102,8 @@ pub struct FrameInput {
     pub max_length: Option<i64>,
     // CAN
     pub extended: Option<bool>,
+    /// `[meta.can].default_extended`, for a frame without its own `extended`.
+    pub default_extended: Option<bool>,
     // Modbus
     pub register_number: Option<i64>,
     pub device_address: Option<i64>,
@@ -1170,10 +1172,7 @@ pub fn validate_frame_fields(f: &FrameInput) -> Vec<ValidationError> {
                     "ID must be hex (e.g., \"0x123\") or decimal (e.g., \"291\")",
                 ));
             } else if let Some(num) = parse_id(id) {
-                // Extended when explicitly set, else inferred from the id width
-                // (so the legacy editor, which doesn't pass `extended`, isn't
-                // newly rejected).
-                let extended = f.extended.unwrap_or(num > 0x7ff);
+                let extended = (f.extended.or(f.default_extended)).unwrap_or(num > 0x7ff);
                 let max = if extended { MAX_EXTENDED_ID } else { 0x7FF };
                 if num > max {
                     e.push(err(
@@ -1935,6 +1934,30 @@ length = 4
             }))
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_frame_without_extended_takes_default_extended_then_the_ids_width() {
+        const STANDARD: &str = "Standard ID must be 0-2047 (0x7FF)";
+        for (extended, default_extended, key, refusal) in [
+            (None, Some(false), "0x800", Some(STANDARD)),
+            (None, Some(false), "0x7FF", None),
+            (None, Some(true), "0x800", None),
+            (Some(true), Some(false), "0x800", None),
+            (Some(false), Some(true), "0x800", Some(STANDARD)),
+            (None, None, "0x800", None),
+        ] {
+            let errors = frame(serde_json::json!({
+                "protocol": "can", "key": key,
+                "extended": extended, "defaultExtended": default_extended,
+            }));
+            let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+            assert_eq!(
+                messages,
+                Vec::from_iter(refusal),
+                "{key}: extended {extended:?}, default {default_extended:?}"
+            );
+        }
     }
 
     #[test]

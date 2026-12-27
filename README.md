@@ -256,6 +256,8 @@ permissions**):
 
 1Password serves the file each time it is read, and asks you to **Authorize**
 the first read after it unlocks; the authorisation lasts until it locks again.
+While it is locked the read never answers, so `release.sh` and `mirror.sh`
+stop when `.env` has given nothing in 10 seconds.
 
 **As a plain file**, copy `.env.example` to `.env`, fill it in and
 `chmod 600 .env`. The publish token then sits on disk in the clear.

@@ -384,8 +384,8 @@ fn a_summary_nests_mux_rows_through_their_cases() {
 fn a_mirror_verdict_is_served_camel_case() {
     assert_eq!(
         decl::<MirrorVerdict>(),
-        "type MirrorVerdict = { sourceFrameId: number, isValid: boolean | null, \
-         timeDeltaMs: number, mismatchedByteIndices: Array<number>, };"
+        "type MirrorVerdict = { sourceFrameId: number, sourceIsExtended: boolean, \
+         isValid: boolean | null, timeDeltaMs: number, mismatchedByteIndices: Array<number>, };"
     );
 }
 

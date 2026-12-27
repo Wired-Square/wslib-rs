@@ -16,9 +16,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
+use wslib_wiretap_protocol::FrameKey;
 
 use crate::decode::frame_id_mask;
-use crate::model::{Catalogue, Frame};
+use crate::model::{Catalogue, Frame, Protocol};
 
 /// Fuzz window basis when the source frame declares no interval. Doubled, as
 /// every interval is, to give the pair room to arrive.
@@ -65,6 +66,9 @@ pub fn inherited_byte_indices(frame: &Frame) -> BTreeSet<usize> {
 pub struct MirrorVerdict {
     /// Catalogue frame id this mirror is compared against.
     pub source_frame_id: u32,
+    /// Whether that source is an extended frame: a standard one can have the
+    /// same id.
+    pub source_is_extended: bool,
     /// `None` until a first comparison has run inside the fuzz window.
     pub is_valid: Option<bool>,
     /// Gap between the two most recent samples, in milliseconds. Reported even
@@ -74,9 +78,9 @@ pub struct MirrorVerdict {
     pub mismatched_byte_indices: Vec<usize>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct MirrorState {
-    source_frame_id: u32,
+    source: FrameKey,
     inherited: BTreeSet<usize>,
     fuzz_window_ms: f64,
     mirror_bytes: Vec<u8>,
@@ -90,6 +94,22 @@ struct MirrorState {
 }
 
 impl MirrorState {
+    fn new(source: FrameKey, inherited: BTreeSet<usize>, fuzz_window_ms: f64) -> Self {
+        Self {
+            source,
+            inherited,
+            fuzz_window_ms,
+            mirror_bytes: Vec::new(),
+            mirror_ts: None,
+            source_bytes: Vec::new(),
+            source_ts: None,
+            is_valid: None,
+            time_delta_ms: 0.0,
+            mismatched: Vec::new(),
+            consecutive_mismatches: 0,
+        }
+    }
+
     /// Record the newest sample from one side of the pair, then re-compare.
     fn record(&mut self, is_mirror: bool, bytes: &[u8], timestamp_s: f64) {
         let (buffer, timestamp) = if is_mirror {
@@ -136,7 +156,8 @@ impl MirrorState {
 
     fn verdict(&self) -> MirrorVerdict {
         MirrorVerdict {
-            source_frame_id: self.source_frame_id,
+            source_frame_id: self.source.frame_id,
+            source_is_extended: self.source.is_extended,
             is_valid: self.is_valid,
             time_delta_ms: self.time_delta_ms,
             mismatched_byte_indices: self.mismatched.clone(),
@@ -152,17 +173,20 @@ impl MirrorState {
 /// a catalogue replaces it wholesale — there is no way for a verdict, or the
 /// inherited byte set behind it, to outlive the catalogue that produced it.
 ///
-/// The catalogue is needed only to build it: the frame-id mask is read once here
-/// rather than re-derived per frame, so the streaming path never touches the
-/// catalogue again and cannot be paired with the wrong one.
+/// The catalogue is needed only to build it: the frame-id mask and the kinds
+/// declared are read once here rather than re-derived per frame, so the
+/// streaming path never touches the catalogue again and cannot be paired with
+/// the wrong one.
 #[derive(Debug)]
 pub struct MirrorTracker {
     /// The protocol's `frame_id_mask`, applied to every id fed in.
     mask: Option<u32>,
-    /// Mirror frame id → its comparison state.
-    states: BTreeMap<u32, MirrorState>,
-    /// Source frame id → the mirrors that watch it.
-    by_source: BTreeMap<u32, Vec<u32>>,
+    /// See [`declared_kinds`].
+    declared_kinds: BTreeMap<u32, Option<bool>>,
+    /// Mirror frame → its comparison state.
+    states: BTreeMap<FrameKey, MirrorState>,
+    /// Source frame → the mirrors that watch it.
+    by_source: BTreeMap<FrameKey, Vec<FrameKey>>,
 }
 
 impl MirrorTracker {
@@ -174,7 +198,7 @@ impl MirrorTracker {
     /// nothing rather than pass it.
     pub fn new(catalogue: &Catalogue) -> Self {
         let mut states = BTreeMap::new();
-        let mut by_source: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        let mut by_source: BTreeMap<FrameKey, Vec<FrameKey>> = BTreeMap::new();
 
         for frame in &catalogue.frames {
             let Some(source) = frame
@@ -193,23 +217,19 @@ impl MirrorTracker {
             // fallback chain to repeat here.
             let interval = source.interval.unwrap_or(DEFAULT_INTERVAL_MS);
 
+            let mirror = declared_key(frame);
+            let source = declared_key(source);
             states.insert(
-                frame.frame_id,
-                MirrorState {
-                    source_frame_id: source.frame_id,
-                    inherited,
-                    fuzz_window_ms: (interval * 2) as f64,
-                    ..Default::default()
-                },
+                mirror,
+                MirrorState::new(source, inherited, (interval * 2) as f64),
             );
-            by_source
-                .entry(source.frame_id)
-                .or_default()
-                .push(frame.frame_id);
+            by_source.entry(source).or_default().push(mirror);
         }
 
+        let mask = frame_id_mask(catalogue);
         Self {
-            mask: frame_id_mask(catalogue),
+            mask,
+            declared_kinds: declared_kinds(catalogue, mask),
             states,
             by_source,
         }
@@ -221,10 +241,16 @@ impl MirrorTracker {
         self.states.is_empty()
     }
 
-    /// Apply the catalogue's `frame_id_mask` to a raw frame id, so callers can
-    /// key their own lookups the same way [`verdicts`](Self::verdicts) does.
-    pub fn mask_id(&self, raw_frame_id: u32) -> u32 {
-        self.mask.map(|m| raw_frame_id & m).unwrap_or(raw_frame_id)
+    /// The key [`verdicts`](Self::verdicts) gives a delivered frame: its number
+    /// under the catalogue's `frame_id_mask`, and its kind.
+    ///
+    /// The kind given counts only where the catalogue declares both kinds of
+    /// that number, or neither. Where it declares one, that one is taken, as
+    /// some inputs guess the kind of a delivered frame.
+    pub fn frame_key(&self, raw: FrameKey) -> FrameKey {
+        let frame_id = masked(self.mask, raw.frame_id);
+        let declared = self.declared_kinds.get(&frame_id).copied().flatten();
+        FrameKey::new(frame_id, declared.unwrap_or(raw.is_extended))
     }
 
     /// Feed in one delivered frame, as either side of a mirror pair.
@@ -232,18 +258,18 @@ impl MirrorTracker {
     /// Must be called for **every** frame the session delivers, not just the
     /// ones the UI is showing: a mirror can only be judged if its source is
     /// also being seen. `timestamp_s` is the frame's arrival time in seconds.
-    pub fn observe(&mut self, raw_frame_id: u32, bytes: &[u8], timestamp_s: f64) {
-        let frame_id = self.mask_id(raw_frame_id);
+    pub fn observe(&mut self, raw: FrameKey, bytes: &[u8], timestamp_s: f64) {
+        let key = self.frame_key(raw);
         let Self {
             states, by_source, ..
         } = self;
 
-        if let Some(state) = states.get_mut(&frame_id) {
+        if let Some(state) = states.get_mut(&key) {
             state.record(true, bytes, timestamp_s);
         }
-        if let Some(mirror_ids) = by_source.get(&frame_id) {
-            for mirror_id in mirror_ids {
-                if let Some(state) = states.get_mut(mirror_id) {
+        if let Some(mirrors) = by_source.get(&key) {
+            for mirror in mirrors {
+                if let Some(state) = states.get_mut(mirror) {
                     state.record(false, bytes, timestamp_s);
                 }
             }
@@ -258,23 +284,54 @@ impl MirrorTracker {
     /// forever because time went backwards.
     pub fn reset(&mut self) {
         for state in self.states.values_mut() {
-            *state = MirrorState {
-                source_frame_id: state.source_frame_id,
-                inherited: std::mem::take(&mut state.inherited),
-                fuzz_window_ms: state.fuzz_window_ms,
-                ..Default::default()
-            };
+            let inherited = std::mem::take(&mut state.inherited);
+            *state = MirrorState::new(state.source, inherited, state.fuzz_window_ms);
         }
     }
 
-    /// The current verdict for every tracked mirror, keyed by masked frame id.
+    /// The current verdict for every tracked mirror, keyed as
+    /// [`frame_key`](Self::frame_key) keys a delivered frame.
     ///
     /// Yields one entry per mirror rather than one per observed frame, so a
     /// caller can build its lookup in O(mirrors) instead of walking the batch a
     /// second time.
-    pub fn verdicts(&self) -> impl Iterator<Item = (u32, MirrorVerdict)> + '_ {
-        self.states.iter().map(|(id, state)| (*id, state.verdict()))
+    pub fn verdicts(&self) -> impl Iterator<Item = (FrameKey, MirrorVerdict)> + '_ {
+        self.states
+            .iter()
+            .map(|(key, state)| (*key, state.verdict()))
     }
+}
+
+fn declared_key(frame: &Frame) -> FrameKey {
+    FrameKey::new(frame.frame_id, frame.is_extended.unwrap_or(false))
+}
+
+fn masked(mask: Option<u32>, frame_id: u32) -> u32 {
+    mask.map_or(frame_id, |m| frame_id & m)
+}
+
+/// Each masked number the catalogue declares, with whether it is extended, or
+/// `None` where it declares both kinds. Only CAN has kinds, so another
+/// protocol's frame never makes a CAN frame's number ambiguous.
+fn declared_kinds(catalogue: &Catalogue, mask: Option<u32>) -> BTreeMap<u32, Option<bool>> {
+    let (can, other): (Vec<&Frame>, Vec<&Frame>) = catalogue
+        .bus_frames()
+        .filter(|f| !f.is_keyed_by_name())
+        .partition(|f| f.protocol == Protocol::Can);
+
+    let mut kinds: BTreeMap<u32, Option<bool>> = BTreeMap::new();
+    for key in can.into_iter().map(declared_key) {
+        kinds
+            .entry(masked(mask, key.frame_id))
+            .and_modify(|kind| *kind = kind.filter(|k| *k == key.is_extended))
+            .or_insert(Some(key.is_extended));
+    }
+    for frame in other {
+        kinds
+            .entry(masked(mask, frame.frame_id))
+            .or_insert(Some(false));
+    }
+    kinds
 }
 
 #[cfg(test)]
@@ -345,14 +402,14 @@ bit_length = 8
         // Byte 1 differs on every sample; every other byte agrees.
         for i in 0..10 {
             let t = i as f64 * 0.1;
-            tracker.observe(0x705, &[2, 0, 1, 2, 3, 4, 5, 6], t);
-            tracker.observe(0x005, &[2, 1, 1, 2, 3, 4, 5, 6], t + 0.01);
+            observe_standard(&mut tracker, 0x705, &[2, 0, 1, 2, 3, 4, 5, 6], t);
+            observe_standard(&mut tracker, 0x005, &[2, 1, 1, 2, 3, 4, 5, 6], t + 0.01);
         }
 
         let v = verdict(&tracker, 0x005).unwrap();
         assert_eq!(v.is_valid, Some(true));
         assert!(v.mismatched_byte_indices.is_empty());
-        assert_eq!(v.source_frame_id, 0x705);
+        assert_eq!((v.source_frame_id, v.source_is_extended), (0x705, false));
     }
 
     #[test]
@@ -360,21 +417,26 @@ bit_length = 8
         let cat = parse(OVERRIDE_TOML);
         let mut tracker = MirrorTracker::new(&cat);
 
-        tracker.observe(0x705, &[2, 0, 1, 0, 0, 0, 0, 0], 0.0);
+        observe_standard(&mut tracker, 0x705, &[2, 0, 1, 0, 0, 0, 0, 0], 0.0);
 
         // Byte 2 is inherited, so each differing sample counts towards the latch.
         for i in 1..=2 {
-            tracker.observe(0x005, &[2, 0, 9, 0, 0, 0, 0, 0], i as f64 * 0.01);
+            observe_standard(
+                &mut tracker,
+                0x005,
+                &[2, 0, 9, 0, 0, 0, 0, 0],
+                i as f64 * 0.01,
+            );
             let v = verdict(&tracker, 0x005).unwrap();
             assert_eq!(v.is_valid, None, "must not latch before {MISMATCH_LATCH}");
             assert_eq!(v.mismatched_byte_indices, vec![2]);
         }
 
-        tracker.observe(0x005, &[2, 0, 9, 0, 0, 0, 0, 0], 0.03);
+        observe_standard(&mut tracker, 0x005, &[2, 0, 9, 0, 0, 0, 0, 0], 0.03);
         assert_eq!(verdict(&tracker, 0x005).unwrap().is_valid, Some(false));
 
         // One agreeing comparison clears it again.
-        tracker.observe(0x005, &[2, 0, 1, 0, 0, 0, 0, 0], 0.04);
+        observe_standard(&mut tracker, 0x005, &[2, 0, 1, 0, 0, 0, 0, 0], 0.04);
         let v = verdict(&tracker, 0x005).unwrap();
         assert_eq!(v.is_valid, Some(true));
         assert!(v.mismatched_byte_indices.is_empty());
@@ -386,8 +448,8 @@ bit_length = 8
         let mut tracker = MirrorTracker::new(&cat);
 
         // Window is the source's interval (100 ms, from [meta.can]) doubled.
-        tracker.observe(0x705, &[0, 0, 0, 0, 0, 0, 0, 0], 0.0);
-        tracker.observe(0x005, &[9, 9, 9, 9, 9, 9, 9, 9], 0.5);
+        observe_standard(&mut tracker, 0x705, &[0, 0, 0, 0, 0, 0, 0, 0], 0.0);
+        observe_standard(&mut tracker, 0x005, &[9, 9, 9, 9, 9, 9, 9, 9], 0.5);
 
         let v = verdict(&tracker, 0x005).unwrap();
         assert_eq!(v.is_valid, None, "no comparison outside the window");
@@ -440,8 +502,8 @@ bit_length = 16
 
         let mut tracker = MirrorTracker::new(&cat);
         // Same voltage and temperature, negated current.
-        tracker.observe(0x704, &[1, 2, 0xEC, 0xFF, 5, 6, 7, 8], 0.0);
-        tracker.observe(0x504, &[1, 2, 0x14, 0x00, 5, 6, 7, 8], 0.01);
+        observe_standard(&mut tracker, 0x704, &[1, 2, 0xEC, 0xFF, 5, 6, 7, 8], 0.0);
+        observe_standard(&mut tracker, 0x504, &[1, 2, 0x14, 0x00, 5, 6, 7, 8], 0.01);
         assert_eq!(verdict(&tracker, 0x504).unwrap().is_valid, Some(true));
     }
 
@@ -479,8 +541,8 @@ mirror_of = "0x708"
         let mut tracker = MirrorTracker::new(&cat);
         assert!(tracker.is_empty(), "nothing comparable, so nothing tracked");
 
-        tracker.observe(0x708, &[0, 1, 2, 3, 4, 5, 6, 7], 0.0);
-        tracker.observe(0x008, &[9, 9, 9, 9, 9, 9, 9, 9], 0.01);
+        observe_standard(&mut tracker, 0x708, &[0, 1, 2, 3, 4, 5, 6, 7], 0.0);
+        observe_standard(&mut tracker, 0x008, &[9, 9, 9, 9, 9, 9, 9, 9], 0.01);
         assert!(
             verdict(&tracker, 0x008).is_none(),
             "no verdict beats a vacuous match"
@@ -595,7 +657,7 @@ bit_length = 8
         let cat = parse(toml);
         let mut tracker = MirrorTracker::new(&cat);
         for &(frame_id, timestamp, bytes) in REAL_PAIRS {
-            tracker.observe(frame_id, &bytes, timestamp);
+            observe_standard(&mut tracker, frame_id, &bytes, timestamp);
         }
         verdict(&tracker, 0x005).expect("0x005 is a tracked mirror")
     }
@@ -637,8 +699,8 @@ mirror_of = {reference}
 "#
             ));
             let mut tracker = MirrorTracker::new(&cat);
-            tracker.observe(0x0E0, &[1], 0.0);
-            tracker.observe(0x200, &[1], 0.5);
+            observe_standard(&mut tracker, 0x0E0, &[1], 0.0);
+            observe_standard(&mut tracker, 0x200, &[1], 0.5);
             verdict(&tracker, 0x200).unwrap().is_valid
         };
         assert_eq!(compared("\"0x0E0\""), Some(true));
@@ -676,16 +738,229 @@ length = 8
         let mut tracker = MirrorTracker::new(&cat);
 
         // The high bits are outside the mask, so these are 0x705 and 0x005.
-        tracker.observe(0x1F000705, &[2, 0, 1, 2, 3, 4, 5, 6], 0.0);
-        tracker.observe(0x1F000005, &[2, 0, 1, 2, 3, 4, 5, 6], 0.01);
+        observe_standard(&mut tracker, 0x1F000705, &[2, 0, 1, 2, 3, 4, 5, 6], 0.0);
+        observe_standard(&mut tracker, 0x1F000005, &[2, 0, 1, 2, 3, 4, 5, 6], 0.01);
 
         assert_eq!(verdict(&tracker, 0x1F000005).unwrap().is_valid, Some(true));
     }
 
-    /// Test helper: the verdict for one frame id, or `None` if it is not a
-    /// tracked mirror.
+    const STANDARD_E0: &str = r#"
+[frame.can.0x0E0]
+signals = [{ name = "Short", start_bit = 0, bit_length = 8 }]
+"#;
+    const EXTENDED_E0: &str = r#"
+[frame.can.0x000000E0]
+extended = true
+signals = [{ name = "Long", start_bit = 0, bit_length = 8 }]
+"#;
+    const MIRROR_OF_STANDARD_E0: &str = r#"
+[frame.can.0x005]
+mirror_of = "0x0E0"
+"#;
+
+    fn tracker_of(frames: &[&str]) -> MirrorTracker {
+        let frames = frames.concat();
+        MirrorTracker::new(&parse(&format!("[meta]\nname = \"t\"\n{frames}")))
+    }
+
+    #[test]
+    fn an_extended_frame_with_the_sources_number_does_not_fault_a_true_mirror() {
+        let mut tracker = tracker_of(&[STANDARD_E0, EXTENDED_E0, MIRROR_OF_STANDARD_E0]);
+        tracker.observe(standard(0x0E0), &[1], 0.0);
+        tracker.observe(standard(0x005), &[1], 0.01);
+        for t in [0.02, 0.03, 0.04] {
+            tracker.observe(extended(0x0E0), &[9], t);
+        }
+        let v = verdict(&tracker, 0x005).unwrap();
+        assert_eq!(v.is_valid, Some(true));
+        assert!(v.mismatched_byte_indices.is_empty());
+    }
+
+    #[test]
+    fn an_extended_frame_with_the_sources_number_does_not_pass_a_broken_mirror() {
+        let mut tracker = tracker_of(&[STANDARD_E0, EXTENDED_E0, MIRROR_OF_STANDARD_E0]);
+        for t in [0.0, 0.1, 0.2, 0.3] {
+            tracker.observe(standard(0x0E0), &[1], t);
+            tracker.observe(standard(0x005), &[9], t + 0.01);
+            tracker.observe(extended(0x0E0), &[9], t + 0.02);
+        }
+        let v = verdict(&tracker, 0x005).unwrap();
+        assert_eq!(v.is_valid, Some(false));
+        assert_eq!(v.mismatched_byte_indices, vec![0]);
+    }
+
+    #[test]
+    fn a_standard_and_an_extended_mirror_with_one_number_are_both_tracked() {
+        let mut tracker = tracker_of(&[r#"
+[frame.can.0x100]
+signals = [{ name = "A", start_bit = 0, bit_length = 8 }]
+[frame.can.0x200]
+signals = [{ name = "B", start_bit = 0, bit_length = 8 }]
+[frame.can.0x0E0]
+mirror_of = "0x100"
+[frame.can.0x000000E0]
+extended = true
+mirror_of = "0x200"
+"#]);
+        for t in [0.0, 0.1, 0.2] {
+            tracker.observe(standard(0x100), &[1], t);
+            tracker.observe(standard(0x200), &[2], t);
+            tracker.observe(standard(0x0E0), &[1], t + 0.01);
+            tracker.observe(extended(0x0E0), &[9], t + 0.01);
+        }
+        let verdicts: Vec<_> = tracker
+            .verdicts()
+            .map(|(key, v)| (key, v.source_frame_id, v.is_valid))
+            .collect();
+        assert_eq!(
+            verdicts,
+            [
+                (standard(0x0E0), 0x100, Some(true)),
+                (extended(0x0E0), 0x200, Some(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mirror_with_its_sources_number_is_compared_with_the_source() {
+        let mut tracker = tracker_of(&[
+            STANDARD_E0,
+            r#"
+[frame.can.0x000000E0]
+extended = true
+mirror_of = "0x0E0"
+"#,
+        ]);
+        for t in [0.0, 0.1, 0.2] {
+            tracker.observe(standard(0x0E0), &[1], t);
+            tracker.observe(extended(0x0E0), &[9], t + 0.01);
+        }
+        let verdicts: Vec<_> = tracker.verdicts().collect();
+        let [(key, v)] = verdicts.as_slice() else {
+            panic!("one mirror, not {verdicts:?}");
+        };
+        assert_eq!(*key, extended(0x0E0));
+        assert_eq!((v.source_frame_id, v.source_is_extended), (0x0E0, false));
+        assert_eq!(v.is_valid, Some(false));
+
+        tracker.observe(extended(0x0E0), &[1], 0.22);
+        assert_eq!(tracker.verdicts().next().unwrap().1.is_valid, Some(true));
+    }
+
+    #[test]
+    fn a_wrong_kind_changes_nothing_where_the_catalogue_declares_one() {
+        for declared_extended in [false, true] {
+            let mut tracker = tracker_of(&[&format!(
+                r#"
+[frame.can.0x100]
+extended = {declared_extended}
+signals = [{{ name = "A", start_bit = 0, bit_length = 8 }}]
+[frame.can.0x200]
+extended = {declared_extended}
+mirror_of = "0x100"
+"#
+            )]);
+            let mirror = FrameKey::new(0x200, declared_extended);
+            for given_extended in [false, true] {
+                tracker.reset();
+                let given = |id| FrameKey::new(id, given_extended);
+                let is_valid = |tracker: &MirrorTracker| {
+                    let (key, v) = tracker.verdicts().next().unwrap();
+                    assert_eq!(key, mirror);
+                    assert_eq!(tracker.frame_key(given(0x200)), mirror);
+                    assert_eq!(v.source_is_extended, declared_extended);
+                    v.is_valid
+                };
+                tracker.observe(given(0x100), &[1], 0.0);
+                tracker.observe(given(0x200), &[1], 0.01);
+                assert_eq!(is_valid(&tracker), Some(true));
+                for t in [0.02, 0.03, 0.04] {
+                    tracker.observe(given(0x200), &[9], t);
+                }
+                assert_eq!(is_valid(&tracker), Some(false));
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_key_takes_the_only_kind_declared_and_else_keeps_the_kind_given() {
+        const FRAMES: &str = r#"
+[frame.can.0x001]
+[frame.can.0x00000002]
+extended = true
+[frame.can.0x003]
+[frame.can.0x00000003]
+extended = true
+"#;
+        for (mask, high_bits) in [("", 0), ("[meta.can]\nframe_id_mask = 0xFF\n", 0x1F00_0000)] {
+            let tracker = tracker_of(&[mask, FRAMES]);
+            let key = |id: u32, is_extended| {
+                tracker.frame_key(FrameKey::new(high_bits | id, is_extended))
+            };
+            for given in [false, true] {
+                assert_eq!(key(1, given), standard(1));
+                assert_eq!(key(2, given), extended(2));
+                assert_eq!(key(3, given), FrameKey::new(3, given));
+                assert_eq!(key(4, given), FrameKey::new(4, given));
+            }
+        }
+    }
+
+    #[test]
+    fn frames_whose_numbers_meet_under_the_mask_are_kept_apart_by_kind() {
+        let mut tracker = tracker_of(&[
+            "[meta.can]\nframe_id_mask = 0xFFF\n",
+            STANDARD_E0,
+            MIRROR_OF_STANDARD_E0,
+            "[frame.can.0x1F0000E0]\n",
+        ]);
+        tracker.observe(standard(0x0E0), &[1], 0.0);
+        tracker.observe(standard(0x005), &[1], 0.01);
+        for t in [0.02, 0.03, 0.04] {
+            tracker.observe(extended(0x1F00_00E0), &[9], t);
+        }
+        assert_eq!(verdict(&tracker, 0x005).unwrap().is_valid, Some(true));
+    }
+
+    #[test]
+    fn only_a_frame_with_a_bus_id_of_its_own_declares_a_kind() {
+        let tracker = tracker_of(&[r#"
+[meta.can]
+frame_id_mask = 0xFF
+[frame.can.0x00000001]
+extended = true
+[frame.modbus.level]
+register_number = 1
+register_type = "holding"
+[frame.serial.0x02]
+length = 1
+[frame.serial.status]
+length = 1
+[frame.uds.reset]
+request = "03"
+"#]);
+        assert_eq!(tracker.frame_key(standard(1)), extended(1), "CAN outranks");
+        assert_eq!(tracker.frame_key(extended(2)), standard(2));
+        assert_eq!(tracker.frame_key(extended(0xFF)), extended(0xFF), "a name");
+        assert_eq!(tracker.frame_key(extended(3)), extended(3), "a request");
+    }
+
+    fn standard(frame_id: u32) -> FrameKey {
+        FrameKey::new(frame_id, false)
+    }
+
+    fn extended(frame_id: u32) -> FrameKey {
+        FrameKey::new(frame_id, true)
+    }
+
+    fn observe_standard(tracker: &mut MirrorTracker, frame_id: u32, bytes: &[u8], at: f64) {
+        tracker.observe(standard(frame_id), bytes, at);
+    }
+
+    /// Test helper: the verdict for one standard frame, or `None` if it is not
+    /// a tracked mirror.
     fn verdict(tracker: &MirrorTracker, raw_frame_id: u32) -> Option<MirrorVerdict> {
-        let id = tracker.mask_id(raw_frame_id);
-        tracker.verdicts().find(|(k, _)| *k == id).map(|(_, v)| v)
+        let key = tracker.frame_key(standard(raw_frame_id));
+        tracker.verdicts().find(|(k, _)| *k == key).map(|(_, v)| v)
     }
 }

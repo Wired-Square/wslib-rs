@@ -65,6 +65,8 @@ for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
   they model: one left unset is removed, and one they do not model is never
   touched.
 - `mirror::MirrorTracker`: does a mirrored frame still agree with its source?
+  Frames go in as `wslib_wiretap_protocol::FrameKey`, as a standard and an
+  extended frame can share a number.
 - `summary::CatalogueSummary`: counts and resolved per-frame rows for a report.
 - `dbc`: import a `.dbc` and export one, extended (`SG_MUL_VAL_`) and
   flattened multiplex alike.
@@ -86,5 +88,5 @@ snake_case an edit op's fields and a tunnel's or framing's values had before
 0.5.0, and a `validate_*_fields` input's before 0.6.0, is still read.
 
 ```toml
-wslib-wiretap-catalogue = { version = "0.6", registry = "wired-square" }
+wslib-wiretap-catalogue = { version = "0.7", registry = "wired-square" }
 ```

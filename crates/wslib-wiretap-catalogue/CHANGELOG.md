@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.0
+
+- Breaking: `MirrorTracker` tells a standard frame from an extended one with
+  its number, by wslib-wiretap-protocol's `FrameKey`. `observe` takes a
+  `FrameKey` for the raw id, and `verdicts` yields one for each mirror. Write
+  `tracker.observe(FrameKey::new(id, is_extended), bytes, t)`.
+- Breaking: `MirrorTracker::frame_key` replaces `mask_id`. It gives the key
+  `verdicts` uses for a delivered frame: the number under `frame_id_mask`, and
+  the kind the catalogue declares for that number. Where it declares both
+  kinds, or neither, the kind given is kept. So a caller that only guesses the
+  kind sees no change unless the catalogue declares both.
+- Breaking: `MirrorVerdict` gains `source_is_extended` (`sourceIsExtended` in
+  JSON and TS). A struct literal needs the new field.
+- Fix: where a catalogue declares a standard and an extended frame with one
+  number, or two that share one under `frame_id_mask`, a mirror is compared
+  with its own source only. The other frame's bytes could fail a true mirror
+  or pass a broken one; of two mirrors with one number only one was tracked;
+  and a mirror with its source's number was compared with itself, so always
+  valid.
+- An extended frame on the bus that the catalogue does not declare is still
+  taken for a declared standard frame with its number, and a standard one for
+  a declared extended frame. Declare both to keep them apart.
+
 ## 0.6.9
 
 - Fix: `validate_frame_fields` takes the catalogue's `default_extended`

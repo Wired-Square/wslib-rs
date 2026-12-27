@@ -836,7 +836,11 @@ fn render_signal_toml(
         writeln!(out, "receiver = \"{}\"", escape_toml_string(receiver)).unwrap();
     }
 
-    // Enum values → format = "enum" + enum table
+    if let Some(ref notes) = signal.notes {
+        writeln!(out, "notes = \"{}\"", escape_toml_string(notes)).unwrap();
+    }
+
+    // Enum values → format = "enum" + enum table, which takes every key after it
     if let Some(ref vals) = signal.enum_values
         && !vals.is_empty()
     {
@@ -846,10 +850,6 @@ fn render_signal_toml(
         for (k, v) in vals {
             writeln!(out, "{} = \"{}\"", k, escape_toml_string(v)).unwrap();
         }
-    }
-
-    if let Some(ref notes) = signal.notes {
-        writeln!(out, "notes = \"{}\"", escape_toml_string(notes)).unwrap();
     }
 }
 
@@ -899,6 +899,10 @@ fn render_mux_signal_toml(
         writeln!(out, "receiver = \"{}\"", escape_toml_string(receiver)).unwrap();
     }
 
+    if let Some(ref notes) = signal.notes {
+        writeln!(out, "notes = \"{}\"", escape_toml_string(notes)).unwrap();
+    }
+
     if let Some(ref vals) = signal.enum_values
         && !vals.is_empty()
     {
@@ -908,10 +912,6 @@ fn render_mux_signal_toml(
         for (k, v) in vals {
             writeln!(out, "{} = \"{}\"", k, escape_toml_string(v)).unwrap();
         }
-    }
-
-    if let Some(ref notes) = signal.notes {
-        writeln!(out, "notes = \"{}\"", escape_toml_string(notes)).unwrap();
     }
 }
 
@@ -1233,6 +1233,41 @@ CM_ SG_ 256 Speed "Vehicle speed in km/h";
             "Missing signal comment: got {}",
             result
         );
+    }
+
+    #[test]
+    fn a_signal_with_value_labels_keeps_its_comment() {
+        let lines = [
+            r#"VAL_ 256 Plain 0 "Off" 1 "On" ;"#,
+            r#"VAL_ 256 Muxed 2 "Two" ;"#,
+            r#"CM_ SG_ 256 Plain "Plain comment";"#,
+            r#"CM_ SG_ 256 Muxed "Muxed comment";"#,
+        ];
+        let toml = one_message(&format!(
+            r#" SG_ Sel M : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ Plain : 8|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ Muxed m1 : 16|8@1+ (1,0) [0|255] "" Vector__XXX
+
+{}
+"#,
+            lines.join("\n")
+        ))
+        .unwrap();
+        let catalogue = crate::Catalogue::parse(&toml).unwrap();
+        let frame = catalogue.frame(256).unwrap();
+        let muxed = &frame.mux.as_ref().unwrap().cases["1"].signals[0];
+        for (signal, comment, labels) in [
+            (&frame.signals[0], "Plain comment", 2),
+            (muxed, "Muxed comment", 1),
+        ] {
+            assert_eq!(signal.notes, [comment], "{toml}");
+            assert_eq!(signal.enum_map.as_ref().unwrap().len(), labels, "{toml}");
+        }
+
+        let exported = crate::dbc::render_catalogue_as_dbc(&toml, "Vector__XXX").unwrap();
+        for line in lines {
+            assert!(exported.lines().any(|l| l == line), "{line}\n{exported}");
+        }
     }
 
     #[test]

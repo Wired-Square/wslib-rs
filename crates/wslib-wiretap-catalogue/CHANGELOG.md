@@ -19,6 +19,8 @@
   had a file with both refused. Any other id with bit 31 and bit 29 or 30 is
   refused, naming the line, as those bits were dropped and `CM_ BO_ 2684354817`
   landed on `BO_ 2147483905`.
+- Fix: DBC import keeps the comment of a signal that has value labels. It wrote
+  `notes` inside the signal's `enum` table, where nothing reads it.
 
 ## 0.6.8
 

@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.6.9
+
+- Fix: `validate_frame_fields` takes the catalogue's `default_extended`
+  (`defaultExtended` in JSON and TS) for a CAN frame that does not set
+  `extended`, before the id's width. With `default_extended = false` it
+  passed `0x800`, which no standard frame has. A caller that does not send it
+  sees no change.
+- Fix: `validate_frame_fields` refuses a CAN frame that is an existing one
+  spelt another way, naming its key. `224` beside `0x0E0` passed, as only key
+  text was compared. Send each frame's `key` and own `extended` in the new
+  `existing_frames` (`existingFrames` in JSON and TS), a list of the new
+  `ExistingFrame`. A standard and an extended frame with one number are still
+  two frames. A caller that does not send it sees no change. A Rust struct
+  literal of `FrameInput` that names every field needs both new ones.
+- Fix: DBC export refuses a CAN frame key over 29 bits, naming it.
+  `0x20000000` went out as `BO_ 2684354560`, an id no frame has, and
+  `0x9800F300` as the id of `0x1800F300`. `0x9800F300` alone, which DBC import
+  wrote before 0.6.7, no longer exports: rename the key to `0x1800F300`.
+- Fix: DBC import drops `BO_ 3221225472`, which by convention is named
+  `VECTOR__INDEPENDENT_SIG_MSG` and holds signals of no message, and every
+  `CM_`, `VAL_` and `SG_MUL_VAL_` line for it. It came in as an extended frame
+  `0x00000000`, took the comments and value labels of `BO_ 2147483648`, and
+  had a file with both refused. Any other id with bit 31 and bit 29 or 30 is
+  refused, naming the line, as those bits were dropped and `CM_ BO_ 2684354817`
+  landed on `BO_ 2147483905`.
+- Fix: DBC import keeps the comment of a signal that has value labels. It wrote
+  `notes` inside the signal's `enum` table, where nothing reads it.
+- Fix: DBC import writes the selector values of an `SG_MUL_VAL_` line as one
+  mux case, such as `"0-3"` or `"0-3,7"`, where they have the same signals. It
+  wrote a case for each value with a copy of each signal, which the flattened
+  DBC export then wrote as signals that share a name. A range over 1001 values
+  is split into parts that decode reads whole. What a frame decodes to is
+  unchanged, but the matched case's key is now the whole `"0-3"`.
+- Fix: DBC import reads `\"` as `"` and `\\` as `\` in a comment, value label
+  or unit, as export writes them. It kept the backslashes, and each export
+  and import added more. A `\` before anything else, as in `C:\temp`, stays.
+
 ## 0.6.8
 
 - Fix: DBC import refuses an id over 16 bits without bit 31, naming the line

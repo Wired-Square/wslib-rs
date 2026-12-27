@@ -13,7 +13,8 @@ use crate::model::{
 use crate::mux_case::is_mux_case_key;
 use crate::parse::{
     MAX_PRECISION, can_id, header_position, parse_can_config, parse_checksum, parse_id,
-    parse_tunnel_addressing, parse_tunnel_payload, raw_signals, repeated_can_keys, signal_entries,
+    parse_tunnel_addressing, parse_tunnel_payload, raw_signals, repeated_can_keys,
+    resolve_extended, signal_entries,
 };
 use crate::serial_framing::FramingMode;
 use crate::uds::validate_uds;
@@ -1102,6 +1103,8 @@ pub struct FrameInput {
     pub max_length: Option<i64>,
     // CAN
     pub extended: Option<bool>,
+    /// `[meta.can].default_extended`, for a frame without its own `extended`.
+    pub default_extended: Option<bool>,
     // Modbus
     pub register_number: Option<i64>,
     pub device_address: Option<i64>,
@@ -1115,10 +1118,36 @@ pub struct FrameInput {
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     #[serde(default)]
     pub existing_keys: Vec<String>,
+    /// The catalogue's CAN frames, to find one that `key` spells another way.
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    #[serde(default)]
+    pub existing_frames: Vec<ExistingFrame>,
     pub original_key: Option<String>,
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     #[serde(default)]
     pub available_peers: Vec<String>,
+}
+
+/// A CAN frame's key and its own `extended`, where it sets one.
+#[derive(Debug, Default, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(optional_fields = nullable))]
+#[serde(rename_all = "camelCase")]
+pub struct ExistingFrame {
+    pub key: String,
+    pub extended: Option<bool>,
+}
+
+/// The key of another existing frame with the number and kind of `f`.
+fn same_can_frame(f: &FrameInput) -> Option<&str> {
+    let number_and_kind = |key: &str, extended| {
+        let id = parse_id(key)?;
+        Some((id, resolve_extended(id, extended, f.default_extended)))
+    };
+    let edited = number_and_kind(&f.key, f.extended)?;
+    (f.existing_frames.iter())
+        .filter(|other| f.original_key.as_ref() != Some(&other.key))
+        .find(|other| number_and_kind(&other.key, other.extended) == Some(edited))
+        .map(|other| other.key.as_str())
 }
 
 pub fn validate_frame_fields(f: &FrameInput) -> Vec<ValidationError> {
@@ -1152,7 +1181,7 @@ pub fn validate_frame_fields(f: &FrameInput) -> Vec<ValidationError> {
         ));
     }
 
-    let is_unique = |id: &str| {
+    let key_exists = |id: &str| {
         let original = f.original_key.as_deref();
         original != Some(id) && f.existing_keys.iter().any(|k| k == id)
     };
@@ -1170,10 +1199,7 @@ pub fn validate_frame_fields(f: &FrameInput) -> Vec<ValidationError> {
                     "ID must be hex (e.g., \"0x123\") or decimal (e.g., \"291\")",
                 ));
             } else if let Some(num) = parse_id(id) {
-                // Extended when explicitly set, else inferred from the id width
-                // (so the legacy editor, which doesn't pass `extended`, isn't
-                // newly rejected).
-                let extended = f.extended.unwrap_or(num > 0x7ff);
+                let extended = resolve_extended(num, f.extended, f.default_extended);
                 let max = if extended { MAX_EXTENDED_ID } else { 0x7FF };
                 if num > max {
                     e.push(err(
@@ -1186,8 +1212,13 @@ pub fn validate_frame_fields(f: &FrameInput) -> Vec<ValidationError> {
                     ));
                 }
             }
-            if is_unique(id) {
+            if key_exists(id) {
                 e.push(err("id", format!("CAN frame with ID {id} already exists")));
+            } else if let Some(other) = same_can_frame(f) {
+                e.push(err(
+                    "id",
+                    format!("CAN frame with ID {id} already exists as {other}"),
+                ));
             }
         }
         "modbus" => {
@@ -1239,7 +1270,7 @@ pub fn validate_frame_fields(f: &FrameInput) -> Vec<ValidationError> {
                     "Frame identifier must be hex like \"0x123\", a decimal number, or a valid identifier",
                 ));
             }
-            if !id.is_empty() && is_unique(id) {
+            if !id.is_empty() && key_exists(id) {
                 e.push(err(
                     "frame_id",
                     format!("Serial frame \"{id}\" already exists"),
@@ -1935,6 +1966,136 @@ length = 4
             }))
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_frame_without_extended_takes_default_extended_then_the_ids_width() {
+        const STANDARD: &str = "Standard ID must be 0-2047 (0x7FF)";
+        for (extended, default_extended, key, refusal) in [
+            (None, Some(false), "0x800", Some(STANDARD)),
+            (None, Some(false), "0x7FF", None),
+            (None, Some(true), "0x800", None),
+            (Some(true), Some(false), "0x800", None),
+            (Some(false), Some(true), "0x800", Some(STANDARD)),
+            (None, None, "0x800", None),
+        ] {
+            let errors = frame(serde_json::json!({
+                "protocol": "can", "key": key,
+                "extended": extended, "defaultExtended": default_extended,
+            }));
+            let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+            assert_eq!(
+                messages,
+                Vec::from_iter(refusal),
+                "{key}: extended {extended:?}, default {default_extended:?}"
+            );
+        }
+    }
+
+    fn id_messages(input: serde_json::Value) -> Vec<String> {
+        (frame(input).into_iter())
+            .filter(|e| e.field == "id")
+            .map(|e| e.message)
+            .collect()
+    }
+
+    #[test]
+    fn another_spelling_of_an_existing_can_frame_is_refused_by_name() {
+        for (key, other) in [
+            ("224", "0x0E0"),
+            ("0x0E0", "224"),
+            ("0xe0", "0x0E0"),
+            ("0x18FF50E5", "419385573"),
+        ] {
+            assert_eq!(
+                id_messages(serde_json::json!({
+                    "protocol": "can", "key": key, "existingKeys": ["0x100", other],
+                    "existingFrames": [{ "key": "0x100" }, { "key": other }],
+                })),
+                [format!("CAN frame with ID {key} already exists as {other}")],
+            );
+        }
+    }
+
+    #[test]
+    fn can_frames_that_share_a_number_are_one_frame_only_where_their_kinds_match() {
+        for (extended, default_extended, other_extended, refused) in [
+            (Some(false), None, Some(true), false),
+            (Some(true), None, Some(false), false),
+            (Some(true), None, Some(true), true),
+            (Some(true), None, None, false),
+            (Some(true), Some(true), None, true),
+            (Some(false), Some(true), None, false),
+            (None, Some(true), Some(false), false),
+            (None, Some(true), Some(true), true),
+        ] {
+            let messages = id_messages(serde_json::json!({
+                "protocol": "can", "key": "224",
+                "extended": extended, "defaultExtended": default_extended,
+                "existingFrames": [{ "key": "0x0E0", "extended": other_extended }],
+            }));
+            assert_eq!(
+                !messages.is_empty(),
+                refused,
+                "{extended:?} beside {other_extended:?}, default {default_extended:?}: {messages:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_edited_can_frame_collides_with_another_frame_but_not_with_itself() {
+        for (key, extended, collides_with) in [
+            ("0x0E0", false, None),
+            ("224", false, None),
+            ("0x0E0", true, Some("0x000000E0")),
+            ("224", true, Some("0x000000E0")),
+            ("256", false, Some("0x100")),
+            ("256", true, None),
+        ] {
+            let messages = id_messages(serde_json::json!({
+                "protocol": "can", "key": key, "extended": extended, "originalKey": "0x0E0",
+                "existingFrames": [
+                    { "key": "0x0E0", "extended": false },
+                    { "key": "0x000000E0", "extended": true },
+                    { "key": "0x100", "extended": false },
+                ],
+            }));
+            let expected = collides_with
+                .map(|other| format!("CAN frame with ID {key} already exists as {other}"));
+            assert_eq!(messages, Vec::from_iter(expected), "extended {extended}");
+        }
+    }
+
+    #[test]
+    fn a_can_key_in_both_existing_lists_is_reported_once() {
+        assert_eq!(
+            id_messages(serde_json::json!({
+                "protocol": "can", "key": "0x0E0", "existingKeys": ["0x0E0"],
+                "existingFrames": [{ "key": "0x0E0" }],
+            })),
+            ["CAN frame with ID 0x0E0 already exists"]
+        );
+    }
+
+    #[test]
+    fn existing_frames_refuse_nothing_when_absent_not_an_id_or_not_can() {
+        for (protocol, existing_frames) in [
+            ("can", None),
+            ("can", Some("engine")),
+            ("serial", Some("0x0E0")),
+        ] {
+            let mut input = serde_json::json!({
+                "protocol": protocol, "key": "224", "existingKeys": ["0x0E0"],
+            });
+            if let Some(key) = existing_frames {
+                input["existingFrames"] = serde_json::json!([{ "key": key }]);
+            }
+            let errors = frame(input);
+            assert!(
+                errors.is_empty(),
+                "{protocol} {existing_frames:?}: {errors:?}"
+            );
+        }
     }
 
     #[test]

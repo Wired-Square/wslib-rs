@@ -8,6 +8,7 @@ use rust_decimal::prelude::FromPrimitive;
 
 use crate::DocumentError;
 use crate::decode::parse_mux_case_values;
+use crate::isotp::MAX_EXTENDED_ID;
 use crate::model::{EffectiveDefaults, Endianness};
 use crate::mux_case::is_mux_case_key;
 use crate::parse::{
@@ -678,7 +679,7 @@ fn collect_extended_mux_info(
 }
 
 /// Convert a list of values to ranges (e.g., [0,1,2,5,6] -> [(0,2), (5,6)])
-fn values_to_ranges(values: &[u64]) -> Vec<(u64, u64)> {
+pub(super) fn values_to_ranges(values: &[u64]) -> Vec<(u64, u64)> {
     if values.is_empty() {
         return vec![];
     }
@@ -791,6 +792,11 @@ fn render(
             {
                 let frame_id = parse_id(id_str)
                     .ok_or_else(|| format!("CAN frame key \"{id_str}\" is not a frame id"))?;
+                if frame_id > MAX_EXTENDED_ID {
+                    return Err(format!(
+                        "CAN frame key \"{id_str}\" is over 0x1FFFFFFF, the highest 29-bit id"
+                    ));
+                }
                 let extended = is_extended_frame(frame_id, frame_value, can_config.as_ref());
                 let message_id = if extended {
                     frame_id | EXTENDED_ID_FLAG
@@ -2456,6 +2462,36 @@ signal = [{ name = "Speed", start_bit = 0, bit_length = 16 }]
                 "{error:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_frame_key_over_29_bits_is_refused_by_name() {
+        let frames = |keys: &[&str]| -> String {
+            (keys.iter())
+                .map(|key| format!("[frame.can.{key}]\nlength = 8\n"))
+                .collect()
+        };
+        for (keys, named) in [
+            (&["0x20000000"][..], "\"0x20000000\""),
+            (&["536870912"], "\"536870912\""),
+            (&["0x9800F300"], "\"0x9800F300\""),
+            (&["0x1800F300", "0x9800F300"], "\"0x9800F300\""),
+        ] {
+            let refused = render_catalogue_as_dbc(&frames(keys), "Rx");
+            assert!(
+                matches!(&refused, Err(DocumentError::Refused(why)) if why.contains(named)),
+                "{keys:?}: {refused:?}"
+            );
+        }
+
+        let widest = frames(&["0x1FFFFFFF"]);
+        let dbc = render_catalogue_as_dbc(&widest, "Rx").unwrap();
+        assert!(dbc.contains("\nBO_ 2684354559 MSG_1FFFFFFF: 8 "), "{dbc}");
+        let imported = crate::dbc::convert_dbc_to_toml(&dbc).unwrap();
+        assert!(
+            imported.contains("[frame.can.\"0x1FFFFFFF\"]"),
+            "{imported}"
+        );
     }
 
     #[test]

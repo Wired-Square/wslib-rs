@@ -10,6 +10,10 @@
   It kept bit 31 and wrote `0x9800F300`, an id no frame has. An id over
   `0x7FF` written both with and without bit 31 is refused, as both are one
   frame.
+- Fix: `validate` reports two CAN frame keys that spell one frame, such as
+  `0x0E0` and `224`, and DBC export refuses them. It wrote two `BO_` lines
+  with one id. A standard and an extended frame with one number stay two
+  frames.
 
 ## 0.6.6
 

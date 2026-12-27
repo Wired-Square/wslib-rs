@@ -12,7 +12,7 @@ use crate::model::{EffectiveDefaults, Endianness};
 use crate::mux_case::is_mux_case_key;
 use crate::parse::{
     byte_order_of, find_frame_by_numeric_id, id_ref_to_string, is_extended_frame, parse_can_config,
-    parse_id, signal_entries,
+    parse_id, repeated_can_keys, signal_entries,
 };
 
 /// Marks a 29-bit id on every DBC line that carries one.
@@ -866,6 +866,11 @@ fn render(
 
                 frames.push((frame_id, message_id, frame));
             }
+        }
+        if let Some((first, key)) = repeated_can_keys(can_table, can_config.as_ref()).next() {
+            return Err(format!(
+                "CAN frame keys \"{first}\" and \"{key}\" are the same frame"
+            ));
         }
     }
 
@@ -2371,6 +2376,26 @@ signal = [{ name = "Speed", start_bit = 0, bit_length = 16 }]
         let dbc = render_catalogue_as_dbc(toml, "Rx").unwrap();
         for line in ["BO_ 224 Std: ", "BO_ 2147483872 Ext: "] {
             assert!(dbc.lines().any(|l| l.starts_with(line)), "{line}\n{dbc}");
+        }
+    }
+
+    #[test]
+    fn two_keys_for_one_frame_are_refused_naming_both() {
+        for (config, a, b) in [
+            ("default_extended = true", "0x000000E0", "0x0E0"),
+            ("", "0x0E0", "224"),
+        ] {
+            let toml = format!(
+                "[meta.can]\n{config}\n\
+                 [frame.can.{a}]\nname = \"A\"\nlength = 8\n\
+                 [frame.can.{b}]\nname = \"B\"\nlength = 4\n"
+            );
+            let error = render_catalogue_as_dbc(&toml, "Rx").unwrap_err();
+            assert!(
+                matches!(&error, DocumentError::Refused(why)
+                    if why.contains(&format!("\"{a}\"")) && why.contains(&format!("\"{b}\""))),
+                "{error:?}"
+            );
         }
     }
 

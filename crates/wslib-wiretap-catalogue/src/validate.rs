@@ -12,8 +12,8 @@ use crate::model::{
 };
 use crate::mux_case::is_mux_case_key;
 use crate::parse::{
-    MAX_PRECISION, can_id, header_position, parse_checksum, parse_id, parse_tunnel_addressing,
-    parse_tunnel_payload, raw_signals, signal_entries,
+    MAX_PRECISION, can_id, header_position, parse_can_config, parse_checksum, parse_id,
+    parse_tunnel_addressing, parse_tunnel_payload, raw_signals, repeated_can_keys, signal_entries,
 };
 use crate::serial_framing::FramingMode;
 use crate::uds::validate_uds;
@@ -53,6 +53,15 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
                 validate_can_frame(frame_id, frame_def, &mut errors);
             }
         }
+        let can_config = parse_can_config(&Value::Table(table.clone()));
+        errors.extend(
+            repeated_can_keys(can, can_config.as_ref()).map(|(first, key)| {
+                err(
+                    format!("frame.can.{key}"),
+                    format!("Duplicate CAN frame id '{key}' (the same frame as '{first}')"),
+                )
+            }),
+        );
         let iso_tp = |frame: &Value| {
             frame
                 .get("tunnel")
@@ -1260,6 +1269,70 @@ start_bit = 0
 bit_length = 16
 "#;
         assert!(validate(toml).is_empty());
+    }
+
+    fn validate_can_keys(config: &str, frames: &[(&str, &str)]) -> Vec<(String, String)> {
+        let frames = (frames.iter()).map(|(key, body)| format!("[frame.can.{key}]\n{body}\n"));
+        let toml =
+            format!("[meta]\nname = \"x\"\n[meta.can]\n{config}\n") + &frames.collect::<String>();
+        (validate(&toml).into_iter())
+            .map(|e| (e.field, e.message))
+            .collect()
+    }
+
+    #[test]
+    fn each_key_that_repeats_a_can_frame_is_a_finding_naming_both() {
+        let finding = |key: &str, first: &str| {
+            (
+                format!("frame.can.{key}"),
+                format!("Duplicate CAN frame id '{key}' (the same frame as '{first}')"),
+            )
+        };
+        assert_eq!(
+            validate_can_keys(
+                "default_extended = true",
+                &[("0x0E0", "length = 8"), ("0x000000E0", "length = 4")]
+            ),
+            [finding("0x0E0", "0x000000E0")]
+        );
+        assert_eq!(
+            validate_can_keys(
+                "",
+                &[
+                    ("291", ""),
+                    ("0x123", ""),
+                    ("0x0123", ""),
+                    ("0x800", ""),
+                    ("0x0800", "extended = true"),
+                ]
+            ),
+            [
+                finding("0x123", "0x0123"),
+                finding("0x800", "0x0800"),
+                finding("291", "0x0123"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_standard_and_an_extended_can_frame_with_one_number_are_two_frames() {
+        for (config, standard, extended) in [
+            ("", "", "extended = true"),
+            ("default_extended = true", "extended = false", ""),
+        ] {
+            let findings =
+                validate_can_keys(config, &[("0x0E0", standard), ("0x000000E0", extended)]);
+            assert_eq!(findings, [], "{config}");
+        }
+    }
+
+    #[test]
+    fn a_can_key_that_is_no_id_repeats_no_frame() {
+        let findings = validate_can_keys(
+            "",
+            &[("config", ""), ("speed", ""), ("rpm", ""), ("0x100", "")],
+        );
+        assert_eq!(findings, []);
     }
 
     #[test]

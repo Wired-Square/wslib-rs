@@ -8,6 +8,10 @@
   passed `0x800`, which no standard frame has. A caller that does not send it
   sees no change. A Rust struct literal of `FrameInput` that names every
   field needs the new one.
+- Fix: DBC export refuses a CAN frame key over 29 bits, naming it.
+  `0x20000000` went out as `BO_ 2684354560`, an id no frame has, and
+  `0x9800F300` as the id of `0x1800F300`. `0x9800F300` alone, which DBC import
+  wrote before 0.6.7, no longer exports: rename the key to `0x1800F300`.
 
 ## 0.6.8
 

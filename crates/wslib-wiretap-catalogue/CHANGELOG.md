@@ -6,6 +6,9 @@
   and the id as the file spells it. It kept the low 16 bits, so
   `BO_ 402715392` came in as `0x0000F300`, and a `CM_`, `VAL_` or
   `SG_MUL_VAL_` line could land on another message.
+- Fix: DBC import refuses two `BO_` lines that become one frame, naming each
+  id as the file spells it. Two lines with one id wrote one TOML table twice,
+  which does not parse.
 
 ## 0.6.7
 

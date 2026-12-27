@@ -11,7 +11,7 @@ use wslib_wiretap_catalogue::model::{
     RegisterType, SerialConfig, Signal, SignalFormat, TunnelProtocol, ValidationError,
 };
 use wslib_wiretap_catalogue::summary::{CaseRow, CatalogueSummary, FrameRow, MuxRow};
-use wslib_wiretap_catalogue::validate::{ChecksumInput, FrameInput, SignalInput};
+use wslib_wiretap_catalogue::validate::{ChecksumInput, ExistingFrame, FrameInput, SignalInput};
 use wslib_wiretap_catalogue::{
     DeclaredSafety, DiffKind, DiffRow, DtcFormat, FrameLayout, LayoutRange, MirrorVerdict,
     RangeKind, RtuSettings, ServiceSafety, UdsConfig, UdsEntry, UdsService, UdsSide, UdsTables,
@@ -329,7 +329,12 @@ fn validation_inputs_may_leave_out_what_serde_defaults() {
          deviceAddress?: number | null, registerType?: string | null, \
          registerBase?: number | null, nodeAddress?: number | null, \
          delimiter?: Array<number> | null, existingKeys?: Array<string>, \
-         originalKey?: string | null, availablePeers?: Array<string>, };"
+         existingFrames?: Array<ExistingFrame>, originalKey?: string | null, \
+         availablePeers?: Array<string>, };"
+    );
+    assert_eq!(
+        decl::<ExistingFrame>(),
+        "type ExistingFrame = { key: string, extended?: boolean | null, };"
     );
     assert_eq!(
         decl::<SignalInput>(),

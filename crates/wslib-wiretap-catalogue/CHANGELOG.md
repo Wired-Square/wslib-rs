@@ -6,8 +6,14 @@
   (`defaultExtended` in JSON and TS) for a CAN frame that does not set
   `extended`, before the id's width. With `default_extended = false` it
   passed `0x800`, which no standard frame has. A caller that does not send it
-  sees no change. A Rust struct literal of `FrameInput` that names every
-  field needs the new one.
+  sees no change.
+- Fix: `validate_frame_fields` refuses a CAN frame that is an existing one
+  spelt another way, naming its key. `224` beside `0x0E0` passed, as only key
+  text was compared. Send each frame's `key` and own `extended` in the new
+  `existing_frames` (`existingFrames` in JSON and TS), a list of the new
+  `ExistingFrame`. A standard and an extended frame with one number are still
+  two frames. A caller that does not send it sees no change. A Rust struct
+  literal of `FrameInput` that names every field needs both new ones.
 - Fix: DBC export refuses a CAN frame key over 29 bits, naming it.
   `0x20000000` went out as `BO_ 2684354560`, an id no frame has, and
   `0x9800F300` as the id of `0x1800F300`. `0x9800F300` alone, which DBC import

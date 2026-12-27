@@ -197,9 +197,12 @@ pub fn parse_id(id: &str) -> Option<u32> {
 }
 
 pub(crate) fn is_extended_frame(id: u32, body: &Value, can: Option<&CanConfig>) -> bool {
-    as_bool(body, "extended")
-        .or(can.and_then(|c| c.default_extended))
-        .unwrap_or(id > 0x7ff)
+    let default = can.and_then(|c| c.default_extended);
+    resolve_extended(id, as_bool(body, "extended"), default)
+}
+
+pub(crate) fn resolve_extended(id: u32, own: Option<bool>, default: Option<bool>) -> bool {
+    own.or(default).unwrap_or(id > 0x7ff)
 }
 
 /// Each key that spells the CAN frame of a key before it, after that key. A

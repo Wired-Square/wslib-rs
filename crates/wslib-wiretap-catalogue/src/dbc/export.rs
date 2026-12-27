@@ -872,7 +872,7 @@ fn render(
         let dlc = dlc_from_usage(frame);
         let default_name = format!("MSG_{:03X}", frame_id);
         let name = dbc_identifier(frame.name.as_deref().unwrap_or(&default_name));
-        let transmitter = dbc_identifier(frame.transmitter.as_deref().unwrap_or("WireTAP"));
+        let transmitter = dbc_identifier(frame.transmitter.as_deref().unwrap_or("Vector__XXX"));
 
         out.push_str(&format!(
             "BO_ {} {}: {} {}\n",
@@ -1804,6 +1804,16 @@ signals = [
             assert!(dbc.lines().any(|l| l.starts_with(line)), "{line}\n{dbc}");
         }
         crate::dbc::convert_dbc_to_toml(&dbc).unwrap();
+    }
+
+    #[test]
+    fn a_frame_with_no_transmitter_exports_with_no_sender_and_imports_with_none() {
+        let toml = "[frame.can.0x100]\nlength = 8\n".to_string() + &signal_at("", "x", 0, "");
+        let dbc = render_catalogue_as_dbc(&toml, "Rx").unwrap();
+        assert!(dbc.contains("\nBU_: Rx\n"), "{dbc}");
+        assert!(dbc.contains("\nBO_ 256 MSG_100: 8 Vector__XXX\n"), "{dbc}");
+        let imported = crate::dbc::convert_dbc_to_toml(&dbc).unwrap();
+        assert!(!imported.contains("transmitter"), "{imported}");
     }
 
     #[test]

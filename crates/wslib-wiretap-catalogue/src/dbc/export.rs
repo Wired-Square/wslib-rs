@@ -11,7 +11,7 @@ use crate::decode::parse_mux_case_values;
 use crate::model::{EffectiveDefaults, Endianness};
 use crate::mux_case::is_mux_case_key;
 use crate::parse::{
-    byte_order_of, find_frame_by_numeric_id, id_ref_to_string, is_extended_frame, parse_can_config,
+    byte_order_of, find_source_frame, id_ref_to_string, is_extended_frame, parse_can_config,
     parse_id, repeated_can_keys, signal_entries,
 };
 
@@ -791,7 +791,8 @@ fn render(
             {
                 let frame_id = parse_id(id_str)
                     .ok_or_else(|| format!("CAN frame key \"{id_str}\" is not a frame id"))?;
-                let message_id = if is_extended_frame(frame_id, frame_value, can_config.as_ref()) {
+                let extended = is_extended_frame(frame_id, frame_value, can_config.as_ref());
+                let message_id = if extended {
                     frame_id | EXTENDED_ID_FLAG
                 } else {
                     frame_id
@@ -799,7 +800,8 @@ fn render(
 
                 let named_by = |key| {
                     let id = frame_value.get(key).and_then(id_ref_to_string)?;
-                    find_frame_by_numeric_id(&id, can_frames).and_then(CanFrameDoc::from_toml)
+                    find_source_frame(&id, id_str, extended, can_frames, can_config.as_ref())
+                        .and_then(CanFrameDoc::from_toml)
                 };
 
                 // Handle mirror_of: merge signals from primary frame
@@ -2118,6 +2120,63 @@ signal = [
                     "{key}: {reference}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn of_two_frames_with_one_number_export_takes_the_one_the_parser_does() {
+        const SHORT: &str = "3 Short\n  SG_ Short :";
+        const LONG: &str = "5 Long\n  SG_ Long :";
+        for (config, long, short, reference, line, expected) in [
+            ("", "true", "false", "\"0x0E0\"", "BO_ 512", SHORT),
+            ("", "false", "true", "\"0x0E0\"", "BO_ 512", SHORT),
+            ("", "true", "false", "\"0x000000E0\"", "BO_ 512", LONG),
+            ("", "true", "false", "224", "BO_ 512", SHORT),
+            ("", "false", "true", "224", "BO_ 512", LONG),
+            (
+                "default_extended = true",
+                "false",
+                "true",
+                "224",
+                "BO_ 2147484160",
+                SHORT,
+            ),
+        ] {
+            let toml = format!(
+                "[meta]\nname = \"x\"\n[meta.can]\n{config}\n\
+                 [frame.can.0x000000E0]\nextended = {long}\nlength = 5\ntransmitter = \"Long\"\n\
+                 signals = [{{ name = \"Long\", start_bit = 0, bit_length = 8 }}]\n\
+                 [frame.can.0x0E0]\nextended = {short}\nlength = 3\ntransmitter = \"Short\"\n\
+                 signals = [{{ name = \"Short\", start_bit = 0, bit_length = 8 }}]\n\
+                 [frame.can.0x200]\nmirror_of = {reference}\n\
+                 [frame.can.0x201]\ncopy = {reference}\n\
+                 signals = [{{ name = \"Own\", start_bit = 0, bit_length = 8 }}]\n"
+            );
+            let dbc = render_catalogue_as_dbc(&toml, "Vector__XXX").unwrap();
+            let mirror = format!("{line} MSG_200: {expected}");
+            assert!(dbc.contains(&mirror), "{mirror}\n{dbc}");
+            let copied = expected.split('\n').next().unwrap();
+            let copy = format!(" MSG_201: {copied}\n  SG_ Own :");
+            assert!(dbc.contains(&copy), "{copy}\n{dbc}");
+        }
+    }
+
+    #[test]
+    fn a_frame_that_names_its_own_number_exports_the_other_frames_signals() {
+        for (key, other, line) in [
+            ("0x0E0", "0x000000E0", "BO_ 224"),
+            ("0x000000E0", "0x0E0", "BO_ 2147483872"),
+        ] {
+            let toml = format!(
+                "[frame.can.{key}]\nextended = {}\nmirror_of = 224\n\
+                 [frame.can.{other}]\nextended = {}\nlength = 3\ntransmitter = \"Other\"\n\
+                 signals = [{{ name = \"Source\", start_bit = 0, bit_length = 8 }}]\n",
+                key == "0x000000E0",
+                other == "0x000000E0",
+            );
+            let dbc = render_catalogue_as_dbc(&toml, "Vector__XXX").unwrap();
+            let mirror = format!("{line} MSG_0E0: 3 Other\n  SG_ Source :");
+            assert!(dbc.contains(&mirror), "{mirror}\n{dbc}");
         }
     }
 

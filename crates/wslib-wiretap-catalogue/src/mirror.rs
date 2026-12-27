@@ -180,8 +180,7 @@ impl MirrorTracker {
             let Some(source) = frame
                 .mirror_of
                 .as_deref()
-                .and_then(crate::parse::parse_id)
-                .and_then(|id| catalogue.protocol_frame(frame.protocol, id))
+                .and_then(|reference| catalogue.source_frame(frame, reference))
             else {
                 continue;
             };
@@ -617,6 +616,34 @@ bit_length = 8
             "without the override the same bytes must latch Mismatch"
         );
         assert_eq!(without.mismatched_byte_indices, vec![1]);
+    }
+
+    #[test]
+    fn a_mirrors_window_is_from_the_frame_the_parser_mirrors() {
+        let compared = |reference: &str| {
+            let cat = parse(&format!(
+                r#"
+[meta]
+name = "t"
+[frame.can.0x000000E0]
+extended = true
+interval_ms = 10
+signals = [{{ name = "Long", start_bit = 0, bit_length = 8 }}]
+[frame.can.0x0E0]
+interval_ms = 1000
+signals = [{{ name = "Short", start_bit = 0, bit_length = 8 }}]
+[frame.can.0x200]
+mirror_of = {reference}
+"#
+            ));
+            let mut tracker = MirrorTracker::new(&cat);
+            tracker.observe(0x0E0, &[1], 0.0);
+            tracker.observe(0x200, &[1], 0.5);
+            verdict(&tracker, 0x200).unwrap().is_valid
+        };
+        assert_eq!(compared("\"0x0E0\""), Some(true));
+        assert_eq!(compared("224"), Some(true));
+        assert_eq!(compared("\"0x000000E0\""), None);
     }
 
     #[test]

@@ -12,6 +12,13 @@
 - Fix: `validate` reports a CAN frame key over 29 bits, such as the
   `0x9800F300` that DBC import wrote before 0.6.7. No frame has that id, and
   nothing said so. The catalogue still loads.
+- Fix: where two CAN frame keys share the number a `mirror_of` or `copy`
+  names, it takes the key spelt the same, then the frame of its own kind,
+  standard or extended, then the first, and itself only when it spells its
+  own key or no other frame has the number. It took the first in text order,
+  so `mirror_of = "0x0E0"` read an extended `0x000000E0`. DBC export, the
+  summary and `MirrorTracker`'s window follow the same rule. The tracker
+  still matches delivered frames by number alone.
 
 ## 0.6.7
 

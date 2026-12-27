@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.8
+
+- Fix: DBC import refuses an id over 16 bits without bit 31, naming the line
+  and the id as the file spells it. It kept the low 16 bits, so
+  `BO_ 402715392` came in as `0x0000F300`, and a `CM_`, `VAL_` or
+  `SG_MUL_VAL_` line could land on another message.
+
 ## 0.6.7
 
 - Fix: DBC export sets bit 31 of an extended frame's id on every line that

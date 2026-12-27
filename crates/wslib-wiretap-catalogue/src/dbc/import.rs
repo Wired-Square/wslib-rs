@@ -3,6 +3,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use can_dbc::{ByteOrder, Comment, MultiplexIndicator, ValueDescription, ValueType};
+use can_dbc_pest::{DbcParser, Pair, Parser, Rule};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use wslib_wiretap_protocol::format_frame_id;
@@ -97,6 +98,7 @@ struct MuxCaseTree {
 /// Convert DBC file content to WireTAP TOML catalogue content.
 pub fn convert_dbc_to_toml(dbc_content: &str) -> Result<String, DocumentError> {
     let dbc = can_dbc::Dbc::try_from(dbc_content).map_err(|e| DocumentError::Dbc(Box::new(e)))?;
+    refuse_cut_id(&spelled_ids(dbc_content)?)?;
 
     // Build lookup tables
     let comment_map = build_comment_map(&dbc.comments);
@@ -280,6 +282,48 @@ pub fn convert_dbc_to_toml(dbc_content: &str) -> Result<String, DocumentError> {
     }
 
     Ok(out)
+}
+
+/// A message id before `can_dbc` cuts it to 16 bits, or to 29 with bit 31.
+struct SpelledId<'a> {
+    /// The statement up to its id, as `CM_ BO_ 256`.
+    statement: &'a str,
+    id: u32,
+}
+
+/// The message id of each statement import reads, in the file's order.
+fn spelled_ids(dbc_content: &str) -> Result<Vec<SpelledId<'_>>, DocumentError> {
+    let file =
+        DbcParser::parse(Rule::file, dbc_content).map_err(|e| DocumentError::Dbc(Box::new(e)))?;
+    Ok(file
+        .flat_map(Pair::into_inner)
+        .filter(|statement| {
+            matches!(
+                statement.as_rule(),
+                Rule::message | Rule::comment | Rule::value_table_def | Rule::sg_mul_val
+            )
+        })
+        .filter_map(|statement| {
+            let start = statement.as_span().start();
+            let id = (statement.into_inner().flatten())
+                .find(|pair| pair.as_rule() == Rule::message_id)?;
+            Some(SpelledId {
+                statement: &dbc_content[start..id.as_span().end()],
+                id: id.as_str().parse().ok()?,
+            })
+        })
+        .collect())
+}
+
+/// Refuses an id over 16 bits without bit 31, which `can_dbc` cuts to 16.
+fn refuse_cut_id(ids: &[SpelledId]) -> Result<(), DocumentError> {
+    let cut = 0x1_0000..EXTENDED_ID_FLAG;
+    match ids.iter().find(|spelled| cut.contains(&spelled.id)) {
+        Some(SpelledId { statement, .. }) => Err(DocumentError::Refused(format!(
+            "{statement}: an id over 65535 needs bit 31, which marks an extended id"
+        ))),
+        None => Ok(()),
+    }
 }
 
 #[derive(Debug, Clone, Hash, Eq, PartialEq)]
@@ -1887,6 +1931,89 @@ bit_length = 16
                 if why.contains("BO_ 4660 ") && why.contains("BO_ 2147488308 ")),
             "{error:?}"
         );
+    }
+
+    fn refusal(dbc: &str) -> String {
+        match convert_dbc_to_toml(dbc) {
+            Err(DocumentError::Refused(why)) => why,
+            other => panic!("{dbc}\n{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_id_over_16_bits_without_bit_31_is_refused_as_the_file_spells_it() {
+        let message = messages(&[256]);
+        let two_roots = " SG_ A M : 0|8@1+ (1,0) [0|255] \"\" Vector__XXX\n \
+                         SG_ B M : 8|8@1+ (1,0) [0|255] \"\" Vector__XXX\n";
+        for (dbc, named) in [
+            (messages(&[402715392]), "BO_ 402715392:"),
+            (messages(&[65536]), "BO_ 65536:"),
+            (messages(&[2147483647]), "BO_ 2147483647:"),
+            (messages(&[256, 65792]), "BO_ 65792:"),
+            (
+                messages(&[65792]).trim_end().to_string() + "\n" + two_roots,
+                "BO_ 65792:",
+            ),
+            (
+                message.clone() + "CM_ BO_ 65792 \"Stray\";\n",
+                "CM_ BO_ 65792:",
+            ),
+            (message.clone() + "CM_ 65792 \"Stray\";\n", "CM_ 65792:"),
+            (
+                message.clone() + "CM_ SG_ 65792 A \"Stray\";\n",
+                "CM_ SG_ 65792:",
+            ),
+            (message.clone() + "VAL_ 65792 A 1 \"One\";\n", "VAL_ 65792:"),
+            (
+                message + "SG_MUL_VAL_ 65792 A B 1-1;\n",
+                "SG_MUL_VAL_ 65792:",
+            ),
+        ] {
+            let why = refusal(&dbc);
+            assert!(why.starts_with(named), "{why}");
+        }
+    }
+
+    #[test]
+    fn an_id_over_16_bits_in_text_or_a_line_import_ignores_is_no_fault() {
+        let dbc = messages(&[256])
+            + "CM_ BO_ 256 \"See\nBO_ 65536 M: 8 A\nCM_ BO_ 65792 'x'\";\n\
+               // BO_ 65536 M: 8 A\n\
+               BO_TX_BU_ 65536 : A;\n\
+               BA_ \"Cycle\" BO_ 65536 100;\n\
+               SIG_VALTYPE_ 65536 S : 1;\n";
+        let toml = convert_dbc_to_toml(&dbc).unwrap();
+        assert_eq!(frame_ids(&toml), [("0x100".to_string(), 256, Some(false))]);
+    }
+
+    #[test]
+    fn the_message_that_holds_signals_of_no_message_imports() {
+        let dbc = "VERSION \"\"\nNS_ :\n\nBS_:\nBU_:\n\n\
+                   BO_ 3221225472 VECTOR__INDEPENDENT_SIG_MSG: 0 Vector__XXX\n \
+                   SG_ Spare : 0|8@1+ (1,0) [0|0] \"\" Vector__XXX\n\n\
+                   BO_ 65535 Unflagged: 8 Vector__XXX\n";
+        let toml = convert_dbc_to_toml(dbc).unwrap();
+        assert_eq!(
+            frame_ids(&toml),
+            [
+                ("0x00000000".to_string(), 0, Some(true)),
+                ("0x0000FFFF".to_string(), 0xFFFF, Some(true)),
+            ]
+        );
+        assert!(toml.contains("name = \"VECTOR__INDEPENDENT_SIG_MSG\""));
+        assert!(toml.contains("name = \"Spare\""));
+    }
+
+    #[test]
+    fn exported_ids_either_side_of_16_bits_import() {
+        let toml = "[frame.can.0x100]\nlength = 8\n\
+                    [frame.can.0x00000100]\nextended = true\nlength = 8\n\
+                    [frame.can.0x0000FFFF]\nlength = 8\n\
+                    [frame.can.0x00010000]\nlength = 8\n\
+                    [frame.can.0x00010100]\nlength = 8\n";
+        let dbc = crate::dbc::render_catalogue_as_dbc(toml, "Vector__XXX").unwrap();
+        let imported = convert_dbc_to_toml(&dbc).unwrap();
+        assert_eq!(frame_ids(&imported), frame_ids(toml), "{dbc}");
     }
 
     #[test]

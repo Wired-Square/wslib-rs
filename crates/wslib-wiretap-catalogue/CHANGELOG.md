@@ -33,6 +33,9 @@
   DBC export then wrote as signals that share a name. A range over 1001 values
   is split into parts that decode reads whole. What a frame decodes to is
   unchanged, but the matched case's key is now the whole `"0-3"`.
+- Fix: DBC import reads `\"` as `"` and `\\` as `\` in a comment, value label
+  or unit, as export writes them. It kept the backslashes, and each export
+  and import added more. A `\` before anything else, as in `C:\temp`, stays.
 
 ## 0.6.8
 

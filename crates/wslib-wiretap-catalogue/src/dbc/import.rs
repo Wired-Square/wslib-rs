@@ -64,6 +64,17 @@ fn escape_toml_string(s: &str) -> String {
         .replace('\t', "\\t")
 }
 
+/// Undoes export's `escape_dbc`. Other tools write a lone `\`, which stays.
+fn unescape_dbc(s: &str) -> String {
+    let mut chars = s.chars().peekable();
+    std::iter::from_fn(|| {
+        let c = chars.next()?;
+        let escaped = chars.next_if(|next| c == '\\' && matches!(next, '"' | '\\'));
+        Some(escaped.unwrap_or(c))
+    })
+    .collect()
+}
+
 #[derive(Debug, Clone)]
 struct ImportedSignal {
     name: String,
@@ -398,7 +409,7 @@ fn build_comment_map(comments: &[Comment]) -> HashMap<CommentKey, String> {
     for comment in comments {
         match comment {
             Comment::Message { id, comment, .. } => {
-                map.insert(CommentKey::Message(id.raw()), comment.clone());
+                map.insert(CommentKey::Message(id.raw()), unescape_dbc(comment));
             }
             Comment::Signal {
                 message_id,
@@ -408,7 +419,7 @@ fn build_comment_map(comments: &[Comment]) -> HashMap<CommentKey, String> {
             } => {
                 map.insert(
                     CommentKey::Signal(message_id.raw(), name.clone()),
-                    comment.clone(),
+                    unescape_dbc(comment),
                 );
             }
             _ => {} // Ignore node/env/plain comments
@@ -429,7 +440,7 @@ fn build_value_desc_map(vds: &[ValueDescription]) -> HashMap<(u32, String), Vec<
         {
             let mut entries: Vec<(i64, String)> = value_descriptions
                 .iter()
-                .map(|v| (v.id, v.description.clone()))
+                .map(|v| (v.id, unescape_dbc(&v.description)))
                 .collect();
             entries.sort_by_key(|(k, _)| *k);
             map.insert((message_id.raw(), name.clone()), entries);
@@ -754,7 +765,7 @@ fn convert_signal(
         offset: signal.offset,
         min: signal.min,
         max: signal.max,
-        unit: signal.unit.clone(),
+        unit: unescape_dbc(&signal.unit),
         receiver,
         notes,
         enum_values,
@@ -1292,6 +1303,86 @@ CM_ SG_ 256 Speed "Vehicle speed in km/h";
         let exported = crate::dbc::render_catalogue_as_dbc(&toml, "Vector__XXX").unwrap();
         for line in lines {
             assert!(exported.lines().any(|l| l == line), "{line}\n{exported}");
+        }
+    }
+
+    /// The note of frame 256, then the note, unit and labels of its plain
+    /// signal and of the one in mux case 1.
+    fn quoted_texts(toml: &str) -> Vec<String> {
+        let catalogue = crate::Catalogue::parse(toml).unwrap();
+        let frame = catalogue.frame(256).unwrap();
+        let muxed = &frame.mux.as_ref().unwrap().cases["1"].signals[0];
+        let mut texts = frame.notes.clone();
+        for signal in [&frame.signals[0], muxed] {
+            texts.extend(signal.notes.clone());
+            texts.extend(signal.unit.clone());
+            texts.extend(signal.enum_map.clone().unwrap().into_values());
+        }
+        texts
+    }
+
+    #[test]
+    fn a_backslash_escapes_only_a_quote_or_a_backslash_in_quoted_text() {
+        for (written, read) in [
+            (r#"\"Total\" power"#, r#""Total" power"#),
+            (r"a\\b", r"a\b"),
+            (r#"a\\\"b"#, r#"a\"b"#),
+            (r"a\\\\n", r"a\\n"),
+            (r"C:\temp", r"C:\temp"),
+            (r"a\\\b", r"a\\b"),
+        ] {
+            let toml = one_message(&format!(
+                r#" SG_ Sel M : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ Plain : 8|8@1+ (1,0) [0|255] "{written}" Vector__XXX
+ SG_ Muxed m1 : 16|8@1+ (1,0) [0|255] "{written}" Vector__XXX
+
+CM_ BO_ 256 "{written}";
+CM_ SG_ 256 Plain "{written}";
+CM_ SG_ 256 Muxed "{written}";
+VAL_ 256 Plain 0 "{written}" ;
+VAL_ 256 Muxed 0 "{written}" ;
+"#
+            ))
+            .unwrap();
+            assert_eq!(quoted_texts(&toml), [read; 7], "{written}");
+        }
+    }
+
+    #[test]
+    fn quoted_text_survives_export_and_import_in_both_modes() {
+        use crate::dbc::{MuxExportMode, render_catalogue_as_dbc_with_mode};
+
+        for text in [
+            r#"the "Total DC power" it reports"#,
+            r#""all of it""#,
+            r"C:\temp\new",
+            r"\\server\share",
+            r#"\"both\" and \\"both\\""#,
+        ] {
+            let quoted = format!("\"{}\"", escape_toml_string(text));
+            let texts = format!("notes = {quoted}, unit = {quoted}, enum = {{ 0 = {quoted} }}");
+            let toml = format!(
+                r#"
+[frame.can.0x100]
+length = 8
+notes = {quoted}
+signals = [{{ name = "Plain", start_bit = 8, bit_length = 8, {texts} }}]
+[frame.can.0x100.mux]
+name = "Sel"
+start_bit = 0
+bit_length = 8
+[frame.can.0x100.mux.1]
+signals = [{{ name = "Muxed", start_bit = 16, bit_length = 8, {texts} }}]
+"#
+            );
+            assert_eq!(quoted_texts(&toml), [text; 7]);
+            for mode in [MuxExportMode::Flattened, MuxExportMode::Extended] {
+                let export = |toml| render_catalogue_as_dbc_with_mode(toml, "Vector__XXX", mode);
+                let dbc = export(&toml).unwrap();
+                let imported = convert_dbc_to_toml(&dbc).unwrap();
+                assert_eq!(quoted_texts(&imported), [text; 7], "{mode:?}\n{dbc}");
+                assert_eq!(export(&imported).unwrap(), dbc, "{mode:?}");
+            }
         }
     }
 

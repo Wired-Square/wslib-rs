@@ -196,6 +196,12 @@ pub fn parse_id(id: &str) -> Option<u32> {
     }
 }
 
+pub(crate) fn is_extended_frame(id: u32, body: &Value, can: Option<&CanConfig>) -> bool {
+    as_bool(body, "extended")
+        .or(can.and_then(|c| c.default_extended))
+        .unwrap_or(id > 0x7ff)
+}
+
 /// Find a frame body in a section by its numeric id value (so `0x123` and `291`
 /// match). Mirrors `findFrameByNumericId`.
 pub(crate) fn find_frame_by_numeric_id<'a>(target: &str, section: &'a Value) -> Option<&'a Value> {
@@ -921,9 +927,7 @@ impl Catalogue {
                 let length = as_u32(body, "length")
                     .or(resolved.inherited.length)
                     .unwrap_or(8);
-                let is_extended = as_bool(body, "extended")
-                    .or(can.as_ref().and_then(|c| c.default_extended))
-                    .unwrap_or(num_id > 0x7ff);
+                let is_extended = is_extended_frame(num_id, body, can.as_ref());
                 let is_fd = as_bool(body, "fd")
                     .or(can.as_ref().and_then(|c| c.default_fd))
                     .unwrap_or(false);

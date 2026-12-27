@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.7
+
+- Fix: DBC export sets bit 31 of an extended frame's id on every line that
+  carries it, as DBC marks a 29-bit id. `0x1800F300` went out as
+  `402715392`, not `2550199040`. A frame is extended by the parser's rule:
+  its own `extended`, then `default_extended`, then an id over `0x7FF`.
+
 ## 0.6.6
 
 - Fix: DBC export writes each character outside `A-Z`, `a-z`, `0-9` and `_`

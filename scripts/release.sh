@@ -10,7 +10,7 @@ set -eu
 cd "$(dirname "$0")/.."
 die() { printf 'release: %s\n' "$*" >&2; exit 1; }
 say() { printf 'release: %s\n' "$*"; }
-[ -e .env ] && eval "$(cat .env)"
+. scripts/load-env.sh
 
 execute=false mirror=true names=
 for arg; do

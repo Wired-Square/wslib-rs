@@ -279,16 +279,26 @@ fn ascending<T: PartialOrd>(a: T, b: T) -> (T, T) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
-/// The explicit min/max, else the raw range scaled, exactly where `Decimal` can.
 fn phys_min_max(signal: &SignalDoc) -> (String, String) {
     if let (Some(min), Some(max)) = (signal.min, signal.max) {
         return (min.to_string(), max.to_string());
     }
+    default_phys_min_max(
+        signal.bit_length,
+        signal.signed.unwrap_or(false),
+        signal.factor.unwrap_or(1.0),
+        signal.offset.unwrap_or(0.0),
+    )
+}
 
-    let factor = signal.factor.unwrap_or(1.0);
-    let offset = signal.offset.unwrap_or(0.0);
-    let signed = signal.signed.unwrap_or(false);
-    let (lo, hi) = raw_min_max(signal.bit_length, signed);
+/// The raw range scaled, exactly where `Decimal` can.
+pub(super) fn default_phys_min_max(
+    bit_length: i32,
+    signed: bool,
+    factor: f64,
+    offset: f64,
+) -> (String, String) {
+    let (lo, hi) = raw_min_max(bit_length, signed);
 
     let exact = |raw: i128| {
         let scaled = Decimal::from_i128(raw)?.checked_mul(Decimal::from_f64(factor)?)?;
@@ -514,6 +524,16 @@ fn authored_names<'a>(mux: &'a MuxDoc, names: &mut HashSet<&'a str>) {
         names.extend(case.signals.iter().map(|s| s.name.as_str()));
         if let Some(nested) = &case.nested_mux {
             authored_names(nested, names);
+        }
+    }
+}
+
+fn mux_receivers(mux: &MuxDoc, nodes: &mut HashSet<String>) {
+    for case in &mux.cases {
+        let receivers = case.signals.iter().filter_map(|s| s.receiver.as_deref());
+        nodes.extend(receivers.map(dbc_identifier));
+        if let Some(nested) = &case.nested_mux {
+            mux_receivers(nested, nodes);
         }
     }
 }
@@ -829,6 +849,9 @@ fn render(
                     if let Some(rx) = &signal.receiver {
                         nodes_set.insert(dbc_identifier(rx));
                     }
+                }
+                if let Some(mux) = &frame.mux {
+                    mux_receivers(mux, &mut nodes_set);
                 }
 
                 frames.push((frame_id, frame));
@@ -1727,6 +1750,22 @@ signals = [
             assert!(dbc.lines().any(|l| l.starts_with(line)), "{line}\n{dbc}");
         }
         crate::dbc::convert_dbc_to_toml(&dbc).unwrap();
+    }
+
+    #[test]
+    fn a_receiver_named_only_inside_a_mux_is_declared_as_a_node() {
+        let toml = "[frame.can.0x100]\nlength = 8\n".to_string()
+            + &mux_table("mux", 0, 4)
+            + &signal_at(".mux.1", "Outer", 8, "receiver = \"CaseRx\"")
+            + &mux_table("mux.2.mux", 4, 4)
+            + &signal_at(".mux.2.mux.3", "Inner", 16, "receiver = \"NestedRx\"");
+        for mode in [MuxExportMode::Extended, MuxExportMode::Flattened] {
+            let dbc = render_catalogue_as_dbc_with_mode(&toml, "Rx", mode).unwrap();
+            assert!(
+                dbc.lines().any(|l| l == "BU_: CaseRx NestedRx Rx"),
+                "{mode:?}\n{dbc}"
+            );
+        }
     }
 
     #[test]

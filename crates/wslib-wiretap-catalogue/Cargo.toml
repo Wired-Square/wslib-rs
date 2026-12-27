@@ -1,6 +1,6 @@
 [package]
 name = "wslib-wiretap-catalogue"
-version = "0.6.7"
+version = "0.6.8"
 description = "WireTAP-format device catalogues (TOML) across CAN, Serial, Modbus and UDS: parse, validate, decode, edit and migrate, mirrors, serial framing and its detection, summaries, and DBC import and export."
 readme = "README.md"
 edition.workspace = true
@@ -15,6 +15,7 @@ ts = ["dep:ts-rs", "wslib-bits/ts", "wslib-modbus/ts", "wslib-uds/ts"]
 
 [dependencies]
 can-dbc = { version = "8.1", default-features = false }
+can-dbc-pest = { version = "0.7.2", default-features = false }
 rust_decimal = { version = "1.42", default-features = false, features = ["std"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.85"

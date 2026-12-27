@@ -3,6 +3,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use can_dbc::{ByteOrder, Comment, MultiplexIndicator, ValueDescription, ValueType};
+use can_dbc_pest::{DbcParser, Pair, Parser, Rule};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use wslib_wiretap_protocol::format_frame_id;
@@ -97,6 +98,9 @@ struct MuxCaseTree {
 /// Convert DBC file content to WireTAP TOML catalogue content.
 pub fn convert_dbc_to_toml(dbc_content: &str) -> Result<String, DocumentError> {
     let dbc = can_dbc::Dbc::try_from(dbc_content).map_err(|e| DocumentError::Dbc(Box::new(e)))?;
+    let ids = spelled_ids(dbc_content)?;
+    refuse_cut_id(&ids)?;
+    refuse_repeated_frame(&ids, &dbc.messages)?;
 
     // Build lookup tables
     let comment_map = build_comment_map(&dbc.comments);
@@ -109,7 +113,6 @@ pub fn convert_dbc_to_toml(dbc_content: &str) -> Result<String, DocumentError> {
     refuse_shared_mux_case(&ext_mux_map)?;
     refuse_many_roots(&ext_mux_map, &dbc.messages)?;
     refuse_rootless_mux(&dbc.messages)?;
-    refuse_flagged_and_unflagged_id(&dbc.messages)?;
 
     let default_byte_order = detect_default_byte_order(&dbc.messages);
 
@@ -173,7 +176,7 @@ pub fn convert_dbc_to_toml(dbc_content: &str) -> Result<String, DocumentError> {
     // Process each message
     for message in &messages {
         let raw_id = message.id.raw();
-        let frame_id_str = format_frame_id(raw_id & !EXTENDED_ID_FLAG, raw_id > 0x7FF);
+        let frame_id_str = frame_key(raw_id);
 
         // Frame header
         writeln!(out, "[frame.can.\"{}\"]", frame_id_str).unwrap();
@@ -280,6 +283,84 @@ pub fn convert_dbc_to_toml(dbc_content: &str) -> Result<String, DocumentError> {
     }
 
     Ok(out)
+}
+
+/// A message id before `can_dbc` cuts it to 16 bits, or to 29 with bit 31.
+struct SpelledId<'a> {
+    /// The statement up to its id, as `CM_ BO_ 256`.
+    statement: &'a str,
+    id: u32,
+}
+
+/// The message id of each statement import reads, in the file's order.
+fn spelled_ids(dbc_content: &str) -> Result<Vec<SpelledId<'_>>, DocumentError> {
+    let file =
+        DbcParser::parse(Rule::file, dbc_content).map_err(|e| DocumentError::Dbc(Box::new(e)))?;
+    Ok(file
+        .flat_map(Pair::into_inner)
+        .filter(|statement| {
+            matches!(
+                statement.as_rule(),
+                Rule::message | Rule::comment | Rule::value_table_def | Rule::sg_mul_val
+            )
+        })
+        .filter_map(|statement| {
+            let start = statement.as_span().start();
+            let id = (statement.into_inner().flatten())
+                .find(|pair| pair.as_rule() == Rule::message_id)?;
+            Some(SpelledId {
+                statement: &dbc_content[start..id.as_span().end()],
+                id: id.as_str().parse().ok()?,
+            })
+        })
+        .collect())
+}
+
+/// Refuses an id over 16 bits without bit 31, which `can_dbc` cuts to 16.
+fn refuse_cut_id(ids: &[SpelledId]) -> Result<(), DocumentError> {
+    let cut = 0x1_0000..EXTENDED_ID_FLAG;
+    match ids.iter().find(|spelled| cut.contains(&spelled.id)) {
+        Some(SpelledId { statement, .. }) => Err(DocumentError::Refused(format!(
+            "{statement}: an id over 65535 needs bit 31, which marks an extended id"
+        ))),
+        None => Ok(()),
+    }
+}
+
+fn frame_key(raw_id: u32) -> String {
+    format_frame_id(raw_id & !EXTENDED_ID_FLAG, raw_id > 0x7FF)
+}
+
+/// Refuses two messages that become one frame: one id twice, an id over 0x7FF
+/// with and without bit 31, or two that differ only in the bits `can_dbc` drops.
+fn refuse_repeated_frame(
+    ids: &[SpelledId],
+    messages: &[can_dbc::Message],
+) -> Result<(), DocumentError> {
+    let mut spelled: Vec<_> = (ids.iter())
+        .filter(|spelled| spelled.statement.starts_with("BO_"))
+        .zip(messages)
+        .collect();
+    spelled.sort_by_key(|(spelled, _)| spelled.id);
+    let mut seen = HashMap::new();
+    for (SpelledId { statement, .. }, message) in spelled {
+        let raw_id = message.id.raw();
+        let key = frame_key(raw_id);
+        if let Some((first, name)) = seen.insert(key.clone(), (statement, &message.name)) {
+            return Err(DocumentError::Refused(if first == statement {
+                let second = &message.name;
+                format!("{statement} is the id of two messages, {name} and {second}")
+            } else {
+                let kind = if raw_id > 0x7FF {
+                    "extended"
+                } else {
+                    "standard"
+                };
+                format!("{first} and {statement} are both {kind} frame {key}")
+            }));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Hash, Eq, PartialEq)]
@@ -589,26 +670,6 @@ fn refuse_empty_mux_ranges(
         }
     }
     Ok(())
-}
-
-/// Refuses an id over 0x7FF written both with and without bit 31, as both are
-/// one extended frame.
-fn refuse_flagged_and_unflagged_id(messages: &[can_dbc::Message]) -> Result<(), DocumentError> {
-    let ids: HashSet<u32> = messages.iter().map(|m| m.id.raw()).collect();
-    let unflagged = ids
-        .iter()
-        .filter(|id| (0x800..EXTENDED_ID_FLAG).contains(*id));
-    match unflagged
-        .filter(|id| ids.contains(&(*id | EXTENDED_ID_FLAG)))
-        .min()
-    {
-        Some(id) => Err(DocumentError::Refused(format!(
-            "BO_ {id} and BO_ {} are both extended frame {}",
-            id | EXTENDED_ID_FLAG,
-            format_frame_id(*id, true)
-        ))),
-        None => Ok(()),
-    }
 }
 
 /// Refuses a multiplexed signal in a message with no `M` selector.
@@ -1887,6 +1948,131 @@ bit_length = 16
                 if why.contains("BO_ 4660 ") && why.contains("BO_ 2147488308 ")),
             "{error:?}"
         );
+    }
+
+    fn refusal(dbc: &str) -> String {
+        match convert_dbc_to_toml(dbc) {
+            Err(DocumentError::Refused(why)) => why,
+            other => panic!("{dbc}\n{other:?}"),
+        }
+    }
+
+    #[test]
+    fn two_messages_that_become_one_frame_are_refused_as_the_file_spells_them() {
+        let selector = " SG_ Sel M : 0|8@1+ (1,0) [0|255] \"\" Vector__XXX\n";
+        for (first, second, expected) in [
+            (
+                "256",
+                "256",
+                "BO_ 256 is the id of two messages, First and Second",
+            ),
+            (
+                "2147483904",
+                "2147483904",
+                "BO_ 2147483904 is the id of two messages, First and Second",
+            ),
+            (
+                "256",
+                "0256",
+                "BO_ 256 and BO_ 0256 are both standard frame 0x100",
+            ),
+            (
+                "2147488308",
+                "4660",
+                "BO_ 4660 and BO_ 2147488308 are both extended frame 0x00001234",
+            ),
+            (
+                "3221225472",
+                "2147483648",
+                "BO_ 2147483648 and BO_ 3221225472 are both extended frame 0x00000000",
+            ),
+        ] {
+            let mux_fault = format!("SG_MUL_VAL_ {first} Lost Sel 9-1;\n");
+            for (signals, ranges) in [("", ""), (selector, &*mux_fault)] {
+                let dbc = format!(
+                    "VERSION \"\"\nNS_ :\n\nBS_:\nBU_:\n\n\
+                     BO_ {first} First: 8 Vector__XXX\n{signals}\n\
+                     BO_ {second} Second: 8 Vector__XXX\n{signals}\n{ranges}"
+                );
+                assert_eq!(refusal(&dbc), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn an_id_over_16_bits_without_bit_31_is_refused_as_the_file_spells_it() {
+        let message = messages(&[256]);
+        let two_roots = " SG_ A M : 0|8@1+ (1,0) [0|255] \"\" Vector__XXX\n \
+                         SG_ B M : 8|8@1+ (1,0) [0|255] \"\" Vector__XXX\n";
+        for (dbc, named) in [
+            (messages(&[402715392]), "BO_ 402715392:"),
+            (messages(&[65536]), "BO_ 65536:"),
+            (messages(&[2147483647]), "BO_ 2147483647:"),
+            (messages(&[256, 65792]), "BO_ 65792:"),
+            (
+                messages(&[65792]).trim_end().to_string() + "\n" + two_roots,
+                "BO_ 65792:",
+            ),
+            (
+                message.clone() + "CM_ BO_ 65792 \"Stray\";\n",
+                "CM_ BO_ 65792:",
+            ),
+            (message.clone() + "CM_ 65792 \"Stray\";\n", "CM_ 65792:"),
+            (
+                message.clone() + "CM_ SG_ 65792 A \"Stray\";\n",
+                "CM_ SG_ 65792:",
+            ),
+            (message.clone() + "VAL_ 65792 A 1 \"One\";\n", "VAL_ 65792:"),
+            (
+                message + "SG_MUL_VAL_ 65792 A B 1-1;\n",
+                "SG_MUL_VAL_ 65792:",
+            ),
+        ] {
+            let why = refusal(&dbc);
+            assert!(why.starts_with(named), "{why}");
+        }
+    }
+
+    #[test]
+    fn an_id_over_16_bits_in_text_or_a_line_import_ignores_is_no_fault() {
+        let dbc = messages(&[256])
+            + "CM_ BO_ 256 \"See\nBO_ 65536 M: 8 A\nCM_ BO_ 65792 'x'\";\n\
+               // BO_ 65536 M: 8 A\n\
+               BO_TX_BU_ 65536 : A;\n\
+               BA_ \"Cycle\" BO_ 65536 100;\n\
+               SIG_VALTYPE_ 65536 S : 1;\n";
+        let toml = convert_dbc_to_toml(&dbc).unwrap();
+        assert_eq!(frame_ids(&toml), [("0x100".to_string(), 256, Some(false))]);
+    }
+
+    #[test]
+    fn the_message_that_holds_signals_of_no_message_imports() {
+        let dbc = "VERSION \"\"\nNS_ :\n\nBS_:\nBU_:\n\n\
+                   BO_ 3221225472 VECTOR__INDEPENDENT_SIG_MSG: 0 Vector__XXX\n \
+                   SG_ Spare : 0|8@1+ (1,0) [0|0] \"\" Vector__XXX\n\n\
+                   BO_ 65535 Unflagged: 8 Vector__XXX\n";
+        let toml = convert_dbc_to_toml(dbc).unwrap();
+        assert_eq!(
+            frame_ids(&toml),
+            [
+                ("0x00000000".to_string(), 0, Some(true)),
+                ("0x0000FFFF".to_string(), 0xFFFF, Some(true)),
+            ]
+        );
+        assert!(toml.contains("name = \"VECTOR__INDEPENDENT_SIG_MSG\""));
+        assert!(toml.contains("name = \"Spare\""));
+    }
+
+    #[test]
+    fn exported_ids_either_side_of_16_bits_import() {
+        let toml = "[frame.can.0x100]\nlength = 8\n\
+                    [frame.can.0x00000100]\nextended = true\nlength = 8\n\
+                    [frame.can.0x0000FFFF]\nlength = 8\n\
+                    [frame.can.0x00010000]\nlength = 8\n\
+                    [frame.can.0x00010100]\nlength = 8\n";
+        let dbc = crate::dbc::render_catalogue_as_dbc(toml, "Vector__XXX").unwrap();
+        let imported = convert_dbc_to_toml(&dbc).unwrap();
+        assert_eq!(frame_ids(&imported), frame_ids(toml), "{dbc}");
     }
 
     #[test]

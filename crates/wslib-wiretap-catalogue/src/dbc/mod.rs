@@ -1,8 +1,8 @@
 //! DBC import/export — convert between the WireTAP TOML catalogue format and
 //! Vector DBC.
 //!
-//! Both are self-contained (only `can_dbc`, `toml` and `std`), and operate on
-//! TOML text, not the unified [`crate::Catalogue`] model.
+//! Both are self-contained (only `can_dbc`, its grammar, `toml` and `std`), and
+//! operate on TOML text, not the unified [`crate::Catalogue`] model.
 
 pub mod export;
 pub mod import;

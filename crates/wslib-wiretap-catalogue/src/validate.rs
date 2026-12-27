@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use toml::Value;
 
-use crate::isotp::resolve;
+use crate::isotp::{MAX_EXTENDED_ID, resolve};
 use crate::model::{
     Catalogue, Endianness, FrameChecksum, IsoTpTunnelAddressing, IsoTpTunnelPayload,
     ValidationError,
@@ -320,8 +320,17 @@ fn validate_serial_header_fields(
     }
 }
 
+const EXTENDED_ID_RANGE: &str = "Extended ID must be 0-536870911 (0x1FFFFFFF)";
+
 fn validate_can_frame(frame_id: &str, frame_def: &Value, errors: &mut Vec<ValidationError>) {
     let prefix = format!("frame.can.{frame_id}");
+    let over_29_bits = parse_id(frame_id).map_or_else(
+        || is_hex_id(frame_id) || is_dec_id(frame_id),
+        |id| id > MAX_EXTENDED_ID,
+    );
+    if over_29_bits {
+        errors.push(err(&prefix, EXTENDED_ID_RANGE));
+    }
     let Some(frame) = frame_def.as_table() else {
         errors.push(err(prefix, "Frame definition must be a table"));
         return;
@@ -1165,12 +1174,12 @@ pub fn validate_frame_fields(f: &FrameInput) -> Vec<ValidationError> {
                 // (so the legacy editor, which doesn't pass `extended`, isn't
                 // newly rejected).
                 let extended = f.extended.unwrap_or(num > 0x7ff);
-                let max = if extended { 0x1FFF_FFFF } else { 0x7FF };
+                let max = if extended { MAX_EXTENDED_ID } else { 0x7FF };
                 if num > max {
                     e.push(err(
                         "id",
                         if extended {
-                            "Extended ID must be 0-536870911 (0x1FFFFFFF)"
+                            EXTENDED_ID_RANGE
                         } else {
                             "Standard ID must be 0-2047 (0x7FF)"
                         },
@@ -1323,6 +1332,36 @@ bit_length = 16
             let findings =
                 validate_can_keys(config, &[("0x0E0", standard), ("0x000000E0", extended)]);
             assert_eq!(findings, [], "{config}");
+        }
+    }
+
+    #[test]
+    fn a_can_key_over_29_bits_is_a_finding_and_the_catalogue_still_loads() {
+        let finding = |key: &str| {
+            (
+                format!("frame.can.{key}"),
+                "Extended ID must be 0-536870911 (0x1FFFFFFF)".to_string(),
+            )
+        };
+        for key in [
+            "0x9800F300",
+            "2550199040",
+            "0x20000000",
+            "536870912",
+            "0x100000000",
+            "4294967296",
+        ] {
+            assert_eq!(validate_can_keys("", &[(key, "")]), [finding(key)]);
+            let toml = format!("[meta]\nname = \"x\"\n[frame.can.{key}]\n[frame.can.0x100]\n");
+            let catalogue = Catalogue::parse(&toml).unwrap();
+            assert!(catalogue.frames.iter().any(|f| f.key == "0x100"), "{key}");
+        }
+        for (key, body) in [
+            ("0x1FFFFFFF", ""),
+            ("536870911", ""),
+            ("0x900", "extended = false"),
+        ] {
+            assert_eq!(validate_can_keys("", &[(key, body)]), [], "{key}");
         }
     }
 

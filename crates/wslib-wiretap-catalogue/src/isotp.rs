@@ -13,7 +13,7 @@ use crate::validate::no_such_node;
 pub(crate) const MAX_MESSAGE: u32 = 0x1_0000;
 
 const MAX_STANDARD_ID: u32 = 0x7FF;
-const MAX_EXTENDED_ID: u32 = 0x1FFF_FFFF;
+pub(crate) const MAX_EXTENDED_ID: u32 = 0x1FFF_FFFF;
 
 /// An ISO-TP tunnel resolved: a tester sends requests on `request_id`, and the
 /// ECU answers on `peer_id`.

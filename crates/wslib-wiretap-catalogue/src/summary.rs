@@ -9,7 +9,7 @@ use crate::model::{
     Catalogue, Confidence, EffectiveDefaults, Endianness, Frame, FrameTunnel, Mux, Protocol, Signal,
 };
 use crate::mux_case::{CaseRange, compare_mux_case_keys, mux_case_values};
-use crate::parse::{CatalogueError, parse_id};
+use crate::parse::CatalogueError;
 use crate::uds_frame::UdsSide;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -279,16 +279,10 @@ fn frame_row(catalogue: &Catalogue, defaults: &EffectiveDefaults, frame: &Frame)
 /// Whether the frame's interval is one its copy or mirror source sets (the
 /// copy's, when it has both).
 fn copied_interval(catalogue: &Catalogue, frame: &Frame) -> bool {
-    let Some(source) = frame.copy_from.as_deref().or(frame.mirror_of.as_deref()) else {
-        return false;
-    };
-    let id = parse_id(source);
-    catalogue.frames.iter().any(|s| {
-        s.protocol == frame.protocol
-            && Some(s.frame_id) == id
-            && s.interval.is_some()
-            && !inherits(s, "interval")
-    })
+    (frame.copy_from.as_deref())
+        .or(frame.mirror_of.as_deref())
+        .and_then(|reference| catalogue.source_frame(frame, reference))
+        .is_some_and(|source| source.interval.is_some() && !inherits(source, "interval"))
 }
 
 fn signal_rows(signals: &[Signal], default: Endianness) -> Vec<SignalRow> {
@@ -357,6 +351,36 @@ mirror_of = "0x102"
         assert_eq!(interval("0x101"), Some((50, false)));
         assert_eq!(interval("0x102"), Some((100, true)));
         assert_eq!(interval("0x103"), Some((100, true)));
+    }
+
+    #[test]
+    fn a_copied_interval_is_that_of_the_frame_the_parser_copies() {
+        let s = summary(
+            r#"
+[meta]
+name = "x"
+[meta.can]
+default_interval = 100
+[frame.can.0x000000E0]
+extended = true
+[frame.can.0x0E0]
+interval_ms = 50
+[frame.can.0x101]
+copy = "0x0E0"
+[frame.can.0x102]
+mirror_of = "0x000000E0"
+[frame.can.0x103]
+copy = 224
+[frame.can.0x104]
+extended = true
+copy = 224
+"#,
+        );
+        let interval = |key| row(&s, key).interval.map(|i| (i.ms, i.default));
+        assert_eq!(interval("0x102"), Some((100, true)));
+        assert_eq!(interval("0x101"), Some((50, false)));
+        assert_eq!(interval("0x103"), Some((50, false)));
+        assert_eq!(interval("0x104"), Some((100, true)));
     }
 
     #[test]

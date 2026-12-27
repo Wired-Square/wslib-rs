@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.8
+
+- Fix: DBC import refuses an id over 16 bits without bit 31, naming the line
+  and the id as the file spells it. It kept the low 16 bits, so
+  `BO_ 402715392` came in as `0x0000F300`, and a `CM_`, `VAL_` or
+  `SG_MUL_VAL_` line could land on another message.
+- Fix: DBC import refuses two `BO_` lines that become one frame, naming each
+  id as the file spells it. Two lines with one id wrote one TOML table twice,
+  which does not parse.
+- Fix: `validate` reports a CAN frame key over 29 bits, such as the
+  `0x9800F300` that DBC import wrote before 0.6.7. No frame has that id, and
+  nothing said so. The catalogue still loads.
+- Fix: where two CAN frame keys share the number a `mirror_of` or `copy`
+  names, it takes the key spelt the same, then the frame of its own kind,
+  standard or extended, then the first, and itself only when it spells its
+  own key or no other frame has the number. It took the first in text order,
+  so `mirror_of = "0x0E0"` read an extended `0x000000E0`. DBC export, the
+  summary and `MirrorTracker`'s window follow the same rule. The tracker
+  still matches delivered frames by number alone.
+
 ## 0.6.7
 
 - Fix: DBC export sets bit 31 of an extended frame's id on every line that

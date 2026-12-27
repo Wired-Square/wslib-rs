@@ -218,15 +218,39 @@ pub(crate) fn repeated_can_keys<'a>(
     })
 }
 
-/// Find a frame body in a section by its numeric id value (so `0x123` and `291`
-/// match). Mirrors `findFrameByNumericId`.
-pub(crate) fn find_frame_by_numeric_id<'a>(target: &str, section: &'a Value) -> Option<&'a Value> {
-    let target_num = parse_id(target)?;
-    let table = section.as_table()?;
-    table
-        .iter()
-        .find(|(k, _)| parse_id(k) == Some(target_num))
-        .map(|(_, v)| v)
+/// Orders the frames whose number `reference` spells: the key spelt the same,
+/// then the referring frame's own kind, standard or extended, then the rest,
+/// then the referring frame. One that spells its own key takes the first.
+fn reference_rank(reference: &str, referring_key: &str, key: &str, own_kind: bool) -> u8 {
+    if reference == referring_key || reference == key {
+        0
+    } else if key == referring_key {
+        3
+    } else if own_kind {
+        1
+    } else {
+        2
+    }
+}
+
+/// The body of the CAN frame that a `mirror_of` or `copy` on the `extended` or
+/// standard frame `referring_key` names. [`Catalogue::source_frame`] is its
+/// parsed counterpart.
+pub(crate) fn find_source_frame<'a>(
+    reference: &str,
+    referring_key: &str,
+    extended: bool,
+    can_frames: &'a Value,
+    can: Option<&CanConfig>,
+) -> Option<&'a Value> {
+    let id = parse_id(reference)?;
+    (can_frames.as_table()?.iter())
+        .filter(|(key, _)| parse_id(key) == Some(id))
+        .min_by_key(|(key, body)| {
+            let own_kind = is_extended_frame(id, body, can) == extended;
+            reference_rank(reference, referring_key, key, own_kind)
+        })
+        .map(|(_, body)| body)
 }
 
 /// `value` may be a number (`copy = 291`) or a string (`copy = "0x123"`).
@@ -575,7 +599,16 @@ pub(crate) fn frame_signals(body: &Value) -> Vec<Signal> {
 }
 
 /// Port of `resolveMirrorInheritance`.
-fn resolve_mirror_inheritance(body: &Value, all_frames: &Value) -> Resolution {
+fn resolve_mirror_inheritance(
+    key: &str,
+    body: &Value,
+    extended: bool,
+    all_frames: &Value,
+    can: Option<&CanConfig>,
+) -> Resolution {
+    let source = |reference: &Option<String>| {
+        find_source_frame(reference.as_deref()?, key, extended, all_frames, can)
+    };
     let copy_from = get(body, "copy").and_then(id_ref_to_string);
     let mirror_of = get(body, "mirror_of").and_then(id_ref_to_string);
 
@@ -585,19 +618,13 @@ fn resolve_mirror_inheritance(body: &Value, all_frames: &Value) -> Resolution {
     let mut inherited = InheritedMeta::default();
 
     // copy: metadata only.
-    if let Some(src) = copy_from
-        .as_deref()
-        .and_then(|c| find_frame_by_numeric_id(c, all_frames))
-    {
+    if let Some(src) = source(&copy_from) {
         inherit_metadata(body, src, &mut inherited);
     }
 
     // mirror: signals + metadata.
     let mut result_signals: Vec<Signal>;
-    if let Some(src) = mirror_of
-        .as_deref()
-        .and_then(|m| find_frame_by_numeric_id(m, all_frames))
-    {
+    if let Some(src) = source(&mirror_of) {
         let primary = raw_signals(src);
         let mirror_by_pos: BTreeMap<String, &Value> =
             signals_raw.iter().map(|s| (bit_key(s), s)).collect();
@@ -939,11 +966,12 @@ impl Catalogue {
                 let Some(num_id) = parse_id(id_key) else {
                     continue;
                 };
-                let resolved = resolve_mirror_inheritance(body, can_frames);
+                let is_extended = is_extended_frame(num_id, body, can.as_ref());
+                let resolved =
+                    resolve_mirror_inheritance(id_key, body, is_extended, can_frames, can.as_ref());
                 let length = as_u32(body, "length")
                     .or(resolved.inherited.length)
                     .unwrap_or(8);
-                let is_extended = is_extended_frame(num_id, body, can.as_ref());
                 let is_fd = as_bool(body, "fd")
                     .or(can.as_ref().and_then(|c| c.default_fd))
                     .unwrap_or(false);
@@ -1171,6 +1199,17 @@ impl Catalogue {
     pub fn protocol_frame(&self, protocol: Protocol, id: u32) -> Option<&Frame> {
         self.bus_frames()
             .find(|f| f.protocol == protocol && f.frame_id == id && !f.is_keyed_by_name())
+    }
+
+    /// The frame that `frame`'s `mirror_of` or `copy_from` names.
+    pub(crate) fn source_frame(&self, frame: &Frame, reference: &str) -> Option<&Frame> {
+        let id = parse_id(reference)?;
+        self.bus_frames()
+            .filter(|f| f.protocol == frame.protocol && f.frame_id == id && !f.is_keyed_by_name())
+            .min_by_key(|f| {
+                let own_kind = f.is_extended == frame.is_extended;
+                reference_rank(reference, &frame.key, &f.key, own_kind)
+            })
     }
 
     /// The CAN, serial and Modbus frames: every frame but a UDS one.
@@ -2077,6 +2116,105 @@ bit_length = 8
         // copy carries metadata only — signals are the frame's own.
         assert_eq!(f.signals.len(), 1);
         assert!(!sig(f, "S").inherited);
+    }
+
+    #[test]
+    fn of_two_can_frames_with_one_number_a_reference_takes_its_spelling_then_its_own_kind() {
+        const STANDARD: &str = "extended = false";
+        const EXTENDED: &str = "extended = true";
+        for (config, long, short, reference, referring, expected) in [
+            ("", EXTENDED, "", "\"0x0E0\"", "", "Short"),
+            ("", EXTENDED, "", "\"0x0E0\"", EXTENDED, "Short"),
+            ("", "", EXTENDED, "\"0x0E0\"", "", "Short"),
+            ("", "", EXTENDED, "\"0x000000E0\"", EXTENDED, "Long"),
+            ("", EXTENDED, "", "\"0x000000E0\"", "", "Long"),
+            ("", EXTENDED, "", "\"224\"", "", "Short"),
+            ("", EXTENDED, "", "224", "", "Short"),
+            ("", EXTENDED, "", "224", EXTENDED, "Long"),
+            ("", "", EXTENDED, "224", "", "Long"),
+            ("", "", EXTENDED, "\"0xE0\"", EXTENDED, "Short"),
+            ("default_extended = true", STANDARD, "", "224", "", "Short"),
+            (
+                "default_extended = true",
+                "",
+                STANDARD,
+                "224",
+                STANDARD,
+                "Short",
+            ),
+            ("", "", "", "224", EXTENDED, "Long"),
+            ("", EXTENDED, EXTENDED, "224", "", "Long"),
+        ] {
+            for key in ["mirror_of", "copy"] {
+                let toml = format!(
+                    "[meta]\nname = \"x\"\n[meta.can]\n{config}\n\
+                     [frame.can.0x000000E0]\n{long}\nlength = 5\ntransmitter = \"Long\"\n\
+                     signals = [{{ name = \"Long\", start_bit = 0, bit_length = 8 }}]\n\
+                     [frame.can.0x0E0]\n{short}\nlength = 3\ntransmitter = \"Short\"\n\
+                     signals = [{{ name = \"Short\", start_bit = 0, bit_length = 8 }}]\n\
+                     [frame.can.0x200]\n{referring}\n{key} = {reference}\n"
+                );
+                let c = Catalogue::parse(&toml).unwrap();
+                let f = c.frame(0x200).unwrap();
+                assert_eq!(f.transmitter.as_deref(), Some(expected), "{toml}");
+                assert_eq!(f.length, if expected == "Long" { 5 } else { 3 }, "{toml}");
+                let signals: Vec<_> = f.signals.iter().filter_map(|s| s.name.as_deref()).collect();
+                let inherited = if key == "copy" { &[][..] } else { &[expected] };
+                assert_eq!(signals, inherited, "{toml}");
+            }
+        }
+    }
+
+    fn transmitter_of_e0(key: &str, reference: &str, other: Option<&str>) -> Option<String> {
+        let extended = |key| key == "0x000000E0";
+        let other = other.map(|other| {
+            format!(
+                "[frame.can.{other}]\nextended = {}\ntransmitter = \"Other\"\n",
+                extended(other)
+            )
+        });
+        let toml = format!(
+            "[meta]\nname = \"x\"\n[frame.can.{key}]\nextended = {}\n{reference}\n{}",
+            extended(key),
+            other.unwrap_or_default()
+        );
+        let c = Catalogue::parse(&toml).unwrap();
+        let frame = c.frame_by_key(Protocol::Can, key).unwrap();
+        frame.transmitter.clone()
+    }
+
+    #[test]
+    fn a_reference_to_a_frames_own_number_takes_the_other_frame_with_it() {
+        for (key, other) in [("0x0E0", "0x000000E0"), ("0x000000E0", "0x0E0")] {
+            for field in ["mirror_of", "copy"] {
+                for spelling in ["224", "\"224\"", &format!("\"{other}\"")] {
+                    let reference = format!("{field} = {spelling}");
+                    assert_eq!(
+                        transmitter_of_e0(key, &reference, Some(other)).as_deref(),
+                        Some("Other"),
+                        "{key}: {reference}"
+                    );
+                    assert_eq!(transmitter_of_e0(key, &reference, None), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_that_spells_its_own_key_takes_the_first_with_its_number() {
+        for field in ["mirror_of", "copy"] {
+            for (key, other, expected) in [
+                ("0x0E0", "0x000000E0", Some("Other")),
+                ("0x000000E0", "0x0E0", None),
+            ] {
+                let reference = format!("{field} = \"{key}\"");
+                assert_eq!(
+                    transmitter_of_e0(key, &reference, Some(other)).as_deref(),
+                    expected,
+                    "{key}: {reference}"
+                );
+            }
+        }
     }
 
     const MUXED_SOURCE: &str = r#"

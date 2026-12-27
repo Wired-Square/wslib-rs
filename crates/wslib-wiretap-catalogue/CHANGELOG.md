@@ -6,6 +6,10 @@
   carries it, as DBC marks a 29-bit id. `0x1800F300` went out as
   `402715392`, not `2550199040`. A frame is extended by the parser's rule:
   its own `extended`, then `default_extended`, then an id over `0x7FF`.
+- Fix: DBC import reads `BO_ 2550199040` as the extended frame `0x1800F300`.
+  It kept bit 31 and wrote `0x9800F300`, an id no frame has. An id over
+  `0x7FF` written both with and without bit 31 is refused, as both are one
+  frame.
 
 ## 0.6.6
 

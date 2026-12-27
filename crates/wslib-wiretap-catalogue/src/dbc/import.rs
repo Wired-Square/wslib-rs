@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use wslib_wiretap_protocol::format_frame_id;
 
-use super::export::default_phys_min_max;
+use super::export::{EXTENDED_ID_FLAG, default_phys_min_max};
 use crate::DocumentError;
 
 /// Format an f64 as a TOML float, ensuring a decimal point is always present.
@@ -109,6 +109,7 @@ pub fn convert_dbc_to_toml(dbc_content: &str) -> Result<String, DocumentError> {
     refuse_shared_mux_case(&ext_mux_map)?;
     refuse_many_roots(&ext_mux_map, &dbc.messages)?;
     refuse_rootless_mux(&dbc.messages)?;
+    refuse_flagged_and_unflagged_id(&dbc.messages)?;
 
     let default_byte_order = detect_default_byte_order(&dbc.messages);
 
@@ -172,7 +173,7 @@ pub fn convert_dbc_to_toml(dbc_content: &str) -> Result<String, DocumentError> {
     // Process each message
     for message in &messages {
         let raw_id = message.id.raw();
-        let frame_id_str = format_frame_id(raw_id, raw_id > 0x7FF);
+        let frame_id_str = format_frame_id(raw_id & !EXTENDED_ID_FLAG, raw_id > 0x7FF);
 
         // Frame header
         writeln!(out, "[frame.can.\"{}\"]", frame_id_str).unwrap();
@@ -588,6 +589,26 @@ fn refuse_empty_mux_ranges(
         }
     }
     Ok(())
+}
+
+/// Refuses an id over 0x7FF written both with and without bit 31, as both are
+/// one extended frame.
+fn refuse_flagged_and_unflagged_id(messages: &[can_dbc::Message]) -> Result<(), DocumentError> {
+    let ids: HashSet<u32> = messages.iter().map(|m| m.id.raw()).collect();
+    let unflagged = ids
+        .iter()
+        .filter(|id| (0x800..EXTENDED_ID_FLAG).contains(*id));
+    match unflagged
+        .filter(|id| ids.contains(&(*id | EXTENDED_ID_FLAG)))
+        .min()
+    {
+        Some(id) => Err(DocumentError::Refused(format!(
+            "BO_ {id} and BO_ {} are both extended frame {}",
+            id | EXTENDED_ID_FLAG,
+            format_frame_id(*id, true)
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Refuses a multiplexed signal in a message with no `M` selector.
@@ -1795,6 +1816,130 @@ bit_length = 16
             toml_output.contains("name = \"Signal_B\""),
             "Signal_B missing"
         );
+    }
+
+    fn frame_ids(toml: &str) -> Vec<(String, u32, Option<bool>)> {
+        let catalogue = crate::Catalogue::parse(toml).unwrap();
+        let mut ids: Vec<_> = (catalogue.frames.into_iter())
+            .map(|f| (f.key, f.frame_id, f.is_extended))
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    fn messages(ids: &[u32]) -> String {
+        let messages = (ids.iter()).map(|id| format!("BO_ {id} M{id}: 8 Vector__XXX\n\n"));
+        "VERSION \"\"\nNS_ :\n\nBS_:\nBU_:\n\n".to_string() + &messages.collect::<String>()
+    }
+
+    #[test]
+    fn an_extended_message_imports_under_its_29_bit_id() {
+        let (flagged, low) = (
+            ("0x1800F300", 0x1800_F300, Some(true)),
+            ("0x00000100", 0x100, Some(true)),
+        );
+        let standard = ("0x100", 0x100, Some(false));
+        let unflagged = ("0x00000800", 0x800, Some(true));
+        for (ids, expected) in [
+            (&[2550199040][..], &[flagged][..]),
+            (&[2147483904], &[low]),
+            (&[2550199040, 2147483904], &[low, flagged]),
+            (&[256, 2147483904], &[low, standard]),
+            (&[256, 2048], &[unflagged, standard]),
+        ] {
+            let toml = convert_dbc_to_toml(&messages(ids)).unwrap();
+            let expected: Vec<_> = (expected.iter())
+                .map(|(key, id, extended)| (key.to_string(), *id, *extended))
+                .collect();
+            assert_eq!(frame_ids(&toml), expected, "{ids:?}\n{toml}");
+        }
+    }
+
+    #[test]
+    fn a_standard_and_an_extended_message_with_one_number_keep_their_own_comments() {
+        let dbc =
+            messages(&[256, 2147483904]) + "CM_ BO_ 256 \"Std\";\nCM_ BO_ 2147483904 \"Ext\";\n";
+        let toml = convert_dbc_to_toml(&dbc).unwrap();
+        let catalogue = crate::Catalogue::parse(&toml).unwrap();
+        for (key, notes) in [("0x100", "Std"), ("0x00000100", "Ext")] {
+            let frame = catalogue.frames.iter().find(|f| f.key == key);
+            assert_eq!(frame.map(|f| &*f.notes), Some(&[notes.to_string()][..]));
+        }
+    }
+
+    #[test]
+    fn a_refusal_quotes_an_extended_id_as_the_file_spells_it() {
+        let dbc = messages(&[2147483904]).trim_end().to_string()
+            + "\n SG_ A M : 0|8@1+ (1,0) [0|255] \"\" Vector__XXX\
+               \n SG_ B M : 8|8@1+ (1,0) [0|255] \"\" Vector__XXX\n\n";
+        let error = convert_dbc_to_toml(&dbc).unwrap_err();
+        assert!(
+            matches!(&error, DocumentError::Refused(why) if why.starts_with("BO_ 2147483904 ")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn one_extended_id_with_and_without_bit_31_is_refused_naming_both() {
+        let error = convert_dbc_to_toml(&messages(&[4660, 2147488308])).unwrap_err();
+        assert!(
+            matches!(&error, DocumentError::Refused(why)
+                if why.contains("BO_ 4660 ") && why.contains("BO_ 2147488308 ")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn an_extended_frame_survives_export_and_import() {
+        use crate::dbc::{MuxExportMode, render_catalogue_as_dbc_with_mode};
+
+        let toml = r#"
+[frame.can.0x0E0]
+length = 8
+notes = "Std"
+[frame.can.0x000000E0]
+extended = true
+length = 8
+notes = "Low"
+[frame.can.0x1800F300]
+length = 8
+notes = "Frame"
+signals = [{ name = "Plain", start_bit = 16, bit_length = 8, notes = "P", enum = { 1 = "One" } }]
+[frame.can.0x1800F300.mux]
+name = "Outer"
+start_bit = 0
+bit_length = 4
+[frame.can.0x1800F300.mux.1.mux]
+name = "Inner"
+start_bit = 4
+bit_length = 4
+[frame.can.0x1800F300.mux.1.mux.2]
+signals = [{ name = "Leaf", start_bit = 8, bit_length = 8, notes = "L", enum = { 2 = "Two" } }]
+"#;
+        for mode in [MuxExportMode::Flattened, MuxExportMode::Extended] {
+            let dbc = render_catalogue_as_dbc_with_mode(toml, "Vector__XXX", mode).unwrap();
+            let imported = convert_dbc_to_toml(&dbc).unwrap();
+            assert_eq!(
+                frame_ids(&imported),
+                frame_ids(toml),
+                "{mode:?}\n{imported}"
+            );
+            for text in ["Std", "Low", "Frame", "P", "L", "One", "Two"] {
+                assert_eq!(
+                    imported.matches(&format!("\"{text}\"")).count(),
+                    1,
+                    "{mode:?}: {text}\n{imported}"
+                );
+            }
+
+            let catalogue = crate::Catalogue::parse(&imported).unwrap();
+            let bytes = [0x21, 2, 1, 0, 0, 0, 0, 0];
+            let decoded = crate::decode::decode_by_id(&catalogue, 0x1800_F300, &bytes).unwrap();
+            for (name, value) in [("Plain", 1.0), ("Leaf", 2.0)] {
+                let signal = decoded.signals.iter().find(|s| s.name == name);
+                assert_eq!(signal.map(|s| s.value), Some(value), "{mode:?}: {name}");
+            }
+        }
     }
 
     #[test]

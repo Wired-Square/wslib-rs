@@ -11,9 +11,12 @@ use crate::decode::parse_mux_case_values;
 use crate::model::{EffectiveDefaults, Endianness};
 use crate::mux_case::is_mux_case_key;
 use crate::parse::{
-    byte_order_of, find_frame_by_numeric_id, id_ref_to_string, parse_can_config, parse_id,
-    signal_entries,
+    byte_order_of, find_frame_by_numeric_id, id_ref_to_string, is_extended_frame, parse_can_config,
+    parse_id, repeated_can_keys, signal_entries,
 };
+
+/// Marks a 29-bit id on every DBC line that carries one.
+pub(super) const EXTENDED_ID_FLAG: u32 = 1 << 31;
 
 /// Signal from parsed TOML
 #[derive(Debug, Clone)]
@@ -353,7 +356,7 @@ fn render_signal(
 }
 
 /// Render VAL_ line for enum values
-fn render_enum_vals(frame_id: u32, signal: &SignalDoc) -> Option<String> {
+fn render_enum_vals(message_id: u32, signal: &SignalDoc) -> Option<String> {
     let enum_map = signal.enum_map.as_ref()?;
     if enum_map.is_empty() {
         return None;
@@ -382,7 +385,7 @@ fn render_enum_vals(frame_id: u32, signal: &SignalDoc) -> Option<String> {
 
     Some(format!(
         "VAL_ {} {} {} ;\n",
-        frame_id,
+        message_id,
         signal.name,
         parts.join(" ")
     ))
@@ -704,7 +707,7 @@ fn values_to_ranges(values: &[u64]) -> Vec<(u64, u64)> {
 
 /// Generate SG_MUL_VAL_ line for a signal
 fn render_sg_mul_val(
-    frame_id: u32,
+    message_id: u32,
     signal_name: &str,
     multiplexor_name: &str,
     values: &[u64],
@@ -717,7 +720,7 @@ fn render_sg_mul_val(
 
     format!(
         "SG_MUL_VAL_ {} {} {} {};\n",
-        frame_id,
+        message_id,
         signal_name,
         multiplexor_name,
         range_str.join(", ")
@@ -761,8 +764,9 @@ fn render(
 ) -> Result<String, String> {
     let table = parsed.as_table().ok_or("Catalogue must be a TOML table")?;
 
+    let can_config = parse_can_config(parsed);
     let default_endianness =
-        EffectiveDefaults::of(parse_can_config(parsed).as_ref(), None, None, None).can_byte_order;
+        EffectiveDefaults::of(can_config.as_ref(), None, None, None).can_byte_order;
 
     let mut val_lines: Vec<String> = Vec::new();
     let mut sg_mul_val_lines: Vec<String> = Vec::new();
@@ -776,7 +780,7 @@ fn render(
     nodes_set.insert(dbc_identifier(default_receiver));
 
     // Parse all frames first, each resolved against the frame it names
-    let mut frames: Vec<(u32, CanFrameDoc)> = Vec::new();
+    let mut frames: Vec<(u32, u32, CanFrameDoc)> = Vec::new();
 
     if let Some(can_frames) = can_frames
         && let Some(can_table) = can_frames.as_table()
@@ -787,6 +791,11 @@ fn render(
             {
                 let frame_id = parse_id(id_str)
                     .ok_or_else(|| format!("CAN frame key \"{id_str}\" is not a frame id"))?;
+                let message_id = if is_extended_frame(frame_id, frame_value, can_config.as_ref()) {
+                    frame_id | EXTENDED_ID_FLAG
+                } else {
+                    frame_id
+                };
 
                 let named_by = |key| {
                     let id = frame_value.get(key).and_then(id_ref_to_string)?;
@@ -855,20 +864,25 @@ fn render(
                     mux_receivers(mux, &mut nodes_set);
                 }
 
-                frames.push((frame_id, frame));
+                frames.push((frame_id, message_id, frame));
             }
+        }
+        if let Some((first, key)) = repeated_can_keys(can_table, can_config.as_ref()).next() {
+            return Err(format!(
+                "CAN frame keys \"{first}\" and \"{key}\" are the same frame"
+            ));
         }
     }
 
     // Sort frames by ID
-    frames.sort_by_key(|(id, _)| *id);
+    frames.sort_by_key(|(id, _, _)| *id);
 
     let mut nodes: Vec<&str> = nodes_set.iter().map(|s| s.as_str()).collect();
     nodes.sort();
 
     let mut out = render_header(&nodes);
 
-    for (frame_id, frame) in &frames {
+    for (frame_id, message_id, frame) in &frames {
         let dlc = dlc_from_usage(frame);
         let default_name = format!("MSG_{:03X}", frame_id);
         let name = dbc_identifier(frame.name.as_deref().unwrap_or(&default_name));
@@ -876,12 +890,16 @@ fn render(
 
         out.push_str(&format!(
             "BO_ {} {}: {} {}\n",
-            frame_id, name, dlc, transmitter
+            message_id, name, dlc, transmitter
         ));
 
         // Collect frame comment
         if let Some(notes) = &frame.notes {
-            comment_lines.push(format!("CM_ BO_ {} \"{}\";\n", frame_id, escape_dbc(notes)));
+            comment_lines.push(format!(
+                "CM_ BO_ {} \"{}\";\n",
+                message_id,
+                escape_dbc(notes)
+            ));
         }
 
         // Plain signals
@@ -900,14 +918,14 @@ fn render(
                 default_receiver,
                 default_endianness,
             ));
-            if let Some(val_line) = render_enum_vals(*frame_id, signal) {
+            if let Some(val_line) = render_enum_vals(*message_id, signal) {
                 val_lines.push(val_line);
             }
             // Collect signal comment
             if let Some(notes) = &signal.notes {
                 comment_lines.push(format!(
                     "CM_ SG_ {} {} \"{}\";\n",
-                    frame_id,
+                    message_id,
                     signal.name,
                     escape_dbc(notes)
                 ));
@@ -925,7 +943,7 @@ fn render(
                     &mut out,
                     &mut val_lines,
                     &mut comment_lines,
-                    *frame_id,
+                    *message_id,
                     mux,
                     flattened,
                     &mut names,
@@ -938,7 +956,7 @@ fn render(
                     &mut val_lines,
                     &mut sg_mul_val_lines,
                     &mut comment_lines,
-                    *frame_id,
+                    *message_id,
                     &mut names,
                     mux,
                     default_receiver,
@@ -982,7 +1000,7 @@ fn render_mux_flattened(
     out: &mut String,
     val_lines: &mut Vec<String>,
     comment_lines: &mut Vec<String>,
-    frame_id: u32,
+    message_id: u32,
     mux: &MuxDoc,
     flattened: FlattenedMux,
     names: &mut SignalNames,
@@ -1026,14 +1044,14 @@ fn render_mux_flattened(
             default_receiver,
             default_endianness,
         ));
-        if let Some(val_line) = render_enum_vals(frame_id, signal) {
+        if let Some(val_line) = render_enum_vals(message_id, signal) {
             val_lines.push(val_line);
         }
         // Collect signal comment
         if let Some(notes) = &signal.notes {
             comment_lines.push(format!(
                 "CM_ SG_ {} {} \"{}\";\n",
-                frame_id,
+                message_id,
                 signal.name,
                 escape_dbc(notes)
             ));
@@ -1047,7 +1065,7 @@ fn render_mux_extended(
     val_lines: &mut Vec<String>,
     sg_mul_val_lines: &mut Vec<String>,
     comment_lines: &mut Vec<String>,
-    frame_id: u32,
+    message_id: u32,
     names: &mut SignalNames,
     mux: &MuxDoc,
     default_receiver: &str,
@@ -1124,7 +1142,7 @@ fn render_mux_extended(
 
         // Add SG_MUL_VAL_ entry for this nested selector
         sg_mul_val_lines.push(render_sg_mul_val(
-            frame_id,
+            message_id,
             &nested.name,
             &nested.parent_multiplexor,
             &nested.mux_values,
@@ -1157,7 +1175,7 @@ fn render_mux_extended(
             default_endianness,
         ));
 
-        if let Some(val_line) = render_enum_vals(frame_id, &ext_sig.signal) {
+        if let Some(val_line) = render_enum_vals(message_id, &ext_sig.signal) {
             val_lines.push(val_line);
         }
 
@@ -1165,7 +1183,7 @@ fn render_mux_extended(
         if let Some(notes) = &ext_sig.signal.notes {
             comment_lines.push(format!(
                 "CM_ SG_ {} {} \"{}\";\n",
-                frame_id,
+                message_id,
                 ext_sig.signal.name,
                 escape_dbc(notes)
             ));
@@ -1179,7 +1197,7 @@ fn render_mux_extended(
 
         if needs_sg_mul_val {
             sg_mul_val_lines.push(render_sg_mul_val(
-                frame_id,
+                message_id,
                 &ext_sig.signal.name,
                 &ext_sig.multiplexor_name,
                 &ext_sig.mux_values,
@@ -2268,6 +2286,117 @@ signal = [{ name = "Speed", start_bit = 0, bit_length = 16 }]
 "#;
         let result = render_catalogue_as_dbc(toml, "Vector__XXX").unwrap();
         assert!(result.contains("BO_ 291 MSG_123:"), "{result}");
+    }
+
+    #[test]
+    fn every_record_of_an_extended_frame_carries_bit_31() {
+        let toml = "[frame.can.0x100]\nextended = true\nlength = 8\nnotes = \"Frame\"\n"
+            .to_string()
+            + &signal_at("", "Plain", 16, "notes = \"P\"\nenum = { 1 = \"One\" }")
+            + &named_mux("mux", "Outer", 0)
+            + &named_mux("mux.1.mux", "Inner", 4)
+            + &signal_at(
+                ".mux.1.mux.2",
+                "Leaf",
+                8,
+                "notes = \"L\"\nenum = { 2 = \"Two\" }",
+            );
+        let shared = [
+            "BO_ 2147483904 MSG_100: 8 Vector__XXX",
+            "VAL_ 2147483904 Plain 1 \"One\" ;",
+            "VAL_ 2147483904 Leaf 2 \"Two\" ;",
+            "CM_ BO_ 2147483904 \"Frame\";",
+            "CM_ SG_ 2147483904 Plain \"P\";",
+            "CM_ SG_ 2147483904 Leaf \"L\";",
+        ];
+        let ranges = [
+            "SG_MUL_VAL_ 2147483904 Inner Outer 1-1;",
+            "SG_MUL_VAL_ 2147483904 Leaf Inner 2-2;",
+        ];
+        for (mode, ranges) in [
+            (MuxExportMode::Flattened, &[][..]),
+            (MuxExportMode::Extended, &ranges[..]),
+        ] {
+            let dbc = render_catalogue_as_dbc_with_mode(&toml, "Rx", mode).unwrap();
+            for line in shared.iter().chain(ranges) {
+                assert!(dbc.lines().any(|l| l == *line), "{mode:?}: {line}\n{dbc}");
+            }
+            assert!(!dbc.contains("_ 256 "), "{mode:?}\n{dbc}");
+        }
+    }
+
+    #[test]
+    fn a_frame_exports_as_extended_exactly_when_the_parser_reads_it_so() {
+        for (config, key, keys, record) in [
+            ("", "0x7FF", "", "BO_ 2047 MSG_7FF:"),
+            ("", "0x800", "", "BO_ 2147485696 MSG_800:"),
+            ("", "0x1800F300", "", "BO_ 2550199040 MSG_1800F300:"),
+            ("", "0x100", "extended = true", "BO_ 2147483904 MSG_100:"),
+            ("", "0x800", "extended = false", "BO_ 2048 MSG_800:"),
+            (
+                "default_extended = true",
+                "0x100",
+                "",
+                "BO_ 2147483904 MSG_100:",
+            ),
+            (
+                "default_extended = true",
+                "0x100",
+                "extended = false",
+                "BO_ 256 MSG_100:",
+            ),
+            ("default_extended = false", "0x800", "", "BO_ 2048 MSG_800:"),
+            ("", "0x100", "mirror_of = \"0x300\"", "BO_ 256 MSG_100:"),
+            ("", "0x100", "copy = \"0x300\"", "BO_ 256 MSG_100:"),
+        ] {
+            let toml = format!(
+                "[meta.can]\n{config}\n[frame.can.0x300]\nextended = true\n\
+                 [frame.can.{key}]\nlength = 8\n{keys}\n"
+            );
+            let dbc = render_catalogue_as_dbc(&toml, "Rx").unwrap();
+            assert!(
+                dbc.lines().any(|l| l.starts_with(record)),
+                "{record}\n{dbc}"
+            );
+
+            let catalogue = crate::Catalogue::parse(&toml).unwrap();
+            let id = parse_id(key).unwrap();
+            assert_eq!(
+                catalogue.frame(id).unwrap().is_extended,
+                Some(!record.starts_with(&format!("BO_ {id} "))),
+                "{config} {key} {keys}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_standard_and_an_extended_frame_with_one_number_export_as_two_ids() {
+        let toml = "[frame.can.0x0E0]\nname = \"Std\"\nlength = 8\n\
+                    [frame.can.0x000000E0]\nname = \"Ext\"\nextended = true\nlength = 8\n";
+        let dbc = render_catalogue_as_dbc(toml, "Rx").unwrap();
+        for line in ["BO_ 224 Std: ", "BO_ 2147483872 Ext: "] {
+            assert!(dbc.lines().any(|l| l.starts_with(line)), "{line}\n{dbc}");
+        }
+    }
+
+    #[test]
+    fn two_keys_for_one_frame_are_refused_naming_both() {
+        for (config, a, b) in [
+            ("default_extended = true", "0x000000E0", "0x0E0"),
+            ("", "0x0E0", "224"),
+        ] {
+            let toml = format!(
+                "[meta.can]\n{config}\n\
+                 [frame.can.{a}]\nname = \"A\"\nlength = 8\n\
+                 [frame.can.{b}]\nname = \"B\"\nlength = 4\n"
+            );
+            let error = render_catalogue_as_dbc(&toml, "Rx").unwrap_err();
+            assert!(
+                matches!(&error, DocumentError::Refused(why)
+                    if why.contains(&format!("\"{a}\"")) && why.contains(&format!("\"{b}\""))),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]

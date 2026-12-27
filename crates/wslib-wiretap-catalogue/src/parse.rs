@@ -6,7 +6,7 @@
 //! authoring shorthands (register-from-key, signal-less register) stay
 //! single-sourced.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use toml::Value;
 
@@ -194,6 +194,28 @@ pub fn parse_id(id: &str) -> Option<u32> {
     } else {
         None
     }
+}
+
+pub(crate) fn is_extended_frame(id: u32, body: &Value, can: Option<&CanConfig>) -> bool {
+    as_bool(body, "extended")
+        .or(can.and_then(|c| c.default_extended))
+        .unwrap_or(id > 0x7ff)
+}
+
+/// Each key that spells the CAN frame of a key before it, after that key. A
+/// standard and an extended frame with one number are two frames.
+pub(crate) fn repeated_can_keys<'a>(
+    can_frames: &'a toml::Table,
+    can: Option<&CanConfig>,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let mut first_keys: HashMap<(u32, bool), &str> = HashMap::new();
+    can_frames.iter().filter_map(move |(key, body)| {
+        let id = parse_id(key)?;
+        let first = *first_keys
+            .entry((id, is_extended_frame(id, body, can)))
+            .or_insert(key);
+        (first != key).then_some((first, key.as_str()))
+    })
 }
 
 /// Find a frame body in a section by its numeric id value (so `0x123` and `291`
@@ -921,9 +943,7 @@ impl Catalogue {
                 let length = as_u32(body, "length")
                     .or(resolved.inherited.length)
                     .unwrap_or(8);
-                let is_extended = as_bool(body, "extended")
-                    .or(can.as_ref().and_then(|c| c.default_extended))
-                    .unwrap_or(num_id > 0x7ff);
+                let is_extended = is_extended_frame(num_id, body, can.as_ref());
                 let is_fd = as_bool(body, "fd")
                     .or(can.as_ref().and_then(|c| c.default_fd))
                     .unwrap_or(false);

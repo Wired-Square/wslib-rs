@@ -1,0 +1,22 @@
+[package]
+name = "wslib-mail-inbound"
+version = "0.1.0"
+description = "One received message read into typed facts: headers, the reply's own text, its parts, automation, Authentication-Results and bounce reports. Sync, no I/O."
+readme = "README.md"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = ["wired-square"]
+
+[features]
+default = []
+# The multi-byte charsets (Shift_JIS, EUC-JP, ISO-2022-JP, EUC-KR, Big5, GBK, GB18030), through encoding_rs.
+multibyte-charsets = ["mail-parser/full_encoding"]
+
+[dependencies]
+mail-parser = { version = "1.1.2", default-features = false }
+
+[dev-dependencies]
+fastrand = "2.0"

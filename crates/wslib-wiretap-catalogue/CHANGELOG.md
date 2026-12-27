@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.6
+
+- Fix: DBC export writes each character outside `A-Z`, `a-z`, `0-9` and `_`
+  in a signal, message or node name as `_`, so DBC import reads back the
+  file export wrote. A space, bracket, `-`, `.` or non-ASCII letter went out
+  as it stood. A signal that this gives another signal's name takes a suffix.
+
 ## 0.6.5
 
 - Fix: DBC export declares in `BU_` a receiver named only on a signal inside

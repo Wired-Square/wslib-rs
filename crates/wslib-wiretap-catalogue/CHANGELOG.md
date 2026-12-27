@@ -9,6 +9,9 @@
 - Fix: DBC import refuses two `BO_` lines that become one frame, naming each
   id as the file spells it. Two lines with one id wrote one TOML table twice,
   which does not parse.
+- Fix: `validate` reports a CAN frame key over 29 bits, such as the
+  `0x9800F300` that DBC import wrote before 0.6.7. No frame has that id, and
+  nothing said so. The catalogue still loads.
 
 ## 0.6.7
 

@@ -12,6 +12,13 @@
   `0x20000000` went out as `BO_ 2684354560`, an id no frame has, and
   `0x9800F300` as the id of `0x1800F300`. `0x9800F300` alone, which DBC import
   wrote before 0.6.7, no longer exports: rename the key to `0x1800F300`.
+- Fix: DBC import drops `BO_ 3221225472`, which by convention is named
+  `VECTOR__INDEPENDENT_SIG_MSG` and holds signals of no message, and every
+  `CM_`, `VAL_` and `SG_MUL_VAL_` line for it. It came in as an extended frame
+  `0x00000000`, took the comments and value labels of `BO_ 2147483648`, and
+  had a file with both refused. Any other id with bit 31 and bit 29 or 30 is
+  refused, naming the line, as those bits were dropped and `CM_ BO_ 2684354817`
+  landed on `BO_ 2147483905`.
 
 ## 0.6.8
 

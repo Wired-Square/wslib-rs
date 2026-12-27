@@ -6,6 +6,7 @@ use can_dbc::{ByteOrder, Comment, MultiplexIndicator, ValueDescription, ValueTyp
 use can_dbc_pest::{DbcParser, Pair, Parser, Rule};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
+use std::ops::Range;
 use wslib_wiretap_protocol::format_frame_id;
 
 use super::export::{EXTENDED_ID_FLAG, default_phys_min_max};
@@ -97,8 +98,9 @@ struct MuxCaseTree {
 
 /// Convert DBC file content to WireTAP TOML catalogue content.
 pub fn convert_dbc_to_toml(dbc_content: &str) -> Result<String, DocumentError> {
-    let dbc = can_dbc::Dbc::try_from(dbc_content).map_err(|e| DocumentError::Dbc(Box::new(e)))?;
-    let ids = spelled_ids(dbc_content)?;
+    let mut ids = spelled_ids(dbc_content)?;
+    let dbc_content = drop_independent_signals(dbc_content, &mut ids);
+    let dbc = can_dbc::Dbc::try_from(&*dbc_content).map_err(|e| DocumentError::Dbc(Box::new(e)))?;
     refuse_cut_id(&ids)?;
     refuse_repeated_frame(&ids, &dbc.messages)?;
 
@@ -290,12 +292,14 @@ struct SpelledId<'a> {
     /// The statement up to its id, as `CM_ BO_ 256`.
     statement: &'a str,
     id: u32,
+    /// Where the whole statement is in the file, a message's signals included.
+    span: Range<usize>,
 }
 
 /// The message id of each statement import reads, in the file's order.
 fn spelled_ids(dbc_content: &str) -> Result<Vec<SpelledId<'_>>, DocumentError> {
-    let file =
-        DbcParser::parse(Rule::file, dbc_content).map_err(|e| DocumentError::Dbc(Box::new(e)))?;
+    let file = DbcParser::parse(Rule::file, dbc_content)
+        .map_err(|e| DocumentError::Dbc(Box::new(can_dbc::DbcError::from(e))))?;
     Ok(file
         .flat_map(Pair::into_inner)
         .filter(|statement| {
@@ -305,34 +309,54 @@ fn spelled_ids(dbc_content: &str) -> Result<Vec<SpelledId<'_>>, DocumentError> {
             )
         })
         .filter_map(|statement| {
-            let start = statement.as_span().start();
+            let span = statement.as_span().start()..statement.as_span().end();
             let id = (statement.into_inner().flatten())
                 .find(|pair| pair.as_rule() == Rule::message_id)?;
             Some(SpelledId {
-                statement: &dbc_content[start..id.as_span().end()],
+                statement: &dbc_content[span.start..id.as_span().end()],
                 id: id.as_str().parse().ok()?,
+                span,
             })
         })
         .collect())
 }
 
-/// Refuses an id over 16 bits without bit 31, which `can_dbc` cuts to 16.
-fn refuse_cut_id(ids: &[SpelledId]) -> Result<(), DocumentError> {
-    let cut = 0x1_0000..EXTENDED_ID_FLAG;
-    match ids.iter().find(|spelled| cut.contains(&spelled.id)) {
-        Some(SpelledId { statement, .. }) => Err(DocumentError::Refused(format!(
-            "{statement}: an id over 65535 needs bit 31, which marks an extended id"
-        ))),
-        None => Ok(()),
+/// The id of `VECTOR__INDEPENDENT_SIG_MSG`, which holds signals of no message.
+const INDEPENDENT_SIGNALS_ID: u32 = 0xC000_0000;
+
+/// Takes each statement for [`INDEPENDENT_SIGNALS_ID`] out of the file and
+/// `ids`, as `can_dbc` cuts that id to extended frame 0's.
+fn drop_independent_signals(dbc_content: &str, ids: &mut Vec<SpelledId>) -> String {
+    let mut kept = String::with_capacity(dbc_content.len());
+    let mut end = 0;
+    for dropped in ids.extract_if(.., |spelled| spelled.id == INDEPENDENT_SIGNALS_ID) {
+        kept += &dbc_content[end..dropped.span.start];
+        end = dropped.span.end;
     }
+    kept + &dbc_content[end..]
+}
+
+/// Refuses an id `can_dbc` cuts: to 16 bits without bit 31, and to 29 with it.
+fn refuse_cut_id(ids: &[SpelledId]) -> Result<(), DocumentError> {
+    for SpelledId { statement, id, .. } in ids {
+        let why = match id {
+            0x1_0000..EXTENDED_ID_FLAG => {
+                "an id over 65535 needs bit 31, which marks an extended id"
+            }
+            0xA000_0000.. => "an extended id has 29 bits, and this one sets bit 29 or 30",
+            _ => continue,
+        };
+        return Err(DocumentError::Refused(format!("{statement}: {why}")));
+    }
+    Ok(())
 }
 
 fn frame_key(raw_id: u32) -> String {
     format_frame_id(raw_id & !EXTENDED_ID_FLAG, raw_id > 0x7FF)
 }
 
-/// Refuses two messages that become one frame: one id twice, an id over 0x7FF
-/// with and without bit 31, or two that differ only in the bits `can_dbc` drops.
+/// Refuses two messages that become one frame: one id twice, or an id over 0x7FF
+/// with and without bit 31.
 fn refuse_repeated_frame(
     ids: &[SpelledId],
     messages: &[can_dbc::Message],
@@ -1981,11 +2005,6 @@ bit_length = 16
                 "4660",
                 "BO_ 4660 and BO_ 2147488308 are both extended frame 0x00001234",
             ),
-            (
-                "3221225472",
-                "2147483648",
-                "BO_ 2147483648 and BO_ 3221225472 are both extended frame 0x00000000",
-            ),
         ] {
             let mux_fault = format!("SG_MUL_VAL_ {first} Lost Sel 9-1;\n");
             for (signals, ranges) in [("", ""), (selector, &*mux_fault)] {
@@ -2045,22 +2064,99 @@ bit_length = 16
         assert_eq!(frame_ids(&toml), [("0x100".to_string(), 256, Some(false))]);
     }
 
+    const INDEPENDENT_SIGNALS: &str = r#"BO_ 3221225472 VECTOR__INDEPENDENT_SIG_MSG: 64 Vector__XXX
+ SG_ SelA M : 7|8@0+ (1,0) [0|0] "" Vector__XXX
+ SG_ SelB M : 15|8@0+ (1,0) [0|0] "" Vector__XXX
+ SG_ Level m1 : 23|8@0+ (1,0) [0|0] "" Vector__XXX
+
+"#;
+    const INDEPENDENT_LINES: &str = r#"CM_ BO_ 3221225472 "Stray";
+CM_ 3221225472 "Stray";
+CM_ SG_ 3221225472 Level "Stray
+over two lines";
+VAL_ 3221225472 Level 1 "Stray" ;
+SG_MUL_VAL_ 3221225472 Level SelA 9-1;
+"#;
+
     #[test]
-    fn the_message_that_holds_signals_of_no_message_imports() {
-        let dbc = "VERSION \"\"\nNS_ :\n\nBS_:\nBU_:\n\n\
-                   BO_ 3221225472 VECTOR__INDEPENDENT_SIG_MSG: 0 Vector__XXX\n \
-                   SG_ Spare : 0|8@1+ (1,0) [0|0] \"\" Vector__XXX\n\n\
-                   BO_ 65535 Unflagged: 8 Vector__XXX\n";
-        let toml = convert_dbc_to_toml(dbc).unwrap();
+    fn the_message_that_holds_signals_of_no_message_leaves_no_trace() {
+        let zero = r#"BO_ 2147483648 Zero: 8 Vector__XXX
+ SG_ Level : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+
+"#;
+        let zero_lines = r#"CM_ BO_ 2147483648 "Own frame";
+CM_ SG_ 2147483648 Level "Own signal";
+VAL_ 2147483648 Level 1 "Own label" ;
+"#;
+        for (why, message, lines) in [
+            ("beside extended frame 0", zero, zero_lines),
+            ("beside lines for a frame 0 the file lacks", "", zero_lines),
+            ("alone", "", ""),
+        ] {
+            let import = |independent: &str, first: &str, last: &str| {
+                let dbc = messages(&[256]) + independent + message + first + lines + last;
+                convert_dbc_to_toml(&dbc).unwrap_or_else(|e| panic!("{why}: {e}\n{dbc}"))
+            };
+            let without = import("", "", "");
+            assert_eq!(without.contains("Own"), !message.is_empty(), "{why}");
+            let twice = INDEPENDENT_SIGNALS.repeat(2);
+            for with in [
+                import(INDEPENDENT_SIGNALS, INDEPENDENT_LINES, ""),
+                import(INDEPENDENT_SIGNALS, "", INDEPENDENT_LINES),
+                import(&twice, "", ""),
+            ] {
+                assert_eq!(with, without, "{why}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_exported_extended_frame_0_imports_beside_signals_of_no_message() {
+        let toml = "[frame.can.0x00000000]\nextended = true\nlength = 8\nnotes = \"Own\"\n";
+        let dbc = crate::dbc::render_catalogue_as_dbc(toml, "Vector__XXX").unwrap();
+        let imported =
+            convert_dbc_to_toml(&(dbc + INDEPENDENT_SIGNALS + INDEPENDENT_LINES)).unwrap();
+        assert_eq!(frame_ids(&imported), frame_ids(toml), "{imported}");
+        assert!(imported.contains("notes = \"Own\""), "{imported}");
+    }
+
+    #[test]
+    fn an_extended_id_over_29_bits_is_refused_as_the_file_spells_it() {
+        let message = messages(&[256, 2147483905]);
+        for (dbc, named) in [
+            (messages(&[2684354560]), "BO_ 2684354560:"),
+            (messages(&[2147483905, 2684354817]), "BO_ 2684354817:"),
+            (messages(&[3221225473]), "BO_ 3221225473:"),
+            (messages(&[4294967295]), "BO_ 4294967295:"),
+            (
+                message.clone() + "CM_ BO_ 2684354817 \"Stray\";\n",
+                "CM_ BO_ 2684354817:",
+            ),
+            (
+                message.clone() + "CM_ 3221225729 \"Stray\";\n",
+                "CM_ 3221225729:",
+            ),
+            (
+                message.clone() + "CM_ SG_ 2684354817 A \"Stray\";\n",
+                "CM_ SG_ 2684354817:",
+            ),
+            (
+                message.clone() + "VAL_ 2684354817 A 1 \"One\";\n",
+                "VAL_ 2684354817:",
+            ),
+            (
+                message + "SG_MUL_VAL_ 2684354817 A B 1-1;\n",
+                "SG_MUL_VAL_ 2684354817:",
+            ),
+        ] {
+            let why = refusal(&dbc);
+            assert!(why.starts_with(named), "{why}");
+        }
+        let widest = convert_dbc_to_toml(&messages(&[2684354559])).unwrap();
         assert_eq!(
-            frame_ids(&toml),
-            [
-                ("0x00000000".to_string(), 0, Some(true)),
-                ("0x0000FFFF".to_string(), 0xFFFF, Some(true)),
-            ]
+            frame_ids(&widest),
+            [("0x1FFFFFFF".to_string(), 0x1FFF_FFFF, Some(true))]
         );
-        assert!(toml.contains("name = \"VECTOR__INDEPENDENT_SIG_MSG\""));
-        assert!(toml.contains("name = \"Spare\""));
     }
 
     #[test]

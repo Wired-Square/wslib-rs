@@ -215,12 +215,13 @@ fn escape_dbc(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// A DBC identifier may not start with a digit.
+/// A DBC identifier is `[A-Za-z0-9_]` and may not start with a digit.
 fn dbc_identifier(name: &str) -> String {
-    if name.starts_with(|c: char| c.is_ascii_digit()) {
-        format!("_{name}")
+    let legal = name.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_");
+    if legal.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("_{legal}")
     } else {
-        name.to_string()
+        legal
     }
 }
 
@@ -871,7 +872,7 @@ fn render(
         let dlc = dlc_from_usage(frame);
         let default_name = format!("MSG_{:03X}", frame_id);
         let name = dbc_identifier(frame.name.as_deref().unwrap_or(&default_name));
-        let transmitter = dbc_identifier(frame.transmitter.as_deref().unwrap_or("WireTAP"));
+        let transmitter = dbc_identifier(frame.transmitter.as_deref().unwrap_or("Vector__XXX"));
 
         out.push_str(&format!(
             "BO_ {} {}: {} {}\n",
@@ -1750,6 +1751,69 @@ signals = [
             assert!(dbc.lines().any(|l| l.starts_with(line)), "{line}\n{dbc}");
         }
         crate::dbc::convert_dbc_to_toml(&dbc).unwrap();
+    }
+
+    #[test]
+    fn a_character_a_dbc_identifier_cannot_hold_exports_as_an_underscore() {
+        let toml = "[meta]\nname = \"x\"\n[frame.can.0x100]\nname = \"OBD Request (Broadcast)\"\n\
+                    transmitter = \"Tx-Node.1\"\nlength = 8\n"
+            .to_string()
+            + &signal_at(
+                "",
+                "s p (x)",
+                0,
+                "receiver = \"Rx Node\"\nnotes = \"Lead\"\nenum = { 1 = \"One\" }",
+            )
+            + &signal_at("", "a b", 8, "")
+            + &signal_at("", "a_b", 16, "")
+            + &named_mux("mux", "Sel-1", 24)
+            + &signal_at(
+                ".mux.1",
+                "Ünïcode",
+                32,
+                "receiver = \"Ünï Rx\"\nnotes = \"Two\"",
+            )
+            + &named_mux("mux.2.mux", "Sub.Sel", 28)
+            + &signal_at(".mux.2.mux.1", "OBD-Leaf", 40, "");
+        let dbc = render_catalogue_as_dbc(&toml, "Default Rx").unwrap();
+        for line in [
+            "BU_: Default_Rx Rx_Node Tx_Node_1 _n__Rx",
+            "BO_ 256 OBD_Request__Broadcast_: 8 Tx_Node_1",
+            "  SG_ s_p__x_ : 0|8@1+ (1,0) [0|255] \"\" Rx_Node",
+            "  SG_ a_b_2 : 8|8@1+",
+            "  SG_ a_b : 16|8@1+",
+            "  SG_ Sel_1 M : 24|4@1+",
+            "  SG_ Sub_Sel m2M : 28|4@1+",
+            "  SG_ _n_code m1 : 32|8@1+ (1,0) [0|255] \"\" _n__Rx",
+            "  SG_ OBD_Leaf m1 : 40|8@1+",
+            "SG_MUL_VAL_ 256 Sub_Sel Sel_1 2-2;",
+            "SG_MUL_VAL_ 256 OBD_Leaf Sub_Sel 1-1;",
+            "VAL_ 256 s_p__x_ 1 \"One\" ;",
+            "CM_ SG_ 256 s_p__x_ \"Lead\";",
+            "CM_ SG_ 256 _n_code \"Two\";",
+        ] {
+            assert!(dbc.lines().any(|l| l.starts_with(line)), "{line}\n{dbc}");
+        }
+        crate::dbc::convert_dbc_to_toml(&dbc).unwrap();
+
+        let flat = "[frame.can.0x100]\nlength = 8\n".to_string()
+            + &named_mux("mux", "Sel-1", 0)
+            + &signal_at(".mux.1", "Ünïcode", 8, "");
+        let dbc = render_catalogue_as_dbc_with_mode(&flat, "Rx", MuxExportMode::Flattened).unwrap();
+        for line in ["  SG_ Sel_1 M : 0|4@1+", "  SG_ _n_code m1 : 8|8@1+"] {
+            assert!(dbc.lines().any(|l| l.starts_with(line)), "{line}\n{dbc}");
+        }
+        crate::dbc::convert_dbc_to_toml(&dbc).unwrap();
+    }
+
+    #[test]
+    fn a_frame_with_no_transmitter_exports_with_no_sender_and_imports_with_none() {
+        let toml = "[frame.can.0x100]\nlength = 8\n".to_string() + &signal_at("", "x", 0, "");
+        let dbc = render_catalogue_as_dbc(&toml, "Rx").unwrap();
+        assert!(dbc.contains("\nBU_: Rx\n"), "{dbc}");
+        assert!(dbc.contains("\nBO_ 256 MSG_100: 8 Vector__XXX\n"), "{dbc}");
+        let imported = crate::dbc::convert_dbc_to_toml(&dbc).unwrap();
+        assert!(!imported.contains("transmitter"), "{imported}");
     }
 
     #[test]

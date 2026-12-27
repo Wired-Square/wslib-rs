@@ -679,7 +679,7 @@ fn collect_extended_mux_info(
 }
 
 /// Convert a list of values to ranges (e.g., [0,1,2,5,6] -> [(0,2), (5,6)])
-fn values_to_ranges(values: &[u64]) -> Vec<(u64, u64)> {
+pub(super) fn values_to_ranges(values: &[u64]) -> Vec<(u64, u64)> {
     if values.is_empty() {
         return vec![];
     }

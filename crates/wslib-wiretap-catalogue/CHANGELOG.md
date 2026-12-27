@@ -21,6 +21,12 @@
   landed on `BO_ 2147483905`.
 - Fix: DBC import keeps the comment of a signal that has value labels. It wrote
   `notes` inside the signal's `enum` table, where nothing reads it.
+- Fix: DBC import writes the selector values of an `SG_MUL_VAL_` line as one
+  mux case, such as `"0-3"` or `"0-3,7"`, where they have the same signals. It
+  wrote a case for each value with a copy of each signal, which the flattened
+  DBC export then wrote as signals that share a name. A range over 1001 values
+  is split into parts that decode reads whole. What a frame decodes to is
+  unchanged, but the matched case's key is now the whole `"0-3"`.
 
 ## 0.6.8
 

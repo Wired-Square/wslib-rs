@@ -9,7 +9,7 @@ use std::fmt::Write;
 use std::ops::Range;
 use wslib_wiretap_protocol::format_frame_id;
 
-use super::export::{EXTENDED_ID_FLAG, default_phys_min_max};
+use super::export::{EXTENDED_ID_FLAG, default_phys_min_max, values_to_ranges};
 use crate::DocumentError;
 
 /// Format an f64 as a TOML float, ensuring a decimal point is always present.
@@ -91,7 +91,7 @@ struct MuxTree {
 
 #[derive(Debug, Clone)]
 struct MuxCaseTree {
-    value: u64,
+    key: String,
     signals: Vec<ImportedSignal>,
     nested_mux: Option<Box<MuxTree>>,
 }
@@ -556,7 +556,7 @@ fn by_message_id(
     ext_mux_map.iter().collect()
 }
 
-/// Four full 16-bit selectors' worth. Each value becomes a mux case of its own.
+/// Four full 16-bit selectors' worth. Import lists each value to find its case.
 const MAX_MUX_VALUES: u64 = 4 << 16;
 
 /// Far more than a frame's bytes hold in practice, and well inside the depth at
@@ -957,7 +957,7 @@ fn build_mux_tree_standard(
         let mut signals = muxed_by_value[&case_val].clone();
         signals.sort_by_key(|s| s.start_bit);
         cases.push(MuxCaseTree {
-            value: case_val,
+            key: case_val.to_string(),
             signals,
             nested_mux: None,
         });
@@ -1009,6 +1009,29 @@ fn build_mux_tree_extended(
     )
 }
 
+/// The key of the case for `values`, which are ascending. Decode reads no more
+/// than 1001 values of one range, and none of a range that ends past `i64`.
+fn case_key(values: &[u64]) -> String {
+    let (read, unread) = values.split_at(values.partition_point(|v| *v <= i64::MAX as u64));
+    let parts: Vec<String> = [read, unread]
+        .into_iter()
+        .flat_map(values_to_ranges)
+        .flat_map(|(first, last)| {
+            (first..=last)
+                .step_by(1001)
+                .map(move |first| (first, last.min(first.saturating_add(1000))))
+        })
+        .map(|(first, last)| {
+            if first == last {
+                first.to_string()
+            } else {
+                format!("{first}-{last}")
+            }
+        })
+        .collect();
+    parts.join(",")
+}
+
 fn build_mux_subtree(
     selector_name: &str,
     selector_start_bit: i32,
@@ -1017,26 +1040,28 @@ fn build_mux_subtree(
     signal_map: &HashMap<String, ImportedSignal>,
 ) -> MuxTree {
     // Find all signals that depend on this selector
-    let mut case_signals: HashMap<u64, Vec<String>> = HashMap::new();
+    let mut case_signals: BTreeMap<u64, Vec<&str>> = BTreeMap::new();
     for entry in dependents.get(selector_name).into_iter().flatten() {
         for val in entry.ranges.iter().flat_map(|&(min, max)| min..=max) {
-            (case_signals.entry(val).or_default()).push(entry.signal_name.clone());
+            (case_signals.entry(val).or_default()).push(&entry.signal_name);
         }
     }
 
-    // Sort case values
-    let mut case_values: Vec<u64> = case_signals.keys().copied().collect();
-    case_values.sort();
+    // One case for all the values with the same signals, by its first value
+    let mut case_values: HashMap<Vec<&str>, Vec<u64>> = HashMap::new();
+    for (value, sig_names) in case_signals {
+        case_values.entry(sig_names).or_default().push(value);
+    }
+    let mut case_values: Vec<_> = case_values.into_iter().collect();
+    case_values.sort_by_key(|(_, values)| values[0]);
 
     let mut cases = Vec::new();
-    for case_val in case_values {
-        let sig_names = case_signals.get(&case_val).cloned().unwrap_or_default();
-
+    for (sig_names, values) in case_values {
         let mut signals = Vec::new();
         let mut nested_mux: Option<Box<MuxTree>> = None;
 
-        for sig_name in &sig_names {
-            if dependents.contains_key(sig_name.as_str()) {
+        for sig_name in sig_names {
+            if dependents.contains_key(sig_name) {
                 if let Some(nested_sig) = signal_map.get(sig_name) {
                     nested_mux = Some(Box::new(build_mux_subtree(
                         sig_name,
@@ -1054,7 +1079,7 @@ fn build_mux_subtree(
         signals.sort_by_key(|s| s.start_bit);
 
         cases.push(MuxCaseTree {
-            value: case_val,
+            key: case_key(&values),
             signals,
             nested_mux,
         });
@@ -1077,7 +1102,7 @@ fn render_mux_toml(out: &mut String, mux: &MuxTree, parent_path: &str, default_b
     writeln!(out, "bit_length = {}", mux.bit_length).unwrap();
 
     for case in &mux.cases {
-        let case_path = format!("{}.\"{}\"", mux_path, case.value);
+        let case_path = format!("{}.\"{}\"", mux_path, case.key);
 
         // Render signals in this case
         for signal in &case.signals {
@@ -1726,8 +1751,135 @@ SG_MUL_VAL_ 256 Leaf Sub 1-1;
     #[test]
     fn a_full_16_bit_selector_imports() {
         let toml = ranged_mux("SG_MUL_VAL_ 256 Muxed Sel 0-65535;").unwrap();
-        assert_eq!(toml.matches("name = \"Muxed\"").count(), 65536);
+        assert_eq!(toml.matches("name = \"Muxed\"").count(), 2);
+        let catalogue = crate::Catalogue::parse(&toml).unwrap();
+        for selector in [0, 1, 1001, 1002, 2003, 65535_u16] {
+            let mut bytes = [0, 0, 0, 0, 7, 0, 0, 0];
+            bytes[..2].copy_from_slice(&selector.to_le_bytes());
+            let decoded = crate::decode::decode_by_id(&catalogue, 256, &bytes).unwrap();
+            assert!(
+                decoded.signals.iter().any(|s| s.name == "Muxed"),
+                "{selector}"
+            );
+        }
         assert!(ranged_mux("SG_MUL_VAL_ 256 Muxed Sel 9-1, 3-4;").is_ok());
+    }
+
+    #[test]
+    fn selector_values_with_the_same_signals_import_as_one_case() {
+        let mux = |ranges: &str| {
+            one_message(&format!(
+                r#" SG_ Sel M : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ Sub m0M : 8|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ A m0 : 16|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ B m0 : 24|8@1+ (1,0) [0|255] "" Vector__XXX
+
+{ranges}
+"#
+            ))
+            .unwrap()
+        };
+        let one_each = "SG_MUL_VAL_ 256 Sub Sel 20-20;\nSG_MUL_VAL_ 256 B Sel 21-21;\n";
+        for (why, ranges, keys) in [
+            (
+                "a run",
+                format!("{one_each}SG_MUL_VAL_ 256 A Sel 0-3;"),
+                &["0-3", "20", "21"][..],
+            ),
+            (
+                "separate runs, listed backwards",
+                format!("{one_each}SG_MUL_VAL_ 256 A Sel 7-7, 10-11, 0-3;"),
+                &["0-3,7,10-11", "20", "21"],
+            ),
+            (
+                "ranges that overlap in part",
+                "SG_MUL_VAL_ 256 Sub Sel 9-9;\nSG_MUL_VAL_ 256 A Sel 0-5;\n\
+                 SG_MUL_VAL_ 256 B Sel 2-3;"
+                    .to_string(),
+                &["0-1,4-5", "2-3", "9"],
+            ),
+            (
+                "a nested mux in some of the values",
+                "SG_MUL_VAL_ 256 A Sel 0-3;\nSG_MUL_VAL_ 256 Sub Sel 1-2;\n\
+                 SG_MUL_VAL_ 256 B Sub 4-6;"
+                    .to_string(),
+                &["0,3", "1-2"],
+            ),
+        ] {
+            let toml = mux(&ranges);
+            let catalogue = crate::Catalogue::parse(&toml).unwrap();
+            let read = &catalogue.frame(256).unwrap().mux.as_ref().unwrap();
+            assert_eq!(read.case_order, keys, "{why}\n{toml}");
+            for _ in 0..8 {
+                assert_eq!(mux(&ranges), toml, "{why}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_case_key_reads_as_each_of_its_values_alone_does() {
+        use crate::decode::mux_case_matches;
+
+        let edge = i64::MAX as u64;
+        for values in [0..=1000, 0..=1001, 5..=3000, edge - 1..=edge + 1] {
+            let values: Vec<u64> = values.collect();
+            let key = case_key(&values);
+            assert!(crate::is_mux_case_key(&key), "{key}");
+            for value in &values {
+                if let Ok(selector) = i64::try_from(*value) {
+                    assert!(mux_case_matches(selector, &key), "{value} in {key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_case_of_several_values_survives_export_and_import_in_both_modes() {
+        use crate::dbc::{MuxExportMode, render_catalogue_as_dbc_with_mode};
+
+        let toml = r#"
+[frame.can.0x100]
+length = 8
+[frame.can.0x100.mux]
+name = "Sel"
+start_bit = 0
+bit_length = 8
+[frame.can.0x100.mux."0-3"]
+signals = [{ name = "Run", start_bit = 8, bit_length = 8 }]
+[frame.can.0x100.mux."4-5,9"]
+signals = [{ name = "Runs", start_bit = 8, bit_length = 8 }]
+[frame.can.0x100.mux."6-7".mux]
+name = "Sub"
+start_bit = 8
+bit_length = 8
+[frame.can.0x100.mux."6-7".mux."1-2"]
+signals = [{ name = "Leaf", start_bit = 16, bit_length = 8 }]
+"#;
+        for mode in [MuxExportMode::Flattened, MuxExportMode::Extended] {
+            let export = |toml| render_catalogue_as_dbc_with_mode(toml, "Vector__XXX", mode);
+            let dbc = export(toml).unwrap();
+            let imported = convert_dbc_to_toml(&dbc).unwrap();
+            let catalogue = crate::Catalogue::parse(&imported).unwrap();
+            let mux = catalogue.frame(256).unwrap().mux.as_ref().unwrap();
+            assert_eq!(mux.case_order, ["0-3", "4-5,9", "6-7"], "{mode:?}");
+            let nested = mux.cases["6-7"].mux.as_ref().unwrap();
+            assert_eq!(nested.case_order, ["1-2"], "{mode:?}");
+            assert_eq!(export(&imported).unwrap(), dbc, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn without_sg_mul_val_lines_each_selector_value_stays_its_own_case() {
+        let toml = one_message(
+            r#" SG_ Sel M : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ A m0 : 8|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ A m1 : 8|8@1+ (1,0) [0|255] "" Vector__XXX
+"#,
+        )
+        .unwrap();
+        for case in ["mux.\"0\".signals", "mux.\"1\".signals"] {
+            assert!(toml.contains(case), "{case}\n{toml}");
+        }
     }
 
     #[test]

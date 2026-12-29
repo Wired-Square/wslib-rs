@@ -12,8 +12,8 @@ publish = ["wired-square"]
 
 [dependencies]
 chrono = { version = "0.4.39", default-features = false, features = ["clock", "std"] }
-serde = "1.0.225"
-serde_json = "1.0.85"
+serde = "1.0.228"
+serde_json = "1.0.120"
 sqlx = { version = "0.8.5", default-features = false, features = ["migrate", "runtime-tokio", "sqlite"] }
 thiserror = "2.0.8"
 tokio = { version = "1.53.3", default-features = false, features = ["sync", "time"] }
@@ -22,7 +22,7 @@ wslib-file-atomic = { path = "../wslib-file-atomic", version = "0.2", registry =
 wslib-secret = { path = "../wslib-secret", version = "0.1.1", registry = "wired-square" }
 
 [dev-dependencies]
-serde = { version = "1.0.225", features = ["derive"] }
+serde = { version = "1.0.228", features = ["derive"] }
 tempfile = "3.10.1"
 tokio = { version = "1.53.3", features = ["macros", "rt"] }
 wslib-file-atomic = { version = "0.2", path = "../wslib-file-atomic", registry = "wired-square", features = ["testing"] }

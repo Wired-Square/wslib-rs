@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2
+
+- `ingress::gate_unless`: `gate` while the app's closure says false and
+  `recognise` while it says true, asked on each request that would be refused,
+  for an app whose own sign-in is turned on and off while it serves.
+- Dependency floor raised to match the crates it shares a graph with:
+  serde_json 1.0.120 (was 1.0.85). No change to the API.
+
 ## 0.1.1
 
 - Dependency floor raised to match the crates it shares a graph with:

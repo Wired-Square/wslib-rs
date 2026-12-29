@@ -8975,7 +8975,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-homeassistant"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "http-body-util",
@@ -9257,7 +9257,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-secret"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "getrandom 0.4.3",
  "secret-service",

@@ -29,13 +29,18 @@ The router must be served with `ConnectInfo<SocketAddr>`, as
 - **`recognise(router, &peers)`** when the same port also serves the app's
   own sign-in. Nobody is refused; a request from a trusted peer carries the
   arrival proof, and the proxy's headers are read on that request alone.
+- **`gate_unless(router, &peers, open)`** when that sign-in is turned on and
+  off while the app serves: `gate` while `open()` is false, `recognise` while
+  it is true. A flip takes effect on the next request; a session or WebSocket
+  admitted while open is the app's to end. `open` is synchronous, so what it
+  reads (an `AtomicBool`, say) is loaded before the first request is served.
 
-Either way the proof is set only by these two, on a request whose
-connection's peer, canonicalised (`::ffff:172.30.32.2` is `172.30.32.2`), is
-trusted. `ingress::arrived(&extensions)` reads it. Any `gate` or `recognise`
-in the process sets it, so wrap only the routers that face the proxy. It
-lives in that request's extensions alone: a long-lived connection (a
-WebSocket) reads `Caller` and `IngressBase` before the upgrade and keeps them.
+The proof is set only by these three, on a request whose connection's peer,
+canonicalised (`::ffff:172.30.32.2` is `172.30.32.2`), is trusted.
+`ingress::arrived(&extensions)` reads it. Any of them in the process sets it,
+so wrap only the routers that face the proxy. It lives in that request's
+extensions alone: a long-lived connection (a WebSocket) reads `Caller` and
+`IngressBase` before the upgrade and keeps them.
 
 ## What's here
 

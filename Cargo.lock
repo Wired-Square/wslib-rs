@@ -8973,7 +8973,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-homeassistant"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "http-body-util",

@@ -3,13 +3,13 @@
 //! serves the app under.
 //!
 //! **The proxy's headers are read only behind the arrival proof**, which
-//! [`gate`] and [`recognise`] alone set, on a request whose connection's peer,
-//! canonicalised, is one of the [`Peers`]. Anyone else can send the same
-//! headers.
+//! [`gate`], [`gate_unless`] and [`recognise`] alone set, on a request whose
+//! connection's peer, canonicalised, is one of the [`Peers`]. Anyone else can
+//! send the same headers.
 //!
 //! **The proof is the process's, not one router's**: [`arrived`] and [`Caller`]
-//! trust a request any `gate` or `recognise` marked, so wrap only the routers
-//! that face the proxy.
+//! trust a request any of the three marked, so wrap only the routers that face
+//! the proxy.
 //!
 //! **A trusted loopback address trusts every process in the container**, and
 //! on an add-on with `host_network` every process on the host, so loopback is
@@ -99,7 +99,7 @@ impl Peers {
 #[derive(Clone)]
 struct Arrived;
 
-/// Whether `gate` or `recognise` found the request's peer trusted.
+/// Whether `gate`, `gate_unless` or `recognise` found the request's peer trusted.
 pub fn arrived(extensions: &Extensions) -> bool {
     extensions.get::<Arrived>().is_some()
 }
@@ -107,29 +107,34 @@ pub fn arrived(extensions: &Extensions) -> bool {
 /// `router` answering only `peers`, and anyone on an exempt path; for an app
 /// whose only way in is the proxy.
 pub fn gate<S: Clone + Send + Sync + 'static>(router: Router<S>, peers: &Peers) -> Router<S> {
-    checking(router, peers, true)
+    gate_unless(router, peers, || false)
 }
 
 /// `router` answering everyone, with the proxy's headers read for `peers`
 /// alone; for an app whose port also serves its own sign-in.
 pub fn recognise<S: Clone + Send + Sync + 'static>(router: Router<S>, peers: &Peers) -> Router<S> {
-    checking(router, peers, false)
+    gate_unless(router, peers, || true)
 }
 
-fn checking<S: Clone + Send + Sync + 'static>(
-    router: Router<S>,
-    peers: &Peers,
-    refusing: bool,
-) -> Router<S> {
+/// [`gate`] while `open` is false and [`recognise`] while it is true, for an app
+/// whose own sign-in is turned on and off while it serves.
+///
+/// `open` is asked on each request that would be refused, so a flip takes effect
+/// on the next one; what was admitted while open is the app's to end.
+pub fn gate_unless<S, F>(router: Router<S>, peers: &Peers, open: F) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    F: Fn() -> bool + Clone + Send + Sync + 'static,
+{
     let peers = Arc::new(peers.clone());
     router.layer(axum::middleware::map_request(
         move |mut request: Request| {
             let peers = Arc::clone(&peers);
+            let open = open.clone();
             async move {
                 if peers.trust(request.extensions()) {
                     request.extensions_mut().insert(Arrived);
-                } else if refusing && !peers.exempt.iter().any(|path| path == request.uri().path())
-                {
+                } else if !peers.exempt.iter().any(|path| path == request.uri().path()) && !open() {
                     return Err(ApiError::forbidden(peers.refusal.clone()));
                 }
                 Ok(request)
@@ -219,6 +224,8 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, Api
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
     use axum::body::Body;
     use axum::http::{HeaderValue, StatusCode};
     use axum::response::Response;
@@ -416,6 +423,60 @@ mod tests {
         let (status, _) = send(app(), Some(PROXY), "/who", &asserting).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(send(app(), Some(PROXY), "/arrived", &[]).await.1, "false");
+    }
+
+    #[tokio::test]
+    async fn a_flip_changes_the_next_request_of_another_peer_alone() {
+        let open = Arc::new(AtomicBool::new(false));
+        let router = gate_unless(app(), &Peers::home_assistant().refusal("ingress only"), {
+            let open = Arc::clone(&open);
+            move || open.load(Ordering::Relaxed)
+        });
+        let other = Some("192.168.1.20:5");
+        let asserting = [(USER_ID, &b"a1"[..])];
+        for now_open in [false, true, false, true] {
+            open.store(now_open, Ordering::Relaxed);
+            for (path, admitted) in [("/arrived", "false"), ("/who", "nobody")] {
+                let (status, body) = send(router.clone(), other, path, &asserting).await;
+                if now_open {
+                    assert_eq!((status, body.as_str()), (StatusCode::OK, admitted));
+                } else {
+                    assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+                    assert_eq!(
+                        serde_json::from_str::<serde_json::Value>(&body).unwrap()["error"],
+                        "ingress only"
+                    );
+                }
+            }
+            for (path, answer) in [("/arrived", "true"), ("/who", "a1|a1|None")] {
+                let (status, body) = send(router.clone(), Some(PROXY), path, &asserting).await;
+                assert_eq!((status, body.as_str()), (StatusCode::OK, answer));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn open_is_asked_once_and_only_for_a_request_the_gate_would_refuse() {
+        for (open, refusable) in [(false, StatusCode::FORBIDDEN), (true, StatusCode::OK)] {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let router = gate_unless(app(), &Peers::home_assistant().exempt("/healthz"), {
+                let asked = Arc::clone(&asked);
+                move || {
+                    asked.fetch_add(1, Ordering::Relaxed);
+                    open
+                }
+            });
+            let other = Some("192.168.1.20:5");
+            for (peer, path, status, times) in [
+                (Some(PROXY), "/who", StatusCode::OK, 0),
+                (Some(PROXY), "/healthz", StatusCode::OK, 0),
+                (other, "/healthz", StatusCode::OK, 0),
+                (other, "/who", refusable, 1),
+            ] {
+                assert_eq!(send(router.clone(), peer, path, &[]).await.0, status);
+                assert_eq!(asked.load(Ordering::Relaxed), times, "{peer:?} {path}");
+            }
+        }
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 [package]
 name = "wslib-homeassistant"
-version = "0.1.1"
+version = "0.1.2"
 description = "An app as a Home Assistant add-on: the ingress proxy's peer check, the caller it names and the base path it serves the app under."
 readme = "README.md"
 edition.workspace = true

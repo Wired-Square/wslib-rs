@@ -5130,6 +5130,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -8595,7 +8596,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-auth-oidc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "jsonwebtoken",
  "reqwest 0.13.5",
@@ -8603,6 +8604,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "wslib-secret",
 ]
 
 [[package]]

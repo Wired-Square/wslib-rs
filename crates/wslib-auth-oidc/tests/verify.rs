@@ -10,10 +10,10 @@ use wslib_auth_oidc::{Error, Verifier};
 
 const ISSUER: &str = "https://issuer.example";
 const AUDIENCE: &str = "the-client";
-const KEY_A: &[u8] = include_bytes!("keys/a.pem");
-const KEY_B: &[u8] = include_bytes!("keys/b.pem");
-const JWK_A: &str = include_str!("keys/a.jwk.json");
-const JWK_B: &str = include_str!("keys/b.jwk.json");
+const KEY_A: &[u8] = include_bytes!("../src/testing/keys/a.der");
+const KEY_B: &[u8] = include_bytes!("../src/testing/keys/b.der");
+const JWK_A: &str = include_str!("../src/testing/keys/a.jwk.json");
+const JWK_B: &str = include_str!("../src/testing/keys/b.jwk.json");
 
 #[derive(Debug, serde::Deserialize, PartialEq)]
 struct Claims {
@@ -129,10 +129,10 @@ fn claims() -> Value {
     })
 }
 
-fn signed(kid: &str, pem: &[u8], claims: &Value) -> String {
+fn signed(kid: &str, der: &[u8], claims: &Value) -> String {
     let mut header = Header::new(Algorithm::RS256);
     header.kid = Some(kid.into());
-    jsonwebtoken::encode(&header, claims, &EncodingKey::from_rsa_pem(pem).unwrap()).unwrap()
+    jsonwebtoken::encode(&header, claims, &EncodingKey::from_rsa_der(der)).unwrap()
 }
 
 fn with(changes: Value) -> Value {
@@ -230,7 +230,7 @@ async fn a_token_without_a_kid_is_rejected_without_a_fetch() {
     let token = jsonwebtoken::encode(
         &Header::new(Algorithm::RS256),
         &claims(),
-        &EncodingKey::from_rsa_pem(KEY_A).unwrap(),
+        &EncodingKey::from_rsa_der(KEY_A),
     )
     .unwrap();
     assert!(is_rejected(

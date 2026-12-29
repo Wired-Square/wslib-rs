@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.1
+
+- `discover` reads an issuer's `/.well-known/openid-configuration` into a
+  `Discovered`, and refuses a document for another issuer or one that rules
+  out RS256. `Discovered::new` sets one by hand, and `Verifier::discovered`
+  checks tokens against its `jwks_uri`. `DiscoveryError` keeps `Unreachable`,
+  `NotOidc` (an HTTP 4xx included) and `IssuerMismatch` apart. `ClientAuth`
+  reads and writes as `client_secret_post` and `client_secret_basic`.
+- `sign-in` feature, off by default: `Provider` runs the authorisation-code
+  flow with PKCE, `state` and `nonce`, for a public client or one with a
+  secret. `begin` gives the URL and a cookie value, `finish` the ID token's
+  claims as the caller's type. The cookie is the only state, so another
+  `Provider` with the same settings can finish the sign-in. `SignInError`
+  keeps `NotPending`, `Refused`, `Unavailable` and `Rejected` apart. A key the
+  issuer has just rotated to verifies at once in `finish`; `Verifier::verify`
+  keeps its refetch window. `Secret` is wslib-secret's, re-exported.
+- `Provider::check_client` tests a client id and secret against the token
+  endpoint before anyone signs in.
+- `testing` feature, off by default: `testing::FakeIssuer`, an issuer on
+  loopback that signs in, refuses, rotates its key, goes down and answers
+  discovery with another body when told.
+
 ## 0.2.0
 
 - `Error::Rejected` and `Error::Unavailable` are struct variants: `why` is

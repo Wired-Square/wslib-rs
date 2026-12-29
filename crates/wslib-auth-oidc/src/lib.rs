@@ -1,8 +1,16 @@
-//! Verifies OIDC ID tokens (RS256) against an issuer's JWKS. Keys are cached;
-//! a token signed by a key the cache doesn't hold refetches the JWKS, at most
+//! Signs people in with an OIDC issuer, and verifies its ID tokens (RS256).
+//!
+//! [`discover`] reads an issuer's endpoints. With the `sign-in` feature,
+//! `Provider` runs the authorisation-code flow with PKCE against them: `begin`
+//! gives a URL and a cookie, and `finish` turns the callback into the caller's
+//! claims type. The `testing` feature has a fake issuer to run it against.
+//!
+//! [`Verifier`] checks a token against the issuer's JWKS. Keys are cached; a
+//! token signed by a key the cache doesn't hold refetches the JWKS, at most
 //! once per [`Verifier::with_refetch_after`] window whether the fetch worked
 //! or not, so a rotation is picked up and a flood of bad tokens or a failing
-//! issuer isn't hammered.
+//! issuer isn't hammered. `Provider::finish` has its token from the issuer
+//! itself, so it follows a rotation at once.
 //!
 //! ```no_run
 //! # async fn run(token: &str) -> Result<(), wslib_auth_oidc::Error> {
@@ -39,6 +47,23 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use tokio::sync::{Mutex, RwLock};
+
+mod discovery;
+mod fetch;
+#[cfg(feature = "sign-in")]
+mod sign_in;
+#[cfg(feature = "testing")]
+pub mod testing;
+
+pub use discovery::{
+    ClientAuth, Discovered, DiscoveryError, UnknownClientAuth, discover, discover_within,
+};
+#[cfg(feature = "sign-in")]
+pub use sign_in::{Begun, Callback, NotPending, Provider, RefusedAt, SignInError};
+#[cfg(feature = "sign-in")]
+pub use wslib_secret::Secret;
+
+use fetch::Failure;
 
 /// Checks ID tokens from one issuer for one audience. Share one per issuer:
 /// each holds its own key cache.
@@ -91,6 +116,16 @@ impl Verifier {
         }
     }
 
+    /// Tokens from a discovered issuer, checked against the keys at its
+    /// `jwks_uri`.
+    pub fn discovered(
+        http: reqwest::Client,
+        issuer: &Discovered,
+        audience: impl Into<String>,
+    ) -> Self {
+        Self::new(http, &issuer.issuer, audience).with_jwks_url(&issuer.jwks_uri)
+    }
+
     /// An Amazon Cognito user pool's ID tokens for one app client. Access
     /// tokens are refused: Cognito tells them apart only by `token_use`.
     pub fn cognito(
@@ -120,8 +155,8 @@ impl Verifier {
         self
     }
 
-    /// The least time between two fetches a token can cause, after a success
-    /// or a failure. 30 s by default.
+    /// The least time between two fetches a token given to [`Self::verify`] can
+    /// cause, after a success or a failure. 30 s by default.
     pub fn with_refetch_after(mut self, refetch_after: Duration) -> Self {
         self.refetch_after = refetch_after;
         self
@@ -138,12 +173,31 @@ impl Verifier {
     /// The token's claims, once its signature, `iss`, `aud`, `exp`, `nbf` and
     /// any required `token_use` check out.
     pub async fn verify<C: DeserializeOwned>(&self, token: &str) -> Result<C, Error> {
-        let header = jsonwebtoken::decode_header(token)
-            .map_err(|e| Error::rejected_by("its header does not decode", e))?;
-        let kid = header
-            .kid
-            .ok_or_else(|| Error::rejected("the token names no key (kid)"))?;
-        let key = self.key(&kid).await?;
+        fitted(self.claims(token).await?)
+    }
+
+    /// [`Self::claims`] of a token the issuer's own token endpoint just gave.
+    #[cfg(feature = "sign-in")]
+    pub(crate) async fn claims_from_issuer(
+        &self,
+        token: &str,
+    ) -> Result<Map<String, Value>, Error> {
+        let asked = Instant::now();
+        let kid = kid_of(token)?;
+        if !self.keys.read().await.by_kid.contains_key(&kid) {
+            let _fetching = self.fetching.lock().await;
+            // No `refetch_after` here: the issuer vouches for the kid, so it is
+            // a rotation, and nobody else can cause the fetch.
+            let attempted_at = self.keys.read().await.attempted_at;
+            if attempted_at.is_none_or(|at| at <= asked) {
+                let _ = self.fetch().await;
+            }
+        }
+        self.claims(token).await
+    }
+
+    async fn claims(&self, token: &str) -> Result<Map<String, Value>, Error> {
+        let key = self.key(&kid_of(token)?).await?;
         let claims = jsonwebtoken::decode::<Map<String, Value>>(token, &key, &self.validation)
             .map_err(|e| Error::rejected_by("it does not verify", e))?
             .claims;
@@ -155,8 +209,7 @@ impl Verifier {
                 )));
             }
         }
-        serde_json::from_value(Value::Object(claims))
-            .map_err(|e| Error::rejected_by("the claims don't fit", e))
+        Ok(claims)
     }
 
     /// Fetches the JWKS now, whatever the cache holds: to warm it at start-up,
@@ -221,23 +274,23 @@ impl Verifier {
 
     async fn download(&self) -> Result<HashMap<String, Arc<DecodingKey>>, Error> {
         let url = &self.jwks_url;
-        let answer = self
-            .http
-            .get(url)
-            .timeout(self.timeout)
-            .send()
+        let body = fetch::get(&self.http, url, self.timeout)
             .await
-            .map_err(|e| Error::unavailable(url, "the request failed", Some(Arc::new(e))))?;
-        let status = answer.status();
-        if !status.is_success() {
-            return Err(Error::unavailable(url, format!("HTTP {status}"), None));
-        }
-        let body = answer
-            .bytes()
-            .await
-            .map_err(|e| Error::unavailable(url, "the body did not arrive", Some(Arc::new(e))))?;
+            .map_err(|Failure { why, source, .. }| Error::unavailable(url, why, source))?;
         signing_keys(url, &body)
     }
+}
+
+fn kid_of(token: &str) -> Result<String, Error> {
+    jsonwebtoken::decode_header(token)
+        .map_err(|e| Error::rejected_by("its header does not decode", e))?
+        .kid
+        .ok_or_else(|| Error::rejected("the token names no key (kid)"))
+}
+
+pub(crate) fn fitted<C: DeserializeOwned>(claims: Map<String, Value>) -> Result<C, Error> {
+    serde_json::from_value(Value::Object(claims))
+        .map_err(|e| Error::rejected_by("the claims don't fit", e))
 }
 
 /// Keys of other types or uses are skipped rather than refused, so an issuer
@@ -341,7 +394,7 @@ impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
             Self::Rejected { source, .. } | Self::Unavailable { source, .. } => {
-                source.as_deref().map(|e| e as &(dyn StdError + 'static))
+                fetch::source(source)
             }
         }
     }

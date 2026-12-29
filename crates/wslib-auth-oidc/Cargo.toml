@@ -1,7 +1,7 @@
 [package]
 name = "wslib-auth-oidc"
-version = "0.2.0"
-description = "Verifies OIDC ID tokens (RS256) against an issuer's JWKS, with a key cache that refetches on rotation without hammering the issuer."
+version = "0.2.1"
+description = "OIDC sign-in: issuer discovery, the authorisation-code flow with PKCE, and RS256 ID tokens verified against a cached, rotation-aware JWKS."
 readme = "README.md"
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,8 @@ publish = ["wired-square"]
 [features]
 rust-crypto = ["jsonwebtoken/rust_crypto"]
 aws-lc-rs = ["jsonwebtoken/aws_lc_rs"]
+sign-in = ["dep:wslib-secret", "reqwest/form", "serde/derive"]
+testing = ["sign-in", "tokio/io-util", "tokio/net", "tokio/rt"]
 
 [dependencies]
 jsonwebtoken = { version = "11.1", default-features = false }
@@ -20,9 +22,14 @@ reqwest = { version = "0.13.2", default-features = false, features = ["rustls-no
 serde = "1.0.228"
 serde_json = "1.0.120"
 tokio = { version = "1.47", default-features = false, features = ["sync"] }
+wslib-secret = { path = "../wslib-secret", version = "0.1.6", registry = "wired-square", features = ["token"], optional = true }
 
 [dev-dependencies]
 jsonwebtoken = { version = "11.1", features = ["rust_crypto"] }
 rustls = { version = "0.23.27", default-features = false, features = ["ring", "std"] }
 serde = { version = "1.0.228", features = ["derive"] }
 tokio = { version = "1.47", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+
+[[test]]
+name = "sign_in"
+required-features = ["testing"]

@@ -16,6 +16,7 @@ use wslib_secret::{Secret, TokenHash};
 use crate::sign_in::unix_now;
 use crate::{Callback, ClientAuth, Discovered};
 
+const DISCOVERY: &str = "/.well-known/openid-configuration";
 const CLIENT_ID: &str = "the-client";
 const CLIENT_SECRET: &str = "a+secret/with %:signs";
 /// `CLIENT_ID` and `CLIENT_SECRET`, form-encoded, joined and in base64.
@@ -53,6 +54,7 @@ pub struct FakeIssuer {
 
 struct State {
     endpoints: Discovered,
+    discovery: Option<String>,
     key: usize,
     claims: Map<String, Value>,
     refusing: Option<String>,
@@ -83,6 +85,7 @@ impl FakeIssuer {
         );
         let state = Arc::new(Mutex::new(State {
             endpoints: endpoints.clone(),
+            discovery: None,
             key: 0,
             claims: Map::new(),
             refusing: None,
@@ -145,10 +148,15 @@ impl FakeIssuer {
         self.state().refusing = Some(error.into());
     }
 
+    /// Answers `body` in place of its discovery document from now on, so
+    /// `<html>` or `{}` is not OIDC.
+    pub fn discovery_answers(&self, body: impl Into<String>) {
+        self.state().discovery = Some(body.into());
+    }
+
     /// Signs with the other of its two keys, and serves only that one. A
-    /// verifier refetches at most once per
-    /// [`with_refetch_after`](crate::Verifier::with_refetch_after), so set
-    /// that to zero to follow a rotation at once.
+    /// sign-in follows at once; [`Verifier::verify`](crate::Verifier::verify)
+    /// waits out its `with_refetch_after`.
     pub fn rotate_key(&self) {
         self.state().key ^= 1;
     }
@@ -270,16 +278,20 @@ impl Request {
 struct Answer {
     status: u16,
     location: Option<Url>,
-    body: Value,
+    body: String,
 }
 
 impl Answer {
-    fn json(status: u16, body: Value) -> Self {
+    fn text(status: u16, body: String) -> Self {
         Self {
             status,
             location: None,
             body,
         }
+    }
+
+    fn json(status: u16, body: Value) -> Self {
+        Self::text(status, body.to_string())
     }
 }
 
@@ -296,7 +308,6 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
         body,
     } = lock(&state).answer(&request);
     let location = location.map_or_else(String::new, |url| format!("location: {url}\r\n"));
-    let body = body.to_string();
     let reply = format!(
         "HTTP/1.1 {status} X\r\n{location}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
@@ -307,7 +318,8 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
 impl State {
     fn answer(&mut self, request: &Request) -> Answer {
         match request.path.as_str() {
-            "/.well-known/openid-configuration" => Answer::json(
+            DISCOVERY if let Some(body) = &self.discovery => Answer::text(200, body.clone()),
+            DISCOVERY => Answer::json(
                 200,
                 json!({
                     "issuer": self.endpoints.issuer,
@@ -373,7 +385,7 @@ impl State {
         Answer {
             status: 302,
             location: Some(location),
-            body: Value::Null,
+            body: String::new(),
         }
     }
 

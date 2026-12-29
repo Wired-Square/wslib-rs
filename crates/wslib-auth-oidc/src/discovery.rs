@@ -1,5 +1,6 @@
 use std::error::Error as StdError;
 use std::fmt;
+use std::str::FromStr;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -27,6 +28,46 @@ pub enum ClientAuth {
     /// In the `Authorization` header (`client_secret_basic`).
     Basic,
 }
+
+impl ClientAuth {
+    /// Its name in OpenID Connect, as a discovery document lists it.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Post => "client_secret_post",
+            Self::Basic => "client_secret_basic",
+        }
+    }
+}
+
+impl fmt::Display for ClientAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The inverse of [`ClientAuth::as_str`].
+impl FromStr for ClientAuth {
+    type Err = UnknownClientAuth;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        [Self::Post, Self::Basic]
+            .into_iter()
+            .find(|auth| auth.as_str() == name)
+            .ok_or_else(|| UnknownClientAuth(name.into()))
+    }
+}
+
+/// A name that is no [`ClientAuth`]'s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownClientAuth(pub String);
+
+impl fmt::Display for UnknownClientAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "unknown client authentication method {:?}", self.0)
+    }
+}
+
+impl StdError for UnknownClientAuth {}
 
 impl Discovered {
     /// A provider configured by hand, for an issuer without a discovery document.
@@ -64,11 +105,20 @@ pub async fn discover_within(
     );
     let body = match fetch::get(http, &url, timeout).await {
         Ok(body) => body,
-        Err(Failure { why, source }) => {
-            return Err(DiscoveryError::Unreachable { url, why, source });
+        Err(Failure {
+            why,
+            source,
+            status,
+        }) => {
+            return Err(match status {
+                Some(status) if status.is_client_error() => {
+                    DiscoveryError::NotOidc { url, why, source }
+                }
+                _ => DiscoveryError::Unreachable { url, why, source },
+            });
         }
     };
-    let found = read(&body).map_err(|Failure { why, source }| DiscoveryError::NotOidc {
+    let found = read(&body).map_err(|Failure { why, source, .. }| DiscoveryError::NotOidc {
         url,
         why,
         source,
@@ -85,7 +135,11 @@ pub async fn discover_within(
 fn read(document: &[u8]) -> Result<Discovered, Failure> {
     let document: Value =
         serde_json::from_slice(document).map_err(|e| Failure::caused("it is not JSON", e))?;
-    let refused = |why: String| Failure { why, source: None };
+    let refused = |why: String| Failure {
+        why,
+        source: None,
+        status: None,
+    };
     let member = |name: &str| {
         document[name]
             .as_str()
@@ -104,7 +158,7 @@ fn read(document: &[u8]) -> Result<Discovered, Failure> {
         jwks_uri: member("jwks_uri")?,
         client_auth: match listed(
             "token_endpoint_auth_methods_supported",
-            "client_secret_post",
+            ClientAuth::Post.as_str(),
         ) {
             Some(true) => ClientAuth::Post,
             _ => ClientAuth::Basic,
@@ -123,14 +177,15 @@ fn read(document: &[u8]) -> Result<Discovered, Failure> {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum DiscoveryError {
-    /// The document at `url` couldn't be fetched.
+    /// The document at `url` couldn't be fetched: no answer, or a status such
+    /// as HTTP 5xx.
     Unreachable {
         url: String,
         why: String,
         source: Option<Cause>,
     },
     /// What `url` answers isn't the discovery document of an issuer this crate
-    /// can use.
+    /// can use, or is an HTTP 4xx, as a mistyped issuer gets.
     NotOidc {
         url: String,
         why: String,

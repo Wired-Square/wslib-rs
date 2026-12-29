@@ -9,7 +9,8 @@
 //! token signed by a key the cache doesn't hold refetches the JWKS, at most
 //! once per [`Verifier::with_refetch_after`] window whether the fetch worked
 //! or not, so a rotation is picked up and a flood of bad tokens or a failing
-//! issuer isn't hammered.
+//! issuer isn't hammered. `Provider::finish` has its token from the issuer
+//! itself, so it follows a rotation at once.
 //!
 //! ```no_run
 //! # async fn run(token: &str) -> Result<(), wslib_auth_oidc::Error> {
@@ -54,9 +55,13 @@ mod sign_in;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-pub use discovery::{ClientAuth, Discovered, DiscoveryError, discover, discover_within};
+pub use discovery::{
+    ClientAuth, Discovered, DiscoveryError, UnknownClientAuth, discover, discover_within,
+};
 #[cfg(feature = "sign-in")]
 pub use sign_in::{Begun, Callback, NotPending, Provider, RefusedAt, SignInError};
+#[cfg(feature = "sign-in")]
+pub use wslib_secret::Secret;
 
 use fetch::Failure;
 
@@ -150,8 +155,8 @@ impl Verifier {
         self
     }
 
-    /// The least time between two fetches a token can cause, after a success
-    /// or a failure. 30 s by default.
+    /// The least time between two fetches a token given to [`Self::verify`] can
+    /// cause, after a success or a failure. 30 s by default.
     pub fn with_refetch_after(mut self, refetch_after: Duration) -> Self {
         self.refetch_after = refetch_after;
         self
@@ -171,13 +176,28 @@ impl Verifier {
         fitted(self.claims(token).await?)
     }
 
-    pub(crate) async fn claims(&self, token: &str) -> Result<Map<String, Value>, Error> {
-        let header = jsonwebtoken::decode_header(token)
-            .map_err(|e| Error::rejected_by("its header does not decode", e))?;
-        let kid = header
-            .kid
-            .ok_or_else(|| Error::rejected("the token names no key (kid)"))?;
-        let key = self.key(&kid).await?;
+    /// [`Self::claims`] of a token the issuer's own token endpoint just gave.
+    #[cfg(feature = "sign-in")]
+    pub(crate) async fn claims_from_issuer(
+        &self,
+        token: &str,
+    ) -> Result<Map<String, Value>, Error> {
+        let asked = Instant::now();
+        let kid = kid_of(token)?;
+        if !self.keys.read().await.by_kid.contains_key(&kid) {
+            let _fetching = self.fetching.lock().await;
+            // No `refetch_after` here: the issuer vouches for the kid, so it is
+            // a rotation, and nobody else can cause the fetch.
+            let attempted_at = self.keys.read().await.attempted_at;
+            if attempted_at.is_none_or(|at| at <= asked) {
+                let _ = self.fetch().await;
+            }
+        }
+        self.claims(token).await
+    }
+
+    async fn claims(&self, token: &str) -> Result<Map<String, Value>, Error> {
+        let key = self.key(&kid_of(token)?).await?;
         let claims = jsonwebtoken::decode::<Map<String, Value>>(token, &key, &self.validation)
             .map_err(|e| Error::rejected_by("it does not verify", e))?
             .claims;
@@ -256,9 +276,16 @@ impl Verifier {
         let url = &self.jwks_url;
         let body = fetch::get(&self.http, url, self.timeout)
             .await
-            .map_err(|Failure { why, source }| Error::unavailable(url, why, source))?;
+            .map_err(|Failure { why, source, .. }| Error::unavailable(url, why, source))?;
         signing_keys(url, &body)
     }
+}
+
+fn kid_of(token: &str) -> Result<String, Error> {
+    jsonwebtoken::decode_header(token)
+        .map_err(|e| Error::rejected_by("its header does not decode", e))?
+        .kid
+        .ok_or_else(|| Error::rejected("the token names no key (kid)"))
 }
 
 pub(crate) fn fitted<C: DeserializeOwned>(claims: Map<String, Value>) -> Result<C, Error> {

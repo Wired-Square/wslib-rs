@@ -121,10 +121,7 @@ impl Provider {
     /// Starts a sign-in: redirect the browser to its `url`, and set its
     /// `pending` as a cookie.
     pub fn begin(&self) -> Result<Begun, SignInError> {
-        let seed =
-            Secret::random::<32>(Encoding::Base64Url).map_err(|e| SignInError::NoRandomness {
-                source: Arc::new(e),
-            })?;
+        let seed = random()?;
         let derived = Derived::from(seed.expose());
         let mut url = Url::parse(&self.issuer.authorisation_endpoint).map_err(|e| {
             unavailable(&self.issuer.authorisation_endpoint)(Failure::caused("it is not a URL", e))
@@ -169,15 +166,31 @@ impl Provider {
             .code
             .as_deref()
             .ok_or_else(|| rejected("the callback has neither a code nor an error"))?;
-        let id_token = self.exchange(code, &derived.code_verifier).await?;
-        let claims = self.verifier.claims(&id_token).await?;
+        let answer = self.exchange(code, &derived.code_verifier).await?;
+        let id_token = answer["id_token"]
+            .as_str()
+            .ok_or_else(|| rejected("the token response has no ID token"))?;
+        let claims = self.verifier.claims_from_issuer(id_token).await?;
         if claims.get("nonce").and_then(Value::as_str) != Some(derived.nonce.as_str()) {
             return Err(rejected("the ID token's nonce is not this sign-in's"));
         }
         Ok(crate::fitted(claims)?)
     }
 
-    async fn exchange(&self, code: &str, code_verifier: &TokenHash) -> Result<String, SignInError> {
+    /// Whether the issuer accepts this client id and secret, tried with a
+    /// made-up code before anyone signs in. It relies on the issuer checking
+    /// the client before the code.
+    pub async fn check_client(&self) -> Result<(), SignInError> {
+        let made_up = random()?;
+        match self.exchange(made_up.expose(), &made_up.hash()).await {
+            Err(SignInError::Refused { error, .. }) if error == "invalid_grant" => Ok(()),
+            Err(error) => Err(error),
+            Ok(_) => Err(rejected("the issuer accepted a made-up code")),
+        }
+    }
+
+    /// The token endpoint's answer to `code`, once it is a success.
+    async fn exchange(&self, code: &str, code_verifier: &TokenHash) -> Result<Value, SignInError> {
         let url = &self.issuer.token_endpoint;
         let mut form = vec![
             ("grant_type", "authorization_code"),
@@ -220,8 +233,14 @@ impl Provider {
         if !status.is_success() {
             return Err(unavailable(Failure::status(status)));
         }
-        member("id_token").ok_or_else(|| rejected("the token response has no ID token"))
+        Ok(answer)
     }
+}
+
+fn random() -> Result<Secret, SignInError> {
+    Secret::random::<32>(Encoding::Base64Url).map_err(|e| SignInError::NoRandomness {
+        source: Arc::new(e),
+    })
 }
 
 /// What a sign-in's seed stands for. Each is a separate hash of it, so the
@@ -282,7 +301,7 @@ fn rejected(why: &str) -> SignInError {
 }
 
 fn unavailable(url: &str) -> impl Fn(Failure) -> SignInError {
-    move |Failure { why, source }| SignInError::Unavailable {
+    move |Failure { why, source, .. }| SignInError::Unavailable {
         url: url.into(),
         why,
         source,

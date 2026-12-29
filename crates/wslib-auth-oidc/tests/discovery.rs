@@ -8,7 +8,7 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use wslib_auth_oidc::{
-    ClientAuth, Discovered, DiscoveryError, Verifier, discover, discover_within,
+    ClientAuth, Discovered, DiscoveryError, UnknownClientAuth, Verifier, discover, discover_within,
 };
 
 const PATH: &str = "/.well-known/openid-configuration";
@@ -107,8 +107,36 @@ async fn a_silent_issuer_is_unreachable_once_the_timeout_passes() {
     );
 }
 
+#[test]
+fn a_client_auth_is_written_and_read_by_its_openid_name() {
+    for (auth, name) in [
+        (ClientAuth::Post, "client_secret_post"),
+        (ClientAuth::Basic, "client_secret_basic"),
+    ] {
+        assert_eq!(auth.to_string(), name);
+        assert_eq!(name.parse(), Ok(auth));
+    }
+    let unknown = "private_key_jwt".parse::<ClientAuth>().expect_err("other");
+    assert_eq!(unknown, UnknownClientAuth("private_key_jwt".into()));
+    assert_eq!(
+        unknown.to_string(),
+        r#"unknown client authentication method "private_key_jwt""#
+    );
+}
+
 #[tokio::test]
-async fn an_error_status_is_unreachable() {
+async fn a_mistyped_issuer_path_is_not_oidc() {
+    let issuer = issuer_with(json!({})).await + "/mistyped";
+    let failed = found_at(&issuer).await.expect_err("a 404");
+    assert!(
+        matches!(&failed, DiscoveryError::NotOidc { url, why, source: None }
+            if *url == format!("{issuer}{PATH}") && why == "HTTP 404 Not Found"),
+        "{failed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_server_error_is_unreachable() {
     let issuer = serving(PATH, 503, |_| "{}".into()).await;
     let failed = found_at(&issuer).await.expect_err("a 503");
     assert!(matches!(failed, DiscoveryError::Unreachable { .. }));

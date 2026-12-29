@@ -11,6 +11,7 @@ pub(crate) fn source(cause: &Option<Cause>) -> Option<&(dyn StdError + 'static)>
 pub(crate) struct Failure {
     pub why: String,
     pub source: Option<Cause>,
+    pub status: Option<reqwest::StatusCode>,
 }
 
 impl Failure {
@@ -18,6 +19,7 @@ impl Failure {
         Self {
             why: format!("HTTP {status}"),
             source: None,
+            status: Some(status),
         }
     }
 
@@ -25,6 +27,7 @@ impl Failure {
         Self {
             why: why.into(),
             source: Some(Arc::new(source)),
+            status: None,
         }
     }
 }

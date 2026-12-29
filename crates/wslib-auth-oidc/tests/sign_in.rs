@@ -2,15 +2,17 @@ mod common;
 
 use std::collections::HashMap;
 use std::error::Error as _;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use common::{install_providers, serving};
+use common::{counting, install_providers, serving};
 use serde_json::json;
 use wslib_auth_oidc::testing::FakeIssuer;
 use wslib_auth_oidc::{
-    Callback, ClientAuth, Discovered, NotPending, Provider, RefusedAt, SignInError, discover,
+    Callback, ClientAuth, Discovered, DiscoveryError, NotPending, Provider, RefusedAt, Secret,
+    SignInError, discover,
 };
-use wslib_secret::Secret;
 
 const REDIRECT: &str = "https://app.example/callback?from=issuer";
 
@@ -37,6 +39,15 @@ fn confidential_at(issuer: &FakeIssuer, endpoints: &Discovered) -> Provider {
 
 fn confidential(issuer: &FakeIssuer) -> Provider {
     confidential_at(issuer, &issuer.discovered())
+}
+
+fn public(issuer: &FakeIssuer) -> Provider {
+    Provider::new(
+        reqwest::Client::new(),
+        &issuer.discovered(),
+        issuer.public_client_id(),
+        REDIRECT,
+    )
 }
 
 async fn sign_in(issuer: &FakeIssuer, provider: &Provider) -> Result<Claims, SignInError> {
@@ -95,13 +106,8 @@ async fn a_confidential_client_signs_in_and_gets_its_own_claims_type() {
 #[tokio::test]
 async fn a_public_client_signs_in_by_pkce_alone() {
     let issuer = started().await;
-    let provider = Provider::new(
-        reqwest::Client::new(),
-        &issuer.discovered(),
-        issuer.public_client_id(),
-        REDIRECT,
-    );
-    assert_eq!(sign_in(&issuer, &provider).await.unwrap().sub, "user-1");
+    let claims = sign_in(&issuer, &public(&issuer)).await.unwrap();
+    assert_eq!(claims.sub, "user-1");
 }
 
 #[tokio::test]
@@ -409,10 +415,113 @@ async fn a_sign_in_finishes_on_another_provider_with_the_same_settings() {
 #[tokio::test]
 async fn sign_in_survives_the_issuer_rotating_its_key() {
     let issuer = started().await;
-    let provider = confidential(&issuer).with_verifier(|v| v.with_refetch_after(Duration::ZERO));
+    let provider = confidential(&issuer);
     sign_in(&issuer, &provider).await.unwrap();
     issuer.rotate_key();
     sign_in(&issuer, &provider).await.unwrap();
+}
+
+/// A provider that has just fetched a JWKS without the issuer's key, and the
+/// count of its fetches.
+async fn without_the_key(issuer: &FakeIssuer) -> (Provider, Arc<AtomicUsize>) {
+    let jwk = include_str!("../src/testing/keys/b.jwk.json");
+    let (base, fetches) = counting("/keys", 200, Duration::from_millis(100), |_| {
+        format!(r#"{{"keys":[{jwk}]}}"#)
+    })
+    .await;
+    let mut endpoints = issuer.discovered();
+    endpoints.jwks_uri = base + "/keys";
+    let provider = confidential_at(issuer, &endpoints);
+    provider.verifier().refresh().await.unwrap();
+    (provider, fetches)
+}
+
+#[tokio::test]
+async fn a_key_the_fresh_jwks_still_lacks_is_rejected_after_one_fetch() {
+    let issuer = started().await;
+    let (provider, fetches) = without_the_key(&issuer).await;
+    assert_eq!(
+        why_rejected(sign_in(&issuer, &provider).await),
+        r#"the issuer's JWKS has no key "a""#
+    );
+    assert_eq!(fetches.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn sign_ins_missing_a_key_together_share_one_fetch() {
+    let issuer = started().await;
+    let (provider, fetches) = without_the_key(&issuer).await;
+    let (one, other) = tokio::join!(sign_in(&issuer, &provider), sign_in(&issuer, &provider));
+    why_rejected(one);
+    why_rejected(other);
+    assert_eq!(fetches.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn a_client_the_issuer_knows_checks_out() {
+    let issuer = started().await;
+    for client_auth in [ClientAuth::Post, ClientAuth::Basic] {
+        let mut endpoints = issuer.discovered();
+        endpoints.client_auth = client_auth;
+        confidential_at(&issuer, &endpoints)
+            .check_client()
+            .await
+            .unwrap();
+    }
+    public(&issuer).check_client().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_wrong_client_secret_does_not_check_out() {
+    let issuer = started().await;
+    for client_auth in [ClientAuth::Post, ClientAuth::Basic] {
+        let mut endpoints = issuer.discovered();
+        endpoints.client_auth = client_auth;
+        let refused = confidential_at(&issuer, &endpoints)
+            .with_client_secret("hunter2".into())
+            .check_client()
+            .await;
+        assert!(
+            matches!(&refused, Err(SignInError::Refused { at: RefusedAt::Token, error, .. })
+                if error == "invalid_client"),
+            "{refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_client_cannot_be_checked_while_the_issuer_is_down() {
+    let issuer = started().await;
+    issuer.go_down();
+    let failed = confidential(&issuer).check_client().await;
+    assert!(
+        matches!(failed, Err(SignInError::Unavailable { .. })),
+        "{failed:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_issuer_that_accepts_a_made_up_code_is_rejected() {
+    let issuer = started().await;
+    let mut endpoints = issuer.discovered();
+    endpoints.token_endpoint = serving("/token", 200, |_| "{}".into()).await + "/token";
+    let refused = confidential_at(&issuer, &endpoints).check_client().await;
+    assert!(
+        matches!(&refused, Err(SignInError::Rejected { why, .. })
+            if why == "the issuer accepted a made-up code"),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_issuer_can_answer_discovery_with_something_else() {
+    let issuer = started().await;
+    issuer.discovery_answers("<html>");
+    let failed = discover(&reqwest::Client::new(), issuer.issuer()).await;
+    assert!(
+        matches!(failed, Err(DiscoveryError::NotOidc { .. })),
+        "{failed:?}"
+    );
 }
 
 #[test]

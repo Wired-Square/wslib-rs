@@ -32,7 +32,8 @@ The router must be served with `ConnectInfo<SocketAddr>`, as
 - **`gate_unless(router, &peers, open)`** when that sign-in is turned on and
   off while the app serves: `gate` while `open()` is false, `recognise` while
   it is true. A flip takes effect on the next request; a session or WebSocket
-  admitted while open is the app's to end.
+  admitted while open is the app's to end. `open` is synchronous, so what it
+  reads (an `AtomicBool`, say) is loaded before the first request is served.
 
 The proof is set only by these three, on a request whose connection's peer,
 canonicalised (`::ffff:172.30.32.2` is `172.30.32.2`), is trusted.

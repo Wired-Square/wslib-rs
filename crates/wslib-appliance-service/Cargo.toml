@@ -15,7 +15,7 @@ testing = ["wslib-appliance-core/testing", "dep:serde_json", "dep:tempfile", "de
 
 [dependencies]
 axum = { version = "0.8.7", default-features = false }
-serde_json = { version = "1.0.85", optional = true }
+serde_json = { version = "1.0.120", optional = true }
 tempfile = { version = "3.10.1", optional = true }
 thiserror = "2.0.8"
 tokio = { version = "1.53.3", default-features = false, features = ["sync", "time"] }
@@ -33,7 +33,7 @@ wslib-file-atomic = { path = "../wslib-file-atomic", version = "0.2", registry =
 
 [dev-dependencies]
 rustls = { version = "0.23.27", default-features = false, features = ["ring"] }
-serde_json = "1.0.85"
+serde_json = "1.0.120"
 tempfile = "3.10.1"
 tokio = { version = "1.53.3", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 tracing = "0.1.41"

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.8
+
+- Floors raised to what a graph with wslib-auth-oidc needs: serde 1.0.228,
+  serde_json 1.0.120, zeroize 1.8.2.
+
 ## 0.1.7
 
 - `LoadError::Read` says which file it cannot read, and `StoreError::Backend`

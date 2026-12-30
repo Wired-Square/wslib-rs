@@ -2,22 +2,20 @@
 //! characteristic. The caller subscribes to each characteristic itself.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use btleplug::api::{Peripheral as _, ValueNotification};
 use btleplug::platform::Peripheral;
 use futures_util::{Stream, StreamExt};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::task::JoinHandle;
-use tracing::{debug, trace, warn};
 use uuid::Uuid;
 
 const SUBSCRIBER_CHANNEL_DEPTH: usize = 16;
 
-type Routes = Arc<Mutex<HashMap<Uuid, mpsc::Sender<Result<Vec<u8>, Ended>>>>>;
-
-#[derive(Debug)]
-pub(crate) struct Ended;
+/// `None` once the stream has ended, which closes every subscriber's channel.
+type Routes = Arc<Mutex<Option<HashMap<Uuid, mpsc::Sender<Vec<u8>>>>>>;
 
 pub(crate) struct NotifyDispatcher {
     routes: Routes,
@@ -25,49 +23,42 @@ pub(crate) struct NotifyDispatcher {
 }
 
 impl NotifyDispatcher {
-    pub(crate) async fn start(peripheral: &Peripheral) -> Result<Self, btleplug::Error> {
+    /// Adds to `dropped` each notification a subscriber had no room for.
+    pub(crate) async fn start(
+        peripheral: &Peripheral,
+        dropped: Arc<AtomicU64>,
+    ) -> Result<Self, btleplug::Error> {
         let stream = peripheral.notifications().await?;
-        Ok(Self::from_stream(stream))
+        Ok(Self::from_stream(stream, dropped))
     }
 
-    pub(crate) fn from_stream<S>(stream: S) -> Self
+    fn from_stream<S>(mut stream: S, dropped: Arc<AtomicU64>) -> Self
     where
         S: Stream<Item = ValueNotification> + Send + Unpin + 'static,
     {
-        let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
+        let routes: Routes = Arc::new(Mutex::new(Some(HashMap::new())));
         let routes_task = routes.clone();
         let handle = tokio::spawn(async move {
-            let mut stream = stream;
-            while let Some(notification) = stream.next().await {
-                let guard = routes_task.lock().await;
-                if let Some(tx) = guard.get(&notification.uuid) {
-                    if tx.try_send(Ok(notification.value)).is_err() {
-                        debug!(uuid = %notification.uuid, "subscriber channel full or closed; dropping payload");
-                    }
-                } else {
-                    trace!(uuid = %notification.uuid, "no subscriber for notification UUID");
+            while let Some(ValueNotification { uuid, value, .. }) = stream.next().await {
+                let routes = routes_task.lock().expect("routes lock");
+                if let Some(tx) = routes.as_ref().and_then(|routes| routes.get(&uuid))
+                    && let Err(TrySendError::Full(_)) = tx.try_send(value)
+                {
+                    dropped.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            warn!("btleplug notifications stream ended");
-            let guard = routes_task.lock().await;
-            for (uuid, tx) in guard.iter() {
-                if tx.try_send(Err(Ended)).is_err() {
-                    debug!(uuid = %uuid, "subscriber channel full at stream end; stream-end error dropped");
-                }
-            }
+            *routes_task.lock().expect("routes lock") = None;
         });
         Self { routes, handle }
     }
 
-    pub(crate) async fn subscribe(&self, uuid: Uuid) -> mpsc::Receiver<Result<Vec<u8>, Ended>> {
+    /// The characteristic's notifications, ending when the peripheral's do.
+    pub(crate) fn subscribe(&self, uuid: Uuid) -> mpsc::Receiver<Vec<u8>> {
         let (tx, rx) = mpsc::channel(SUBSCRIBER_CHANNEL_DEPTH);
-        self.routes.lock().await.insert(uuid, tx);
+        if let Some(routes) = &mut *self.routes.lock().expect("routes lock") {
+            routes.insert(uuid, tx);
+        }
         rx
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn unsubscribe(&self, uuid: &Uuid) {
-        self.routes.lock().await.remove(uuid);
     }
 }
 
@@ -80,112 +71,85 @@ impl Drop for NotifyDispatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use btleplug::api::ValueNotification;
-    use tokio::sync::mpsc;
-    use uuid::{Uuid, uuid};
+    use uuid::uuid;
 
     const UUID_A: Uuid = uuid!("00000000-0000-0000-0000-00000000000a");
     const UUID_B: Uuid = uuid!("00000000-0000-0000-0000-00000000000b");
-    const IGNORED_SVC_UUID: Uuid = Uuid::nil();
 
-    fn make_dispatcher() -> (NotifyDispatcher, mpsc::Sender<ValueNotification>) {
-        let (tx, rx) = mpsc::channel::<ValueNotification>(8);
-        let stream =
-            futures_util::stream::unfold(
-                rx,
-                |mut rx| async move { rx.recv().await.map(|n| (n, rx)) },
-            );
-        (NotifyDispatcher::from_stream(Box::pin(stream)), tx)
+    struct Rig {
+        dispatcher: NotifyDispatcher,
+        dropped: Arc<AtomicU64>,
+        source: mpsc::Sender<ValueNotification>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let (source, rx) = mpsc::channel(8);
+            let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|n| (n, rx))
+            });
+            let dropped = Arc::<AtomicU64>::default();
+            Self {
+                dispatcher: NotifyDispatcher::from_stream(Box::pin(stream), Arc::clone(&dropped)),
+                dropped,
+                source,
+            }
+        }
+
+        async fn notify(&self, uuid: Uuid, value: u8) {
+            let notification = ValueNotification {
+                uuid,
+                service_uuid: Uuid::nil(),
+                value: vec![value],
+            };
+            self.source.send(notification).await.unwrap();
+        }
     }
 
     #[tokio::test]
-    async fn routes_notification_to_matching_subscriber() {
-        let (dispatcher, source) = make_dispatcher();
-        let mut sub = dispatcher.subscribe(UUID_A).await;
+    async fn a_notification_reaches_its_own_characteristics_subscriber_alone() {
+        let rig = Rig::new();
+        let mut sub = rig.dispatcher.subscribe(UUID_A);
 
-        source
-            .send(ValueNotification {
-                uuid: UUID_A,
-                service_uuid: IGNORED_SVC_UUID,
-                value: vec![1, 2, 3],
-            })
-            .await
-            .unwrap();
+        rig.notify(UUID_B, 9).await;
+        rig.notify(UUID_A, 1).await;
 
-        let received = sub.recv().await.expect("subscriber channel closed");
-        assert_eq!(received.unwrap(), vec![1, 2, 3]);
+        assert_eq!(sub.recv().await, Some(vec![1]));
+        assert_eq!(rig.dropped.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
-    async fn drops_notification_with_no_subscriber() {
-        let (dispatcher, source) = make_dispatcher();
-        let mut sub = dispatcher.subscribe(UUID_A).await;
-
-        source
-            .send(ValueNotification {
-                uuid: UUID_B,
-                service_uuid: IGNORED_SVC_UUID,
-                value: vec![9],
-            })
-            .await
-            .unwrap();
-        source
-            .send(ValueNotification {
-                uuid: UUID_A,
-                service_uuid: IGNORED_SVC_UUID,
-                value: vec![1],
-            })
-            .await
-            .unwrap();
-
-        let received = sub.recv().await.expect("subscriber channel closed");
-        assert_eq!(received.unwrap(), vec![1]);
-    }
-
-    #[tokio::test]
-    async fn signals_stream_end_to_subscribers() {
-        let (dispatcher, source) = make_dispatcher();
-        let mut sub = dispatcher.subscribe(UUID_A).await;
-
+    async fn a_full_subscriber_still_learns_that_the_stream_ended_and_its_losses_are_counted() {
+        let rig = Rig::new();
+        let mut sub = rig.dispatcher.subscribe(UUID_A);
+        for value in 0..SUBSCRIBER_CHANNEL_DEPTH as u8 + 2 {
+            rig.notify(UUID_A, value).await;
+        }
+        let Rig {
+            dispatcher,
+            dropped,
+            source,
+        } = rig;
         drop(source);
+        // Read only once the stream has ended, so that the channel is full.
+        while dispatcher.routes.lock().unwrap().is_some() {
+            tokio::task::yield_now().await;
+        }
 
-        let received = sub.recv().await.expect("subscriber channel closed");
-        assert!(
-            received.is_err(),
-            "expected Err on stream end, got {received:?}"
-        );
+        for value in 0..SUBSCRIBER_CHANNEL_DEPTH as u8 {
+            assert_eq!(sub.recv().await, Some(vec![value]));
+        }
+        assert_eq!(sub.recv().await, None);
+        assert_eq!(dropped.load(Ordering::Relaxed), 2);
     }
 
     #[tokio::test]
-    async fn unsubscribe_stops_routing() {
-        let (dispatcher, source) = make_dispatcher();
-        let mut sub_a = dispatcher.subscribe(UUID_A).await;
-        let mut sub_b = dispatcher.subscribe(UUID_B).await;
-        dispatcher.unsubscribe(&UUID_A).await;
+    async fn a_subscription_after_the_stream_ended_ends_at_once() {
+        let rig = Rig::new();
+        let mut before = rig.dispatcher.subscribe(UUID_A);
+        drop(rig.source);
+        assert_eq!(before.recv().await, None);
 
-        source
-            .send(ValueNotification {
-                uuid: UUID_A,
-                service_uuid: IGNORED_SVC_UUID,
-                value: vec![1],
-            })
-            .await
-            .unwrap();
-        source
-            .send(ValueNotification {
-                uuid: UUID_B,
-                service_uuid: IGNORED_SVC_UUID,
-                value: vec![2],
-            })
-            .await
-            .unwrap();
-
-        // UUID_B's arrival proves UUID_A's was routed first.
-        let received_b = sub_b.recv().await.expect("UUID_B subscriber closed");
-        assert_eq!(received_b.unwrap(), vec![2]);
-        assert!(
-            sub_a.try_recv().is_err(),
-            "UUID_A should have been dropped after unsubscribe"
-        );
+        assert_eq!(rig.dispatcher.subscribe(UUID_B).recv().await, None);
     }
 }

@@ -82,6 +82,11 @@ pub struct UploadProgress {
     /// [`confirm`]: crate::Session::confirm
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_hash: Option<Vec<u8>>,
+    /// On the final event, whether the device took every byte without saying
+    /// that they match the image's hash. A mismatch is
+    /// [`Error::HashMismatch`](crate::Error::HashMismatch) instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_hash_verdict: bool,
     /// On the first event after the upload lost ground, the offset it lost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_from: Option<usize>,
@@ -278,6 +283,7 @@ mod tests {
             bytes_sent: sent,
             total_bytes: total,
             image_hash: None,
+            no_hash_verdict: false,
             resumed_from: None,
         };
         assert!((p(250, 1000).percent() - 25.0).abs() < f32::EPSILON);

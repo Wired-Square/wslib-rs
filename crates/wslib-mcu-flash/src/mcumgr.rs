@@ -11,8 +11,7 @@ use wslib_mcumgr::{Session, UploadOptions};
 
 use crate::error::{FlashError, Result, failed};
 use crate::image;
-use crate::progress::{FlashProgress, FlashStage, check_cancel};
-use wslib_error::Chain;
+use crate::progress::{FlashProgress, FlashStage, Progress, check_cancel};
 
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 
@@ -53,10 +52,7 @@ pub async fn flash(
         "Asking the device for its SMP buffers",
     );
     if let Err(e) = session.negotiate_params().await {
-        progress.on_progress(&format!(
-            "Keeping the default chunk size: {}",
-            Chain::new(&e)
-        ));
+        progress.on_progress(Progress::DefaultChunkSize(Box::new(e)));
     }
     check_cancel(progress)?;
 
@@ -73,9 +69,12 @@ pub async fn flash(
             progress.on_stage(FlashStage::Writing, &format!("Writing {total} bytes"));
         }
         if let Some(offset) = event.resumed_from {
-            progress.on_progress(&format!("Resuming the upload from offset {offset}"));
+            progress.on_progress(Progress::Resuming { offset });
         }
         progress.on_bytes(event.bytes_sent as u64, total);
+        if event.no_hash_verdict {
+            progress.on_progress(Progress::NoHashVerdict);
+        }
         image_hash = event.image_hash.or(image_hash);
     }
     let image_hash =
@@ -88,10 +87,10 @@ pub async fn flash(
     };
     check_cancel(progress)?;
     if confirm {
-        progress.on_progress("Confirming the image");
+        progress.on_progress(Progress::Confirming);
         session.confirm(&image_hash).await.map_err(smp("confirm"))?;
     } else {
-        progress.on_progress("Marking the image to boot once");
+        progress.on_progress(Progress::MarkingForTest);
         session.test(&image_hash).await.map_err(smp("test"))?;
     }
 
@@ -135,18 +134,6 @@ mod tests {
     const CMD_PARAMS: u8 = 6;
     const CHUNK: usize = 64;
     const HASH: [u8; 32] = [0xAB; 32];
-
-    #[test]
-    fn a_progress_line_writes_each_cause() {
-        let refused = smp("params")(Error::Io(std::io::Error::other("the link dropped")));
-        assert_eq!(
-            Chain::new(&refused).to_string(),
-            format!(
-                "SMP params failed: {}: the link dropped",
-                std::error::Error::source(&refused).unwrap()
-            )
-        );
-    }
 
     #[derive(Debug, PartialEq)]
     enum Seen {
@@ -197,6 +184,7 @@ mod tests {
         inbox: tokio::sync::Mutex<mpsc::UnboundedReceiver<Vec<u8>>>,
         answers_chunks: bool,
         unreadable_params: bool,
+        gives_verdict: bool,
         declared_len: Mutex<usize>,
         written: Mutex<Vec<u8>>,
         seen: Mutex<Vec<Seen>>,
@@ -214,6 +202,7 @@ mod tests {
                 inbox: tokio::sync::Mutex::new(inbox),
                 answers_chunks,
                 unreadable_params,
+                gives_verdict: true,
                 declared_len: Mutex::new(0),
                 written: Mutex::new(Vec::new()),
                 seen: Mutex::new(Vec::new()),
@@ -254,7 +243,7 @@ mod tests {
             }
             ChunkAck {
                 off: written.len(),
-                matched: (written.len() == *declared).then_some(true),
+                matched: (self.gives_verdict && written.len() == *declared).then_some(true),
             }
         }
 
@@ -318,7 +307,7 @@ mod tests {
     }
 
     struct Sink {
-        lines: Vec<String>,
+        steps: Vec<Progress>,
         stages: Vec<FlashStage>,
         bytes: Vec<u64>,
         cancel: Box<dyn Fn(&Sink) -> bool + Send>,
@@ -327,7 +316,7 @@ mod tests {
     impl Sink {
         fn new(cancel: impl Fn(&Sink) -> bool + Send + 'static) -> Self {
             Self {
-                lines: Vec::new(),
+                steps: Vec::new(),
                 stages: Vec::new(),
                 bytes: Vec::new(),
                 cancel: Box::new(cancel),
@@ -336,8 +325,8 @@ mod tests {
     }
 
     impl FlashProgress for Sink {
-        fn on_progress(&mut self, message: &str) {
-            self.lines.push(message.to_string());
+        fn on_progress(&mut self, progress: Progress) {
+            self.steps.push(progress);
         }
 
         fn on_stage(&mut self, stage: FlashStage, _message: &str) {
@@ -425,7 +414,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unreadable_params_keep_the_default_chunk_size_saying_each_cause() {
+    async fn unreadable_params_keep_the_default_chunk_size_with_the_smp_error_typed() {
         let device = FakeDevice::answering(true, true);
         let image = mcuboot_image(CHUNK);
         let mut sink = Sink::new(never);
@@ -434,19 +423,35 @@ mod tests {
             .await
             .unwrap();
 
-        let kept = sink
-            .lines
-            .iter()
-            .find_map(|line| line.strip_prefix("Keeping the default chunk size: "))
-            .unwrap_or_else(|| panic!("no chunk-size line: {:?}", sink.lines));
-        let mut layers = kept.split(": ");
+        let kept = &sink.steps[0];
+        assert_eq!(kept.to_string(), "Keeping the default chunk size");
         assert!(
-            layers
-                .next()
-                .is_some_and(|smp| smp.contains("mcumgr params")),
-            "{kept}"
+            matches!(
+                kept.cause().and_then(|e| e.downcast_ref::<Error>()),
+                Some(Error::Undecodable { .. })
+            ),
+            "{kept:?}"
         );
-        assert!(layers.next().is_some(), "no cause: {kept}");
+    }
+
+    #[tokio::test]
+    async fn a_device_that_gives_no_hash_verdict_is_a_step() {
+        for gives_verdict in [true, false] {
+            let mut device = FakeDevice::new(true);
+            Arc::get_mut(&mut device).unwrap().gives_verdict = gives_verdict;
+            let mut sink = Sink::new(never);
+
+            let image = mcuboot_image(CHUNK);
+            run(&device, &image, Activation::Leave, &mut sink)
+                .await
+                .unwrap();
+
+            let told = sink
+                .steps
+                .iter()
+                .any(|s| matches!(s, Progress::NoHashVerdict));
+            assert_eq!(told, !gives_verdict);
+        }
     }
 
     #[tokio::test]

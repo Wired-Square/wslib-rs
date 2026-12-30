@@ -105,11 +105,11 @@ pub async fn run_cmd_streaming(
             Line::Out(text) => (text, false),
             Line::Err(text) => (text, true),
         };
-        if !text.trim().is_empty() {
-            progress.on_progress(&text);
-        }
         if is_err {
-            stderr_lines.push(text);
+            stderr_lines.push(text.clone());
+        }
+        if !text.trim().is_empty() {
+            progress.on_progress(text.into());
         }
     }
 
@@ -131,7 +131,7 @@ pub async fn run_cmd_streaming(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::progress::LogProgress;
+    use crate::progress::{LogProgress, Progress};
 
     #[tokio::test]
     async fn lines_are_relayed_and_stderr_names_the_failure() {
@@ -171,8 +171,8 @@ mod tests {
     struct CancelOnFirstLine(LogProgress);
 
     impl FlashProgress for CancelOnFirstLine {
-        fn on_progress(&mut self, message: &str) {
-            self.0.on_progress(message);
+        fn on_progress(&mut self, progress: Progress) {
+            self.0.on_progress(progress);
         }
 
         fn cancelled(&self) -> bool {

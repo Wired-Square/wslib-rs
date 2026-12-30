@@ -1,6 +1,6 @@
 //! FrameLink's mDNS service types browsed in process, each by a task that
-//! feeds the presence tracker. Presence is the tracker's: a removal is only
-//! logged, since mdns-sd drops a cache entry on a missed verify or a stopped
+//! feeds the presence tracker. Presence is the tracker's: a removal is
+//! ignored, since mdns-sd drops a cache entry on a missed verify or a stopped
 //! browse while the device is still there.
 
 use std::net::SocketAddr;
@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tracing::{debug, warn};
 use wslib_mdns::{Browse, BrowseEvent, InProcess, InstanceName, Resolved, ServiceType};
 
 use super::ErrorSource;
@@ -101,10 +100,14 @@ pub(super) fn start(
     responder: InProcess,
     tracker: Arc<Mutex<PresenceTracker>>,
 ) -> Result<(Mdns, Vec<JoinHandle<()>>), Error> {
+    // Both are taken before either is followed, so a refusal releases both.
+    let browses = SERVICE_SPECS
+        .iter()
+        .map(|spec| responder.browse(&spec.kind()))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut verify = Vec::new();
     let mut tasks = Vec::new();
-    for spec in SERVICE_SPECS {
-        let browse = responder.browse(&spec.kind())?;
+    for (spec, browse) in SERVICE_SPECS.into_iter().zip(browses) {
         let (tx, rx) = mpsc::unbounded_channel();
         verify.push((spec, tx));
         tasks.push(tokio::spawn(follow(
@@ -135,9 +138,7 @@ async fn follow(
         tokio::select! {
             event = next_event(&mut browse) => match event {
                 Some(BrowseEvent::Resolved(found)) => observe(&tracker, spec, &found),
-                Some(BrowseEvent::Removed(instance)) => {
-                    debug!(id = %spec.device_id(instance.as_str()), "removed (advisory)");
-                }
+                Some(BrowseEvent::Removed(_)) => {}
                 None => return,
             },
             _ = refresh.tick() => {
@@ -149,9 +150,7 @@ async fn follow(
                     .filter_map(|id| spec.instance_of(id)?.parse().ok())
                     .collect();
                 for instance in known {
-                    if let Err(e) = browse.verify(&instance, VERIFY_TIMEOUT) {
-                        debug!(%instance, error = &e as &dyn std::error::Error, "verify refused");
-                    }
+                    browse.verify(&instance, VERIFY_TIMEOUT).ok();
                 }
             }
             Some(instance) = verify_now.recv() => {
@@ -163,7 +162,13 @@ async fn follow(
                 drop(browse.take());
                 browse = responder
                     .browse(&spec.kind())
-                    .inspect_err(|e| debug!(service = spec.service_type, error = e as &dyn std::error::Error, "rebrowse refused"))
+                    .map_err(|e| {
+                        tracker.lock().expect("tracker lock").emit_error(
+                            ErrorSource::Mdns,
+                            format!("browsing again for {} failed", spec.service_type),
+                            Some(Arc::new(Error::from(e))),
+                        );
+                    })
                     .ok();
             }
         }
@@ -187,7 +192,6 @@ fn observe(tracker: &Mutex<PresenceTracker>, spec: ServiceSpec, found: &Resolved
                 "mDNS resolved {}.{} but no IPv4 address",
                 found.instance, spec.service_type
             );
-            warn!("{msg}");
             tracker.emit_error(ErrorSource::Mdns, msg, None);
         }
     }
@@ -213,6 +217,16 @@ async fn sweep_stale(tracker: Arc<Mutex<PresenceTracker>>) {
         tick.tick().await;
         tracker.lock().expect("tracker lock").evict_stale();
     }
+}
+
+/// A responder that puts nothing on the network.
+#[cfg(test)]
+pub(super) fn offline_responder() -> InProcess {
+    InProcess::new(wslib_mdns::Options {
+        interfaces: wslib_mdns::Interfaces::Matching(Arc::new(|_| false)),
+        ..Default::default()
+    })
+    .unwrap()
 }
 
 #[cfg(test)]
@@ -270,16 +284,34 @@ mod tests {
         assert!(build_device(TCP, &resolved("wfl", &["fe80::1"])).is_none());
     }
 
+    fn idle_tracker() -> Arc<Mutex<PresenceTracker>> {
+        let (tx, _) = tokio::sync::broadcast::channel(4);
+        Arc::new(Mutex::new(PresenceTracker::new(
+            tx,
+            Duration::from_secs(10),
+        )))
+    }
+
+    #[tokio::test]
+    async fn a_start_refused_one_browse_keeps_neither() {
+        for (taken, other) in [(TCP, UDP), (UDP, TCP)] {
+            let responder = offline_responder();
+            let _held = responder.browse(&taken.kind()).unwrap();
+
+            assert!(start(responder.clone(), idle_tracker()).is_err());
+
+            assert!(
+                responder.browse(&other.kind()).is_ok(),
+                "{} is still browsed",
+                other.service_type
+            );
+        }
+    }
+
     #[tokio::test]
     async fn browses_on_the_responder_it_is_given() {
-        let responder = InProcess::new(wslib_mdns::Options {
-            interfaces: wslib_mdns::Interfaces::Matching(Arc::new(|_| false)),
-            ..Default::default()
-        })
-        .unwrap();
-        let (tx, _) = tokio::sync::broadcast::channel(4);
-        let tracker = PresenceTracker::new(tx, Duration::from_secs(10));
-        let _started = start(responder.clone(), Arc::new(Mutex::new(tracker))).unwrap();
+        let responder = offline_responder();
+        let _started = start(responder.clone(), idle_tracker()).unwrap();
         for spec in SERVICE_SPECS {
             assert!(matches!(
                 responder.browse(&spec.kind()),

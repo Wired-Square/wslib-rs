@@ -2,22 +2,18 @@
 //! advertises the FrameLink service and a local name; its capabilities come
 //! from its manufacturer data, and are empty without it.
 
-use super::{ErrorSource, presence::PresenceTracker};
+use super::{DiscoveryEvent, ErrorSource, presence::PresenceTracker};
 use crate::ble::parse_peripheral;
 use crate::runtime::ble_runtime;
 use crate::{CapabilitySet, Device, DeviceId, Transport};
-use btleplug::api::{
-    Central as _, CentralEvent, Peripheral as _, PeripheralProperties, ScanFilter,
-};
-use btleplug::platform::{Adapter, Peripheral, PeripheralId};
+use btleplug::api::{Central, CentralEvent, Peripheral as _, PeripheralProperties, ScanFilter};
+use btleplug::platform::Peripheral;
 use futures_util::StreamExt;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tokio::sync::watch;
-use tokio::task::JoinHandle;
-use tracing::{debug, warn};
+use tokio::sync::{broadcast, watch};
 
 /// A connection to a peripheral, shared by every session on it and
 /// disconnected when the last drops. The scanner pauses while any lease
@@ -25,23 +21,16 @@ use tracing::{debug, warn};
 /// operation on it, not watched for.
 #[cfg_attr(not(any(feature = "wifi-prov", feature = "smp")), allow(dead_code))]
 pub(crate) struct PeripheralLease {
+    id: DeviceId,
     peripheral: Peripheral,
     pairs: bool,
     ready: tokio::sync::Mutex<bool>,
     scan_controller: Arc<ScanController>,
+    events: Events,
+    pub(crate) notifications_dropped: Arc<AtomicU64>,
 }
 
 impl PeripheralLease {
-    fn new(peripheral: Peripheral, pairs: bool, scan_controller: Arc<ScanController>) -> Self {
-        scan_controller.lease_acquired();
-        Self {
-            peripheral,
-            pairs,
-            ready: tokio::sync::Mutex::new(false),
-            scan_controller,
-        }
-    }
-
     /// Connects and discovers services, again if the peripheral has dropped
     /// since.
     #[cfg(any(feature = "wifi-prov", feature = "smp"))]
@@ -118,14 +107,14 @@ impl ScanController {
     fn lease_acquired(&self) {
         let prev = self.active_leases.fetch_add(1, Ordering::AcqRel);
         if prev == 0 {
-            let _ = self.scan_enabled.send(false);
+            self.scan_enabled.send_replace(false);
         }
     }
 
     fn lease_released(&self) {
         let prev = self.active_leases.fetch_sub(1, Ordering::AcqRel);
         if prev == 1 {
-            let _ = self.scan_enabled.send(true);
+            self.scan_enabled.send_replace(true);
         }
     }
 }
@@ -134,20 +123,35 @@ impl Drop for PeripheralLease {
     fn drop(&mut self) {
         self.scan_controller.lease_released();
         let peripheral = self.peripheral.clone();
+        let id = self.id.clone();
+        let events = self.events.clone();
         ble_runtime().spawn(async move {
-            if let Err(e) = peripheral.disconnect().await {
-                warn!(
-                    error = &e as &dyn std::error::Error,
-                    "lease drop disconnect failed"
-                );
-            }
+            report_disconnect(&id, peripheral.disconnect().await, &events);
         });
+    }
+}
+
+/// Weak, so a lease that outlives its `Discovery` does not hold its events
+/// open.
+type Events = broadcast::WeakSender<DiscoveryEvent>;
+
+fn report_disconnect(id: &DeviceId, disconnected: btleplug::Result<()>, events: &Events) {
+    if let Err(e) = disconnected
+        && let Some(events) = events.upgrade()
+    {
+        let _ = events.send(DiscoveryEvent::error(
+            ErrorSource::Ble,
+            format!("closing the BLE link to {id} failed"),
+            Some(Arc::new(e)),
+        ));
     }
 }
 
 /// Each device's latest peripheral handle, and its lease while one lives.
 pub(super) struct BlePeripheralStore {
     scan_controller: Arc<ScanController>,
+    events: Events,
+    pub(super) notifications_dropped: Arc<AtomicU64>,
     entries: Mutex<HashMap<DeviceId, StoreEntry>>,
 }
 
@@ -157,18 +161,14 @@ struct StoreEntry {
     lease: Weak<PeripheralLease>,
 }
 
-impl Default for BlePeripheralStore {
-    fn default() -> Self {
+impl BlePeripheralStore {
+    pub(super) fn new(events: Events) -> Self {
         Self {
             scan_controller: ScanController::new(),
-            entries: Mutex::new(HashMap::new()),
+            events,
+            notifications_dropped: Arc::default(),
+            entries: Mutex::default(),
         }
-    }
-}
-
-impl BlePeripheralStore {
-    pub(super) fn scan_controller(&self) -> Arc<ScanController> {
-        Arc::clone(&self.scan_controller)
     }
 
     pub fn insert(&self, id: DeviceId, peripheral: Peripheral) {
@@ -187,11 +187,16 @@ impl BlePeripheralStore {
             return Some(existing);
         }
         let peripheral = entry.peripheral.clone()?;
-        let fresh = Arc::new(PeripheralLease::new(
+        self.scan_controller.lease_acquired();
+        let fresh = Arc::new(PeripheralLease {
+            id: id.clone(),
             peripheral,
             pairs,
-            Arc::clone(&self.scan_controller),
-        ));
+            ready: tokio::sync::Mutex::new(false),
+            scan_controller: Arc::clone(&self.scan_controller),
+            events: self.events.clone(),
+            notifications_dropped: Arc::clone(&self.notifications_dropped),
+        });
         entry.lease = Arc::downgrade(&fresh);
         Some(fresh)
     }
@@ -206,110 +211,97 @@ const EVICT_INTERVAL: Duration = Duration::from_millis(2500);
 /// stale and never come back.
 pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
+/// An adapter's scan, stopped when dropped, so that a scanner aborted at any
+/// await leaves none running.
+struct Scan<C: Central + 'static>(Option<C>);
+
+impl<C: Central + 'static> Scan<C> {
+    async fn start(adapter: &C) -> Result<Self, btleplug::Error> {
+        let scan = Self(Some(adapter.clone()));
+        adapter.start_scan(ScanFilter::default()).await?;
+        Ok(scan)
+    }
+
+    async fn stop(mut self) {
+        if let Some(adapter) = &self.0 {
+            let _ = adapter.stop_scan().await;
+        }
+        self.0 = None;
+    }
+}
+
+impl<C: Central + 'static> Drop for Scan<C> {
+    fn drop(&mut self) {
+        if let Some(adapter) = self.0.take() {
+            ble_runtime().spawn(async move { adapter.stop_scan().await });
+        }
+    }
+}
+
 /// Exits when the adapter fails; stops scanning while any lease lives.
-pub(super) fn spawn_scanner(
-    adapter: Adapter,
+pub(super) async fn scan<C>(
+    adapter: C,
     tracker: Arc<Mutex<PresenceTracker>>,
     store: Arc<BlePeripheralStore>,
-) -> JoinHandle<()> {
-    let mut scan_enabled = store.scan_controller().watch_scan_enabled();
-    ble_runtime().spawn(async move {
+) where
+    C: Central<Peripheral = Peripheral> + 'static,
+{
+    let mut scan_enabled = store.scan_controller.watch_scan_enabled();
+    let failed = |message, e| {
+        tracker.lock().expect("tracker lock").emit_error(
+            ErrorSource::Ble,
+            message,
+            Some(Arc::new(e)),
+        );
+    };
+    loop {
+        if scan_enabled.wait_for(|enabled| *enabled).await.is_err() {
+            return;
+        }
+        let scan = match Scan::start(&adapter).await {
+            Ok(scan) => scan,
+            Err(e) => return failed("starting the BLE scan failed", e),
+        };
+        let mut events = match adapter.events().await {
+            Ok(events) => events,
+            Err(e) => return failed("opening the BLE adapter's events failed", e),
+        };
+
+        let mut evict_tick = tokio::time::interval(EVICT_INTERVAL);
+        evict_tick.tick().await;
+
+        let mut poll_tick = tokio::time::interval(POLL_INTERVAL);
+        poll_tick.tick().await;
+
         loop {
-            while !*scan_enabled.borrow_and_update() {
-                debug!("scan paused (lease active)");
-                if scan_enabled.changed().await.is_err() {
-                    return;
-                }
-            }
-
-            if let Err(e) = adapter.start_scan(ScanFilter::default()).await {
-                tracker.lock().expect("tracker lock").emit_error(
-                    ErrorSource::Ble,
-                    "starting the BLE scan failed",
-                    Some(Arc::new(e)),
-                );
-                return;
-            }
-            let mut events = match adapter.events().await {
-                Ok(s) => s,
-                Err(e) => {
-                    tracker.lock().expect("tracker lock").emit_error(
-                        ErrorSource::Ble,
-                        "opening the BLE adapter's events failed",
-                        Some(Arc::new(e)),
-                    );
-                    return;
-                }
-            };
-            debug!("scan resumed");
-
-            let mut evict_tick = tokio::time::interval(EVICT_INTERVAL);
-            evict_tick.tick().await;
-
-            let mut poll_tick = tokio::time::interval(POLL_INTERVAL);
-            poll_tick.tick().await;
-
-            loop {
-                tokio::select! {
-                    changed = scan_enabled.changed() => {
-                        if changed.is_err() {
-                            let _ = adapter.stop_scan().await;
-                            return;
-                        }
-                        if !*scan_enabled.borrow_and_update() {
-                            let _ = adapter.stop_scan().await;
-                            break;
-                        }
+            tokio::select! {
+                _ = scan_enabled.changed() => {
+                    if !*scan_enabled.borrow_and_update() {
+                        break;
                     }
-                    next = events.next() => match next {
-                        Some(CentralEvent::DeviceDiscovered(id))
-                        | Some(CentralEvent::DeviceUpdated(id)) => {
-                            observe_central_event(&adapter, id, &tracker, &store).await;
-                        }
-                        Some(_) => {}
-                        None => {
-                            let _ = adapter.stop_scan().await;
-                            break;
-                        }
-                    },
-                    _ = evict_tick.tick() => {
-                        tracker.lock().expect("tracker lock").evict_stale();
-                    }
-                    _ = poll_tick.tick() => {
-                        let known = match adapter.peripherals().await {
-                            Ok(p) => p,
-                            Err(e) => {
-                                debug!(error = &e as &dyn std::error::Error, "peripherals enumerate failed");
-                                continue;
-                            }
-                        };
-                        for peripheral in known {
+                }
+                next = events.next() => match next {
+                    Some(CentralEvent::DeviceDiscovered(id))
+                    | Some(CentralEvent::DeviceUpdated(id)) => {
+                        if let Ok(peripheral) = adapter.peripheral(&id).await {
                             observe_peripheral(peripheral, &tracker, &store).await;
                         }
                     }
+                    Some(_) => {}
+                    None => break,
+                },
+                _ = evict_tick.tick() => {
+                    tracker.lock().expect("tracker lock").evict_stale();
+                }
+                _ = poll_tick.tick() => {
+                    for peripheral in adapter.peripherals().await.unwrap_or_default() {
+                        observe_peripheral(peripheral, &tracker, &store).await;
+                    }
                 }
             }
         }
-    })
-}
-
-async fn observe_central_event(
-    adapter: &Adapter,
-    id: PeripheralId,
-    tracker: &Arc<Mutex<PresenceTracker>>,
-    store: &Arc<BlePeripheralStore>,
-) {
-    let peripheral = match adapter.peripheral(&id).await {
-        Ok(p) => p,
-        Err(e) => {
-            debug!(
-                error = &e as &dyn std::error::Error,
-                "peripheral handle fetch failed"
-            );
-            return;
-        }
-    };
-    observe_peripheral(peripheral, tracker, store).await;
+        scan.stop().await;
+    }
 }
 
 async fn observe_peripheral(
@@ -317,16 +309,8 @@ async fn observe_peripheral(
     tracker: &Arc<Mutex<PresenceTracker>>,
     store: &Arc<BlePeripheralStore>,
 ) {
-    let props = match peripheral.properties().await {
-        Ok(Some(p)) => p,
-        Ok(None) => return,
-        Err(e) => {
-            debug!(
-                error = &e as &dyn std::error::Error,
-                "properties fetch failed"
-            );
-            return;
-        }
+    let Ok(Some(props)) = peripheral.properties().await else {
+        return;
     };
     let ble_id = peripheral.id().to_string();
     if let Some(device) = build_device(ble_id, &props, props.rssi) {
@@ -353,12 +337,142 @@ fn build_device(ble_id: String, props: &PeripheralProperties, rssi: Option<i16>)
 
 #[cfg(test)]
 mod tests {
+    use super::super::Discovery;
     use super::*;
     use crate::ble::FRAMELINK_BLE_SERVICE_UUID;
-    use btleplug::api::PeripheralProperties;
+    use btleplug::platform::PeripheralId;
+    use futures_util::Stream;
+    use std::pin::Pin;
     use wslib_framelink_protocol::manufacturer_data::{
         COMPANY_ID, CapabilityFlagsBuilder, ManufacturerPayload,
     };
+
+    /// An adapter that finds nothing, and whose scan is a flag.
+    #[derive(Clone)]
+    struct FakeAdapter(Arc<watch::Sender<bool>>);
+
+    #[async_trait::async_trait]
+    impl Central for FakeAdapter {
+        type Peripheral = Peripheral;
+
+        async fn events(
+            &self,
+        ) -> btleplug::Result<Pin<Box<dyn Stream<Item = CentralEvent> + Send>>> {
+            Ok(Box::pin(futures_util::stream::pending()))
+        }
+        async fn start_scan(&self, _: ScanFilter) -> btleplug::Result<()> {
+            self.0.send_replace(true);
+            Ok(())
+        }
+        async fn stop_scan(&self) -> btleplug::Result<()> {
+            self.0.send_replace(false);
+            Ok(())
+        }
+        async fn peripherals(&self) -> btleplug::Result<Vec<Peripheral>> {
+            Ok(Vec::new())
+        }
+        async fn peripheral(&self, _: &PeripheralId) -> btleplug::Result<Peripheral> {
+            Err(btleplug::Error::DeviceNotFound)
+        }
+        async fn add_peripheral(&self, _: &PeripheralId) -> btleplug::Result<Peripheral> {
+            Err(btleplug::Error::DeviceNotFound)
+        }
+        async fn clear_peripherals(&self) -> btleplug::Result<()> {
+            Ok(())
+        }
+        async fn adapter_info(&self) -> btleplug::Result<String> {
+            Ok(String::new())
+        }
+        async fn adapter_state(&self) -> btleplug::Result<btleplug::api::CentralState> {
+            Ok(btleplug::api::CentralState::PoweredOn)
+        }
+    }
+
+    /// A discovery scanning on a fake adapter, and whether that scan runs.
+    async fn scanning() -> (Discovery, watch::Receiver<bool>) {
+        let (scan, mut running) = watch::channel(false);
+        let discovery = Discovery::idle();
+        discovery
+            .scan_on(FakeAdapter(Arc::new(scan)), std::future::pending)
+            .await;
+        until(&mut running, true).await;
+        (discovery, running)
+    }
+
+    async fn until(running: &mut watch::Receiver<bool>, wanted: bool) {
+        tokio::time::timeout(Duration::from_secs(1), running.wait_for(|r| *r == wanted))
+            .await
+            .unwrap_or_else(|_| panic!("the scan's running is not yet {wanted}"))
+            .expect("the adapter is held");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_discovery_stops_its_scan_and_lets_go_of_the_adapter() {
+        let (discovery, mut running) = scanning().await;
+
+        drop(discovery);
+
+        until(&mut running, false).await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while running.changed().await.is_ok() {}
+        })
+        .await
+        .expect("the scanner still holds the adapter");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_discovery_stops_its_scan() {
+        let (discovery, mut running) = scanning().await;
+        discovery.stop().await;
+        until(&mut running, false).await;
+    }
+
+    #[tokio::test]
+    async fn a_scan_pauses_for_a_lease_and_resumes_after_it() {
+        let (discovery, mut running) = scanning().await;
+        let controller = &discovery.inner.ble_store.scan_controller;
+
+        controller.lease_acquired();
+        until(&mut running, false).await;
+
+        controller.lease_released();
+        until(&mut running, true).await;
+    }
+
+    #[tokio::test]
+    async fn a_lease_taken_before_a_scanner_starts_still_pauses_it() {
+        let (scan, mut running) = watch::channel(false);
+        let discovery = Discovery::idle();
+        let controller = &discovery.inner.ble_store.scan_controller;
+
+        controller.lease_acquired();
+        discovery
+            .scan_on(FakeAdapter(Arc::new(scan)), std::future::pending)
+            .await;
+        let scanned = tokio::time::timeout(Duration::from_millis(50), running.changed()).await;
+        assert!(scanned.is_err(), "scanned under a lease");
+
+        controller.lease_released();
+        until(&mut running, true).await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_disconnect_is_an_event_naming_its_device() {
+        let (events, mut received) = broadcast::channel(1);
+        let id = DeviceId::new("ble:p1");
+
+        report_disconnect(&id, Ok(()), &events.downgrade());
+        assert!(received.try_recv().is_err());
+
+        let failed = Err(btleplug::Error::NotConnected);
+        report_disconnect(&id, failed, &events.downgrade());
+        let event = received.try_recv().unwrap();
+        assert!(
+            matches!(&event, DiscoveryEvent::Error { source: ErrorSource::Ble, message, cause: Some(cause), .. }
+                if message.contains("ble:p1") && cause.is::<btleplug::Error>()),
+            "{event:?}"
+        );
+    }
 
     fn empty_props() -> PeripheralProperties {
         PeripheralProperties::default()

@@ -36,9 +36,12 @@ Always on, no optional dependencies:
   DFU / DfuSe unwrapping, `load_spans` / `load_flat` by extension, and
   `pad_word_with_ff`.
 - **`progress`** — `FlashStage` and the `FlashProgress` trait: `on_progress`
-  (a line), `on_stage`, `on_target`, `on_bytes` and `cancelled()`, the last
-  four defaulted. `LogProgress` collects lines; `check_cancel` is the
-  backends' cancel point.
+  (a `Progress`), `on_stage`, `on_target`, `on_bytes` and `cancelled()`, the
+  last four defaulted. A `Progress` is a typed step whose `Display` is its
+  line; `cause()` is the error behind it, which the line leaves out. A host
+  that relays lines sends `progress.to_string()`, and the other end passes
+  `Progress::from(line)` to its own sink. `LogProgress` collects lines;
+  `check_cancel` is the backends' cancel point.
 - **`artefact`** — `MaterialisedArtefact`: a kind, an offset and a path on disk.
 
 Behind features:
@@ -59,7 +62,7 @@ Behind features:
 From the `wired-square` registry (see the workspace README for its setup):
 
 ```toml
-wslib-mcu-flash = { version = "0.5", registry = "wired-square", features = ["ports", "esptool"] }
+wslib-mcu-flash = { version = "0.6", registry = "wired-square", features = ["ports", "esptool"] }
 ```
 
 On Linux, `ports`, and so `espflash` and `stm32-uart`, needs `libudev-dev`

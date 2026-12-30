@@ -11,7 +11,7 @@ use crate::artefact::MaterialisedArtefact;
 use crate::chip::KIND_APPLICATION;
 use crate::error::{FlashError, Result};
 use crate::ports::{Enumerator, SerialPort, TtySettle};
-use crate::progress::{FlashProgress, FlashStage};
+use crate::progress::{FlashProgress, FlashStage, Progress};
 
 pub const DFU_REENUMERATE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DFU_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -125,12 +125,7 @@ impl Flasher for DfuUtilFlasher {
             DFU_POLL_INTERVAL,
         )
         .await?;
-        let paths: Vec<&str> = ports.iter().map(|p| p.path.as_str()).collect();
-        progress.on_progress(&format!(
-            "{} is back on {}",
-            self.usb_serial,
-            paths.join(", ")
-        ));
+        progress.on_progress(Progress::back(&self.usb_serial, &ports));
         Ok(())
     }
 }

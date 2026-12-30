@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.0
+
+- **Breaking:** `FlashProgress::on_progress` takes a `Progress` in place of a
+  `&str`: a typed step, whose `Display` is the line it was. A sink that wants
+  the line writes `progress.to_string()`. An external tool's line is
+  `Progress::Text`, which `Progress::from(String)` builds, so a host can send
+  lines to another that replays them. `on_stage`, `on_target`, `on_bytes` and
+  `cancelled` are unchanged.
+- Two lines no longer write their error's text, which is `Progress::cause()`,
+  typed: `mcumgr`'s "Keeping the default chunk size", and `dfu`'s failed
+  detach request, now "DFU_DETACH failed; waiting for DFU mode anyway". To
+  write it after the line, use wslib-error's `Chain`. `LogProgress` leaves it
+  out.
+- `mcumgr::flash` reports `Progress::NoHashVerdict` when the device took the
+  image without saying that it matches its hash, which wslib-mcumgr logged.
+- On wslib-mcumgr 0.3, which logs nothing.
+
 ## 0.5.0
 
 - `dfu::DfuDeviceInfo::mode`, a `dfu::DfuMode`: whether `list_devices` found

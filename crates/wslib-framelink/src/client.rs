@@ -365,15 +365,10 @@ async fn reader_task(
             let received = match frame::parse_unstuffed(&framed.bytes) {
                 Ok(frame) => Received::Frame(frame),
                 Err(ProtocolError::UnsupportedVersion(peer)) => {
-                    tracing::debug!(peer, "frame on another FrameLink protocol version");
                     framing.on_other_version(peer);
                     Received::PeerVersion(peer)
                 }
-                Err(error) => {
-                    tracing::debug!(
-                        error = &error as &dyn std::error::Error,
-                        "frame that doesn't parse"
-                    );
+                Err(_) => {
                     framing.unparsed();
                     continue;
                 }
@@ -413,11 +408,7 @@ async fn send_each(
     framing: &FramingCounters,
 ) {
     while let Some(wire) = write_rx.recv().await {
-        if let Err(error) = link.send(&wire).await {
-            tracing::debug!(
-                error = &error as &dyn std::error::Error,
-                "ISO-TP send failed"
-            );
+        if link.send(&wire).await.is_err() {
             framing.send_failed();
         }
     }

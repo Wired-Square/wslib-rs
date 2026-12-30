@@ -838,12 +838,110 @@ async fn revoke_ends_every_subscription_with_its_reason_and_closes_the_port_even
     let mut console = bench.console("alex").await;
     let _flash = within(bench.monitors.pause(&path())).await;
 
-    assert!(within(bench.monitors.revoke(&path(), "handed to an app")).await);
+    let revoked = within(bench.monitors.revoke(&path(), "handed to an app")).await;
+    assert_eq!(
+        revoked,
+        Some(Revoked {
+            closed: None,
+            subscriptions: 1
+        })
+    );
     until(&mut console, |u| *u == Update::End(EndReason::Released)).await;
     assert_eq!(console.revoked(), Some("handed to an app"));
     assert!(device.is_closed());
     assert!(!bench.monitors.is_monitored(&path()));
-    assert!(!within(bench.monitors.revoke(&path(), "again")).await);
+    assert_eq!(within(bench.monitors.revoke(&path(), "again")).await, None);
+}
+
+#[tokio::test]
+async fn revoke_says_which_line_it_closed_and_how_many_subscriptions_it_ended() {
+    let bench = Bench::new();
+    let _device = bench.plug();
+    let _alex = bench.console("alex").await;
+    let _sam = bench.console("sam").await;
+    drop(bench.console("left").await);
+
+    let revoked = within(bench.monitors.revoke(&path(), "handed to an app")).await;
+
+    assert_eq!(
+        revoked,
+        Some(Revoked {
+            closed: Some(PATH.into()),
+            subscriptions: 2
+        })
+    );
+}
+
+/// A usb-keyed port subscribed once and left, and what was told of its line.
+fn unwatched(
+    ports: &FakePorts,
+) -> (
+    Monitors,
+    PortKey,
+    tokio::sync::mpsc::UnboundedReceiver<LineChange>,
+) {
+    let (tx, told) = tokio::sync::mpsc::unbounded_channel();
+    let monitors = ports.monitors(quick()).on_line_change(move |change| {
+        let _ = tx.send(change);
+    });
+    let key = PortKey::UsbSerial("0042".into());
+    drop(monitors.subscribe(key.clone(), None, Bounds::default()));
+    (monitors, key, told)
+}
+
+#[tokio::test]
+async fn a_line_that_opens_and_is_lost_is_told_with_nobody_subscribed() {
+    let ports = FakePorts::default();
+    let device = ports.plug_usb(PATH, "0042");
+    let (monitors, port, mut told) = unwatched(&ports);
+    let _stop = StopReaders(monitors);
+
+    let opened = within(told.recv()).await.unwrap();
+    assert!(
+        matches!(&opened, LineChange::Opened { key, path } if *key == port && path == PATH),
+        "{opened:?}"
+    );
+
+    let cause = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the cable came out");
+    device.lose(wslib_serial::SerialError::Read(cause));
+    let lost = within(told.recv()).await.unwrap();
+    assert!(
+        matches!(
+            &lost,
+            LineChange::Lost {
+                key,
+                state: MonitorState::Backoff,
+                reason: LineError::Read { path, source: wslib_serial::SerialError::Read(_) },
+            } if *key == port && path == PATH
+        ),
+        "{lost:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_device_that_stays_missing_is_told_once_until_it_opens() {
+    let ports = FakePorts::default();
+    let (monitors, _, mut told) = unwatched(&ports);
+    let _stop = StopReaders(monitors);
+
+    let missing = within(told.recv()).await.unwrap();
+    assert!(
+        matches!(
+            &missing,
+            LineChange::Lost {
+                state: MonitorState::TtyMissing,
+                reason: LineError::Missing(_),
+                ..
+            }
+        ),
+        "{missing:?}"
+    );
+    tokio::time::sleep(quick().reopen_max * 3).await;
+    assert!(told.try_recv().is_err(), "a retry is no change");
+
+    let _device = ports.plug_usb(PATH, "0042");
+    let opened = within(told.recv()).await.unwrap();
+    assert!(matches!(opened, LineChange::Opened { .. }), "{opened:?}");
 }
 
 #[tokio::test]

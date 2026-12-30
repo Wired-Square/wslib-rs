@@ -9,7 +9,7 @@ use std::time::Instant;
 use wslib_error::Chain;
 use wslib_mcu_flash::FlashError;
 use wslib_mcu_flash::dfu;
-use wslib_mcu_flash::progress::{FlashProgress, FlashStage};
+use wslib_mcu_flash::progress::{FlashProgress, FlashStage, Progress};
 
 struct Stdout {
     start: Instant,
@@ -23,8 +23,11 @@ impl Stdout {
 }
 
 impl FlashProgress for Stdout {
-    fn on_progress(&mut self, message: &str) {
-        self.line(message);
+    fn on_progress(&mut self, progress: Progress) {
+        match progress.cause() {
+            Some(cause) => self.line(&format!("{progress}: {}", Chain::new(cause))),
+            None => self.line(&progress.to_string()),
+        }
     }
 
     fn on_stage(&mut self, stage: FlashStage, message: &str) {

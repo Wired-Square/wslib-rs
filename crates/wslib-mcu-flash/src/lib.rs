@@ -45,4 +45,4 @@ pub use chip::ChipFamily;
 pub use endpoint::{FlashEndpoint, Transport, UsbAccess};
 pub use error::{FlashError, Result};
 pub use ports::SerialPort;
-pub use progress::{FlashProgress, FlashStage};
+pub use progress::{FlashProgress, FlashStage, Progress};

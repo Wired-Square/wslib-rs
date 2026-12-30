@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- `mcu-flash` takes wslib-mcu-flash 0.1 to 0.6; `UsbAccess` is the same in
+  each.
+
 ## 0.4.0
 
 - On wslib-framelink-protocol 0.3, protocol version 5, whose interface types

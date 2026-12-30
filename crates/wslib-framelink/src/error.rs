@@ -97,6 +97,11 @@ pub enum Error {
     Mdns(#[from] wslib_mdns::Error),
 
     #[cfg(feature = "discovery")]
+    #[error("the device registry file could not be read")]
+    RegistryRead(#[source] std::io::Error),
+
+    /// The device registry file is not the JSON it should be.
+    #[cfg(feature = "discovery")]
     #[error("device registry file is unreadable")]
     RegistryFile(#[from] serde_json::Error),
 
@@ -148,10 +153,6 @@ pub enum Error {
     #[cfg(feature = "ble")]
     #[error("the notifications for {0} ended")]
     NotificationsEnded(uuid::Uuid),
-
-    #[cfg(feature = "ble")]
-    #[error("BLE link dropped")]
-    BleLinkDropped,
 
     #[cfg(feature = "smp")]
     #[error("SMP failed")]

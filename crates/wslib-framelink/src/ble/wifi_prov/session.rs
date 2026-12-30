@@ -1,16 +1,17 @@
 use std::net::Ipv4Addr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use btleplug::api::{CharPropFlags, Characteristic, Peripheral as _, WriteType};
 use btleplug::platform::Peripheral;
 use futures_util::Stream;
 use tokio::sync::mpsc;
-use tracing::{debug, warn};
 use uuid::Uuid;
 
 use super::types::{
-    ProvisioningEvent, ProvisioningStatus, WifiCredentials, WifiSecurity, WifiStatus,
+    ProvisioningEvent, ProvisioningStatus, StatusField, StatusRead, UnreadField, WifiCredentials,
+    WifiSecurity, WifiStatus,
 };
 use super::uuids::{
     CHAR_CONTROL_UUID, CHAR_IP_ADDR_UUID, CHAR_PASSPHRASE_UUID, CHAR_SECURITY_UUID, CHAR_SSID_UUID,
@@ -18,7 +19,7 @@ use super::uuids::{
 };
 use crate::Error;
 use crate::ble::WIFI_PROV_SERVICE_UUID;
-use crate::ble::notify_dispatcher::{Ended, NotifyDispatcher};
+use crate::ble::notify_dispatcher::NotifyDispatcher;
 use crate::discovery::ble::PeripheralLease;
 use crate::runtime::ble_runtime;
 
@@ -75,14 +76,13 @@ impl ResolvedCharacteristics {
 }
 
 struct ProvNotifyRxs {
-    status: mpsc::Receiver<Result<Vec<u8>, Ended>>,
-    ip_addr: mpsc::Receiver<Result<Vec<u8>, Ended>>,
+    status: mpsc::Receiver<Vec<u8>>,
+    ip_addr: mpsc::Receiver<Vec<u8>>,
 }
 
 pub(crate) async fn open_session(lease: Arc<PeripheralLease>) -> Result<WifiProvSession, Error> {
     let peripheral = lease.ensure_ready().await?.clone();
     let chars = ResolvedCharacteristics::resolve(&peripheral).await?;
-    debug!("wifi-prov session opened");
     Ok(WifiProvSession {
         lease,
         peripheral,
@@ -92,50 +92,22 @@ pub(crate) async fn open_session(lease: Arc<PeripheralLease>) -> Result<WifiProv
 
 impl WifiProvSession {
     /// Each read has five seconds, since a device can stall on a read after a
-    /// write; an unreadable status is `Disconnected`.
-    pub async fn status(&self) -> Result<ProvisioningStatus, Error> {
-        let ssid = if self.chars.ssid.properties.contains(CharPropFlags::READ) {
-            read_with_timeout(&self.peripheral, &self.chars.ssid)
-                .await
-                .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
-                .filter(|s| !s.is_empty())
-        } else {
-            None
-        };
-
-        let security = if self.chars.security.properties.contains(CharPropFlags::READ) {
-            read_with_timeout(&self.peripheral, &self.chars.security)
-                .await
-                .and_then(|b| b.first().copied())
-                .map(WifiSecurity::from_byte)
-        } else {
-            None
-        };
-
-        let status = if self.chars.status.properties.contains(CharPropFlags::READ) {
-            read_with_timeout(&self.peripheral, &self.chars.status)
-                .await
-                .and_then(|b| b.first().copied())
-                .map(WifiStatus::from_byte)
-                .unwrap_or(WifiStatus::Disconnected)
-        } else {
-            WifiStatus::Disconnected
-        };
-
-        let ip_address = if self.chars.ip_addr.properties.contains(CharPropFlags::READ) {
-            read_with_timeout(&self.peripheral, &self.chars.ip_addr)
-                .await
-                .and_then(decode_ipv4)
-        } else {
-            None
-        };
-
-        Ok(ProvisioningStatus {
-            ssid,
-            security,
-            status,
-            ip_address,
+    /// write; one that fails leaves its field as if the device had nothing
+    /// there, and is in [`StatusRead::unread`].
+    pub async fn status(&self) -> StatusRead {
+        read_status(|field| async move {
+            let char = match field {
+                StatusField::Ssid => &self.chars.ssid,
+                StatusField::Security => &self.chars.security,
+                StatusField::Status => &self.chars.status,
+                StatusField::IpAddress => &self.chars.ip_addr,
+            };
+            if !char.properties.contains(CharPropFlags::READ) {
+                return Ok(Vec::new());
+            }
+            answered(READ_TIMEOUT, self.peripheral.read(char)).await
         })
+        .await
     }
 
     /// Saves `creds` and connects, streaming the device's progress:
@@ -148,21 +120,22 @@ impl WifiProvSession {
     /// drop the session and connect again. The
     /// stream ends once connected with an address, or five seconds after
     /// connecting without one, or with [`Error::WifiProvFailed`] after
-    /// `Error`. A link that drops once the credentials are saved also ends
-    /// it, without error: the device may reset to connect.
+    /// `Error`. A link that drops ends it with [`Error::NotificationsEnded`];
+    /// once the credentials are saved that need not mean they failed, as the
+    /// device may reset to connect.
     pub fn provision(
         &self,
         creds: WifiCredentials,
     ) -> impl Stream<Item = Result<ProvisioningEvent, Error>> + Send + 'static {
         let chars = self.chars.clone();
         let peripheral = self.peripheral.clone();
+        let dropped = Arc::clone(&self.lease.notifications_dropped);
         let (tx, rx) = mpsc::channel(16);
 
         ble_runtime().spawn(async move {
             macro_rules! emit {
                 ($evt:expr) => {
                     if tx.send($evt).await.is_err() {
-                        debug!("consumer dropped provision stream; aborting watcher");
                         return;
                     }
                 };
@@ -187,14 +160,14 @@ impl WifiProvSession {
             }
 
             // Subscribed before SAVE_CONNECT, which raises `Connecting` at once.
-            let (_dispatcher, mut notifs) = match start_notify_multiplex(&peripheral, &chars).await
-            {
-                Ok(n) => n,
-                Err(e) => {
-                    emit!(Err(e));
-                    return;
-                }
-            };
+            let (_dispatcher, mut notifs) =
+                match start_notify_multiplex(&peripheral, &chars, dropped).await {
+                    Ok(n) => n,
+                    Err(e) => {
+                        emit!(Err(e));
+                        return;
+                    }
+                };
 
             if let Err(e) = write_char(&peripheral, &chars.control, &[CONTROL_SAVE_CONNECT]).await {
                 emit!(Err(e));
@@ -206,26 +179,20 @@ impl WifiProvSession {
             let mut connected_at: Option<tokio::time::Instant> = None;
 
             loop {
-                let (uuid, result) = match connected_at {
-                    None => {
-                        let Some(item) = recv_either(&mut notifs).await else {
-                            return;
-                        };
-                        item
-                    }
+                let received = match connected_at {
+                    None => recv_either(&mut notifs).await,
                     Some(when) => {
                         let remaining = IP_GRACE_AFTER_CONNECTED.saturating_sub(when.elapsed());
                         match tokio::time::timeout(remaining, recv_either(&mut notifs)).await {
-                            Ok(Some(item)) => item,
-                            Ok(None) | Err(_) => return,
+                            Ok(received) => received,
+                            Err(_) => return,
                         }
                     }
                 };
-
-                let value = match result {
-                    Ok(v) => v,
-                    Err(Ended) => {
-                        emit!(Err(Error::NotificationsEnded(uuid)));
+                let (uuid, value) = match received {
+                    Ok(received) => received,
+                    Err(e) => {
+                        emit!(Err(e));
                         return;
                     }
                 };
@@ -262,36 +229,37 @@ impl WifiProvSession {
         receiver_stream(rx)
     }
 
-    /// The device's status and address as they change, until the link drops.
+    /// The device's status and address as they change, until the link drops,
+    /// which is [`Error::NotificationsEnded`].
     pub fn watch(&self) -> impl Stream<Item = Result<ProvisioningEvent, Error>> + Send + 'static {
         let chars = self.chars.clone();
         let peripheral = self.peripheral.clone();
+        let dropped = Arc::clone(&self.lease.notifications_dropped);
         let (tx, rx) = mpsc::channel(16);
 
         ble_runtime().spawn(async move {
             macro_rules! emit {
                 ($evt:expr) => {
                     if tx.send($evt).await.is_err() {
-                        debug!("consumer dropped watch stream");
                         return;
                     }
                 };
             }
 
-            let (_dispatcher, mut notifs) = match start_notify_multiplex(&peripheral, &chars).await
-            {
-                Ok(n) => n,
-                Err(e) => {
-                    emit!(Err(e));
-                    return;
-                }
-            };
+            let (_dispatcher, mut notifs) =
+                match start_notify_multiplex(&peripheral, &chars, dropped).await {
+                    Ok(n) => n,
+                    Err(e) => {
+                        emit!(Err(e));
+                        return;
+                    }
+                };
 
-            while let Some((uuid, result)) = recv_either(&mut notifs).await {
-                let value = match result {
-                    Ok(v) => v,
-                    Err(Ended) => {
-                        emit!(Err(Error::NotificationsEnded(uuid)));
+            loop {
+                let (uuid, value) = match recv_either(&mut notifs).await {
+                    Ok(received) => received,
+                    Err(e) => {
+                        emit!(Err(e));
                         return;
                     }
                 };
@@ -306,7 +274,6 @@ impl WifiProvSession {
                     emit!(Ok(ProvisioningEvent::IpAddress { address: addr }));
                 }
             }
-            emit!(Err(Error::BleLinkDropped));
         });
 
         receiver_stream(rx)
@@ -349,31 +316,55 @@ async fn acknowledged(
     limit: Duration,
     write: impl Future<Output = btleplug::Result<()>>,
 ) -> Result<(), Error> {
-    tokio::time::timeout(limit, write)
+    answered(limit, write)
         .await
-        .unwrap_or(Err(btleplug::Error::TimedOut(limit)))
         .map_err(|source| Error::CharacteristicWrite { uuid, source })
 }
 
-async fn read_with_timeout(peripheral: &Peripheral, char: &Characteristic) -> Option<Vec<u8>> {
-    match tokio::time::timeout(READ_TIMEOUT, peripheral.read(char)).await {
-        Ok(Ok(bytes)) if !bytes.is_empty() => Some(bytes),
-        Ok(Ok(_)) => None,
-        Ok(Err(e)) => {
-            warn!(uuid = %char.uuid, error = &e as &dyn std::error::Error, "read failed");
-            None
-        }
-        Err(_) => {
-            warn!(uuid = %char.uuid, "read timed out after {:?}", READ_TIMEOUT);
-            None
-        }
-    }
+async fn answered<T>(
+    limit: Duration,
+    request: impl Future<Output = btleplug::Result<T>>,
+) -> btleplug::Result<T> {
+    tokio::time::timeout(limit, request)
+        .await
+        .unwrap_or(Err(btleplug::Error::TimedOut(limit)))
+}
+
+async fn read_status<F>(read: impl Fn(StatusField) -> F) -> StatusRead
+where
+    F: Future<Output = btleplug::Result<Vec<u8>>>,
+{
+    let ssid = read(StatusField::Ssid).await;
+    let security = read(StatusField::Security).await;
+    let status = read(StatusField::Status).await;
+    let ip_address = read(StatusField::IpAddress).await;
+
+    let mut unread = Vec::new();
+    let mut bytes = |field, read: btleplug::Result<Vec<u8>>| {
+        read.unwrap_or_else(|source| {
+            unread.push(UnreadField { field, source });
+            Vec::new()
+        })
+    };
+    let ssid = bytes(StatusField::Ssid, ssid);
+    let status = ProvisioningStatus {
+        ssid: (!ssid.is_empty()).then(|| String::from_utf8_lossy(&ssid).into_owned()),
+        security: bytes(StatusField::Security, security)
+            .first()
+            .map(|&b| WifiSecurity::from_byte(b)),
+        status: bytes(StatusField::Status, status)
+            .first()
+            .map_or(WifiStatus::Disconnected, |&b| WifiStatus::from_byte(b)),
+        ip_address: decode_ipv4(bytes(StatusField::IpAddress, ip_address)),
+    };
+    StatusRead { status, unread }
 }
 
 /// The dispatcher routes only while it lives.
 async fn start_notify_multiplex(
     peripheral: &Peripheral,
     chars: &ResolvedCharacteristics,
+    dropped: Arc<AtomicU64>,
 ) -> Result<(NotifyDispatcher, ProvNotifyRxs), Error> {
     if !chars.status.properties.contains(CharPropFlags::NOTIFY) {
         return Err(Error::NotifyUnsupported(CHAR_STATUS_UUID));
@@ -397,15 +388,14 @@ async fn start_notify_multiplex(
             source: e,
         })?;
 
-    let dispatcher =
-        NotifyDispatcher::start(peripheral)
-            .await
-            .map_err(|e| Error::NotifySubscribe {
-                uuid: CHAR_STATUS_UUID,
-                source: e,
-            })?;
-    let rx_status = dispatcher.subscribe(CHAR_STATUS_UUID).await;
-    let rx_ip = dispatcher.subscribe(CHAR_IP_ADDR_UUID).await;
+    let dispatcher = NotifyDispatcher::start(peripheral, dropped)
+        .await
+        .map_err(|e| Error::NotifySubscribe {
+            uuid: CHAR_STATUS_UUID,
+            source: e,
+        })?;
+    let rx_status = dispatcher.subscribe(CHAR_STATUS_UUID);
+    let rx_ip = dispatcher.subscribe(CHAR_IP_ADDR_UUID);
 
     Ok((
         dispatcher,
@@ -416,11 +406,13 @@ async fn start_notify_multiplex(
     ))
 }
 
-async fn recv_either(rxs: &mut ProvNotifyRxs) -> Option<(Uuid, Result<Vec<u8>, Ended>)> {
+/// What was received before the notifications ended comes first.
+async fn recv_either(rxs: &mut ProvNotifyRxs) -> Result<(Uuid, Vec<u8>), Error> {
     tokio::select! {
         biased;
-        item = rxs.status.recv() => item.map(|v| (CHAR_STATUS_UUID, v)),
-        item = rxs.ip_addr.recv() => item.map(|v| (CHAR_IP_ADDR_UUID, v)),
+        Some(value) = rxs.status.recv() => Ok((CHAR_STATUS_UUID, value)),
+        Some(value) = rxs.ip_addr.recv() => Ok((CHAR_IP_ADDR_UUID, value)),
+        else => Err(Error::NotificationsEnded(CHAR_STATUS_UUID)),
     }
 }
 
@@ -472,6 +464,52 @@ mod tests {
             ),
             "{failed:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_status_read_is_told_from_an_empty_one() {
+        let read = read_status(|field| async move {
+            match field {
+                StatusField::Ssid => Ok(Vec::new()),
+                StatusField::Security => Ok(vec![WifiSecurity::WPA2_PSK.byte()]),
+                StatusField::Status => Err(btleplug::Error::NotConnected),
+                StatusField::IpAddress => Ok(vec![192, 168, 1, 42]),
+            }
+        })
+        .await;
+
+        assert_eq!(
+            read.status,
+            ProvisioningStatus {
+                ssid: None,
+                security: Some(WifiSecurity::WPA2_PSK),
+                status: WifiStatus::Disconnected,
+                ip_address: Some(Ipv4Addr::new(192, 168, 1, 42)),
+            }
+        );
+        let [unread] = &read.unread[..] else {
+            panic!("{read:?}");
+        };
+        assert_eq!(unread.field, StatusField::Status);
+        assert!(matches!(unread.source, btleplug::Error::NotConnected));
+    }
+
+    #[tokio::test]
+    async fn notifications_received_before_the_link_dropped_come_before_its_error() {
+        let (status_tx, status) = mpsc::channel(1);
+        let (ip_tx, ip_addr) = mpsc::channel(1);
+        ip_tx.send(vec![192, 168, 1, 42]).await.unwrap();
+        drop((status_tx, ip_tx));
+        let mut rxs = ProvNotifyRxs { status, ip_addr };
+
+        assert!(matches!(
+            recv_either(&mut rxs).await,
+            Ok((CHAR_IP_ADDR_UUID, _))
+        ));
+        assert!(matches!(
+            recv_either(&mut rxs).await,
+            Err(Error::NotificationsEnded(CHAR_STATUS_UUID))
+        ));
     }
 
     #[test]

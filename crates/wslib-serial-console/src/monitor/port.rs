@@ -16,8 +16,9 @@ use super::{
     MonitorOptions, Opener, PortKey, Refusal, Update,
     bounds::Ring,
     echo::EchoMatcher,
-    link::{Link, Unresolved},
+    link::Link,
     lock,
+    notice::{LineChange, LineError, OnLineChange},
 };
 use crate::{COLOURS, MonitorState, Participant, Span};
 use wslib_error::Chain;
@@ -46,6 +47,7 @@ pub(super) struct Port {
     readers: watch::Sender<usize>,
     subscribers: watch::Sender<usize>,
     close_when_idle: bool,
+    on_line_change: Option<OnLineChange>,
     /// The path of the line while it is open.
     pub(super) open: Mutex<Option<String>>,
     /// A path already resolved for the next open.
@@ -62,7 +64,7 @@ struct Latest {
 enum Ended {
     Paused,
     Idle,
-    Lost(String),
+    Lost(LineError),
 }
 
 /// Who is attached through each subscription, and the colour each name was
@@ -104,6 +106,7 @@ impl Port {
         options: &MonitorOptions,
         paused: bool,
         close_when_idle: bool,
+        on_line_change: Option<OnLineChange>,
         runtime: Handle,
     ) -> Self {
         let state = match paused {
@@ -124,6 +127,7 @@ impl Port {
             readers: watch::Sender::new(0),
             subscribers: watch::Sender::new(0),
             close_when_idle,
+            on_line_change,
             open: Mutex::default(),
             next_path: Mutex::default(),
             revoked: Arc::default(),
@@ -175,6 +179,10 @@ impl Port {
             .subscribe()
             .wait_for(|readers| *readers == 0)
             .await;
+    }
+
+    pub(super) fn subscriptions(&self) -> usize {
+        *self.subscribers.borrow()
     }
 
     #[cfg(test)]
@@ -242,6 +250,7 @@ impl Port {
         let mut paused = self.paused.subscribe();
         let mut subscribers = self.subscribers.subscribe();
         let mut echoes = EchoMatcher::default();
+        let mut told = None;
         while !self.leaving() {
             if self.close_when_idle {
                 tokio::select! {
@@ -252,17 +261,14 @@ impl Port {
             }
             self.set_status(MonitorState::Resolving, None);
             let resolved = lock(&self.next_path).take();
-            let (state, why) = match resolved.map_or_else(|| opener.resolve(&self.key), Ok) {
-                Err(Unresolved::Missing(why)) => (MonitorState::TtyMissing, why),
-                Err(Unresolved::Failed(why)) => (MonitorState::Backoff, why),
+            let reason = match resolved.map_or_else(|| opener.resolve(&self.key), Ok) {
+                Err(unresolved) => unresolved,
                 Ok(path) => {
                     self.set_status(MonitorState::Opening, Some(path.clone()));
                     match opener.open(&path, self.baud) {
-                        Err(e) => (
-                            MonitorState::Backoff,
-                            format!("open {path}: {}", Chain::new(&e)),
-                        ),
+                        Err(source) => LineError::Open { path, source },
                         Ok(link) => {
+                            told = None;
                             backoff.reset();
                             *lock(&self.open) = Some(path.clone());
                             let ended = self
@@ -272,30 +278,36 @@ impl Port {
                             match ended {
                                 Ended::Paused => break,
                                 Ended::Idle => {
-                                    tracing::info!(port = %self.key, "serial port closed while idle");
                                     self.set_status(MonitorState::Resolving, None);
                                     continue;
                                 }
-                                Ended::Lost(lost) => {
-                                    tracing::warn!(port = %self.key, error = %lost, "serial port lost");
-                                    (MonitorState::Backoff, lost)
-                                }
+                                Ended::Lost(lost) => lost,
                             }
                         }
                     }
                 }
             };
+            let state = match reason {
+                LineError::Missing(_) => MonitorState::TtyMissing,
+                _ => MonitorState::Backoff,
+            };
             let wait = backoff.next();
-            tracing::debug!(
-                port = %self.key, reason = %why, retry_in = ?wait,
-                "serial port reopen waits"
-            );
-            self.set_status(state, Some(why));
+            self.set_status(state, Some(Chain::new(&reason).to_string()));
+            if told.replace(state) != Some(state) {
+                let key = self.key.clone();
+                self.tell(LineChange::Lost { key, state, reason });
+            }
             tokio::select! {
                 biased;
                 () = self.until_paused(&mut paused) => break,
                 () = sleep(wait) => {}
             }
+        }
+    }
+
+    fn tell(&self, change: LineChange) {
+        if let Some(on_line_change) = &self.on_line_change {
+            on_line_change(change);
         }
     }
 
@@ -327,21 +339,24 @@ impl Port {
                 }
                 event = link.next_event() => match event {
                     Some(SerialEvent::Connected) => {
-                        tracing::info!(
-                            port = %self.key, path, baud = self.baud,
-                            "serial port opened"
-                        );
                         *lock(&self.commands) = Some(commands.clone());
                         self.set_status(MonitorState::Reading, Some(path.to_owned()));
+                        self.tell(LineChange::Opened {
+                            key: self.key.clone(),
+                            path: path.to_owned(),
+                        });
                     }
                     Some(SerialEvent::Read { bytes, .. }) => {
                         let spans = echoes.echoed(&bytes);
                         self.output(bytes, spans);
                     }
                     Some(SerialEvent::Disconnected { error, .. }) => {
-                        break Ended::Lost(format!("read {path}: {}", Chain::new(&error)));
+                        break Ended::Lost(LineError::Read {
+                            path: path.to_owned(),
+                            source: error,
+                        });
                     }
-                    None => break Ended::Lost(format!("read {path}: the line closed")),
+                    None => break Ended::Lost(LineError::Closed { path: path.to_owned() }),
                 },
             }
         };
@@ -357,7 +372,8 @@ impl Port {
         link: &Link,
         path: &str,
         echoes: &mut EchoMatcher,
-    ) -> Result<(), String> {
+    ) -> Result<(), LineError> {
+        let path = path.to_owned();
         match command {
             Command::Write { bytes, by } => {
                 if let Some(by) = by {
@@ -366,7 +382,7 @@ impl Port {
                 }
                 link.write(bytes)
                     .await
-                    .map_err(|e| format!("write {path}: {}", Chain::new(&*e)))
+                    .map_err(|source| LineError::Write { path, source })
             }
             Command::Reset => {
                 let pulsed = async {
@@ -376,7 +392,7 @@ impl Port {
                 };
                 pulsed
                     .await
-                    .map_err(|e| format!("reset {path}: {}", Chain::new(&*e)))
+                    .map_err(|source| LineError::Reset { path, source })
             }
         }
     }

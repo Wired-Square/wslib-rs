@@ -137,7 +137,7 @@ impl DeviceRegistry {
         let mut registry = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice::<DeviceRegistry>(&bytes)?,
             Err(e) if e.kind() == ErrorKind::NotFound => DeviceRegistry::default(),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(Error::RegistryRead(e)),
         };
         registry.path = Some(path);
         Ok(registry)
@@ -208,19 +208,11 @@ pub fn resolve_target(
     ConnectTarget::Direct(SocketAddr::new(host, port))
 }
 
-/// [`resolve_target`] against the registry file; one that cannot be read is
-/// logged and taken as empty.
-pub fn target_for(id: &DeviceId, transport: Transport) -> ConnectTarget {
-    match DeviceRegistry::open() {
-        Ok(registry) => resolve_target(&registry, id, transport),
-        Err(e) => {
-            tracing::warn!(
-                error = &e as &dyn std::error::Error,
-                "device registry unreadable, falling back to discovery"
-            );
-            ConnectTarget::Discover
-        }
-    }
+/// [`resolve_target`] against the registry file. One that cannot be read is an
+/// error, since the device may be pinned in it to an address that discovery
+/// would not use.
+pub fn target_for(id: &DeviceId, transport: Transport) -> Result<ConnectTarget, Error> {
+    Ok(resolve_target(&DeviceRegistry::open()?, id, transport))
 }
 
 #[cfg(test)]
@@ -363,6 +355,13 @@ mod tests {
         let err = DeviceRegistry::open_at(&path).unwrap_err();
         assert!(matches!(err, Error::RegistryFile(_)), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_registry_that_is_there_but_cannot_be_read_is_not_an_empty_one() {
+        let a_directory = std::env::temp_dir();
+        let err = DeviceRegistry::open_at(a_directory).unwrap_err();
+        assert!(matches!(err, Error::RegistryRead(_)), "{err:?}");
     }
 
     #[cfg(unix)]

@@ -24,8 +24,10 @@ drop(paused);
   port until every `Paused` on it is dropped: its consoles stay attached
   and their input is refused, not queued. A port's reader runs on its first
   subscriber's tokio runtime, which must outlive the port.
-  `revoke` ends a port's consoles with a reason; `closing_when_idle` lets
-  go of a line nobody watches; `monitored` lists the ports held.
+  `revoke` ends a port's consoles with a reason and returns what it ended;
+  `closing_when_idle` lets go of a line nobody watches; `monitored` lists the
+  ports held. `on_line_change` tells the host of each line opened or lost,
+  and why, whether or not a console is attached.
 - `ws::console`: a console with no bounds joins the shared session and may
   type if `ConsoleHooks::attendee` says so; one with bounds is a read-only
   stream ending with `Finished`. `ConsoleHooks::may_open` can refuse a port,

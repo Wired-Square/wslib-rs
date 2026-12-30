@@ -12,6 +12,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 use wslib_mcumgr::{Session, UploadOptions};
 
+use super::events::causes;
 use super::{Discovery, DiscoveryEvent};
 use crate::registry::{self, ConnectTarget};
 use crate::{CapabilitySet, DeviceId, Error, Transport};
@@ -65,6 +66,13 @@ impl OtaOptions {
 #[non_exhaustive]
 pub enum OtaEvent {
     SessionOpened,
+    /// Follows `SessionOpened` when the device's buffer sizes could not be
+    /// read, as in [`OpenedSmp::params_unread`]; serialised as what the cause
+    /// and each error under it say.
+    DefaultChunkSize {
+        #[serde(rename = "causes", serialize_with = "serialise_causes")]
+        cause: Arc<wslib_mcumgr::Error>,
+    },
     UploadProgress(wslib_mcumgr::UploadProgress),
     Activating,
     /// The image will boot on the next reset.
@@ -86,6 +94,32 @@ pub enum OtaEvent {
     },
     Confirming,
     Confirmed,
+}
+
+fn serialise_causes<S: serde::Serializer>(
+    cause: &Arc<wslib_mcumgr::Error>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(causes(&**cause))
+}
+
+/// An SMP session, which every open of its device shares until it drops.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct OpenedSmp {
+    pub session: Arc<Session>,
+    /// Why the device's buffer sizes could not be read over BLE, so that the
+    /// session keeps the default [`Session::chunk_size`].
+    pub params_unread: Option<Arc<wslib_mcumgr::Error>>,
+}
+
+impl OpenedSmp {
+    async fn over_udp(addr: SocketAddr) -> Result<Self, Error> {
+        Ok(Self {
+            session: Arc::new(Session::connect_udp(addr).await?),
+            params_unread: None,
+        })
+    }
 }
 
 /// What [`OtaCancel::cancel`] did.
@@ -157,7 +191,7 @@ impl Discovery {
     /// An SMP session over UDP to a device seen as `_mcumgr._udp`. Uploads
     /// keep the UDP chunk size: the buffer size a device reports is sized for
     /// BLE and would fragment a datagram.
-    pub async fn open_smp_udp(&self, id: &DeviceId) -> Result<Arc<Session>, Error> {
+    pub async fn open_smp_udp(&self, id: &DeviceId) -> Result<OpenedSmp, Error> {
         self.open_smp_shared(id, async {
             let wrong_transport = || Error::WrongTransport {
                 id: id.clone(),
@@ -171,7 +205,7 @@ impl Discovery {
                 return Err(wrong_transport());
             }
             let addr = device.address().ok_or_else(wrong_transport)?;
-            Ok(Session::connect_udp(addr).await?)
+            OpenedSmp::over_udp(addr).await
         })
         .await
     }
@@ -182,33 +216,32 @@ impl Discovery {
     /// [`Error::Pairing`] when either refuses; a device that does not is
     /// never asked to pair.
     #[cfg(feature = "ble")]
-    pub async fn open_smp_ble(&self, id: &DeviceId) -> Result<Arc<Session>, Error> {
+    pub async fn open_smp_ble(&self, id: &DeviceId) -> Result<OpenedSmp, Error> {
         use wslib_mcumgr::ble::{BleTransport, SMP_CHARACTERISTIC_UUID};
 
         self.open_smp_shared(id, async {
             let lease = self.resolve_ble_lease(id, crate::Capability::Smp).await?;
             let peripheral = lease.ensure_ready().await?.clone();
-            let dispatcher =
-                crate::ble::notify_dispatcher::NotifyDispatcher::start(&peripheral).await?;
-            let rx = dispatcher.subscribe(SMP_CHARACTERISTIC_UUID).await;
+            let dispatcher = crate::ble::notify_dispatcher::NotifyDispatcher::start(
+                &peripheral,
+                Arc::clone(&lease.notifications_dropped),
+            )
+            .await?;
+            let rx = dispatcher.subscribe(SMP_CHARACTERISTIC_UUID);
             // The stream holds the lease and the dispatcher for the transport's life.
             let notifications = futures_util::stream::unfold(
                 (rx, dispatcher, lease),
                 |(mut rx, dispatcher, lease)| async move {
-                    match rx.recv().await {
-                        Some(Ok(bytes)) => Some((bytes, (rx, dispatcher, lease))),
-                        _ => None,
-                    }
+                    let bytes = rx.recv().await?;
+                    Some((bytes, (rx, dispatcher, lease)))
                 },
             );
             let session = Session::ble(BleTransport::open(peripheral, notifications).await?);
-            if let Err(e) = session.negotiate_params().await {
-                tracing::warn!(
-                    error = &e as &dyn std::error::Error,
-                    "mcumgr params unavailable; keeping the fallback chunk size"
-                );
-            }
-            Ok(session)
+            let params_unread = session.negotiate_params().await.err().map(Arc::new);
+            Ok(OpenedSmp {
+                session: Arc::new(session),
+                params_unread,
+            })
         })
         .await
     }
@@ -216,20 +249,18 @@ impl Discovery {
     async fn open_smp_shared(
         &self,
         id: &DeviceId,
-        open: impl Future<Output = Result<Session, Error>>,
-    ) -> Result<Arc<Session>, Error> {
+        open: impl Future<Output = Result<OpenedSmp, Error>>,
+    ) -> Result<OpenedSmp, Error> {
         self.open_shared(id, |active| &mut active.smp, open).await
     }
 
     /// An SMP session by registry: a `Manual` record's address directly,
-    /// otherwise the device as discovery finds it, by id or else by name.
-    pub async fn open_smp(
-        &self,
-        id: &DeviceId,
-        transport: Transport,
-    ) -> Result<Arc<Session>, Error> {
-        match registry::target_for(id, transport) {
-            ConnectTarget::Direct(addr) => Ok(Arc::new(Session::connect_udp(addr).await?)),
+    /// otherwise the device as discovery finds it, by id or else by name. A
+    /// registry that cannot be read is an error;
+    /// [`open_smp_on`](Self::open_smp_on) does without one.
+    pub async fn open_smp(&self, id: &DeviceId, transport: Transport) -> Result<OpenedSmp, Error> {
+        match registry::target_for(id, transport)? {
+            ConnectTarget::Direct(addr) => OpenedSmp::over_udp(addr).await,
             ConnectTarget::Discover => {
                 let live = self
                     .resolve_live_id_within(id, transport, RESOLVE_DISCOVERY_TIMEOUT)
@@ -244,7 +275,7 @@ impl Discovery {
         &self,
         id: &DeviceId,
         transport: Transport,
-    ) -> Result<Arc<Session>, Error> {
+    ) -> Result<OpenedSmp, Error> {
         match transport {
             #[cfg(feature = "ble")]
             Transport::Ble => self.open_smp_ble(id).await,
@@ -322,24 +353,25 @@ impl Discovery {
         options: OtaOptions,
         transport: Transport,
     ) -> (OtaStream, OtaCancel) {
-        if let ConnectTarget::Direct(addr) = registry::target_for(id, transport) {
-            let label = registry::canonical_name(id.as_str()).to_owned();
-            let (discovery, id) = (self.clone(), id.clone());
-            let source = async move {
-                let claim = discovery.claim_update(&id)?;
-                Ok(Source {
-                    _claim: Some(claim),
-                    ..Source::at(addr, label)
-                })
-            };
-            return run_ota(source, image, options);
-        }
+        let target = registry::target_for(id, transport);
         let (discovery, id) = (self.clone(), id.clone());
         let source = async move {
-            let live = discovery
-                .resolve_live_id_within(&id, transport, RESOLVE_DISCOVERY_TIMEOUT)
-                .await?;
-            Source::discovered(discovery, live, transport).await
+            match target? {
+                ConnectTarget::Direct(addr) => {
+                    let claim = discovery.claim_update(&id)?;
+                    let label = registry::canonical_name(id.as_str()).to_owned();
+                    Ok(Source {
+                        _claim: Some(claim),
+                        ..Source::at(addr, label)
+                    })
+                }
+                ConnectTarget::Discover => {
+                    let live = discovery
+                        .resolve_live_id_within(&id, transport, RESOLVE_DISCOVERY_TIMEOUT)
+                        .await?;
+                    Source::discovered(discovery, live, transport).await
+                }
+            }
         };
         run_ota(source, image, options)
     }
@@ -450,13 +482,13 @@ impl Source {
         }
     }
 
-    async fn open(&self, id: &DeviceId) -> Result<Arc<Session>, Error> {
+    async fn open(&self, id: &DeviceId) -> Result<OpenedSmp, Error> {
         match &self.kind {
             SourceKind::Discovered {
                 discovery,
                 transport,
             } => discovery.open_smp_on(id, *transport).await,
-            SourceKind::At(addr) => Ok(Arc::new(Session::connect_udp(*addr).await?)),
+            SourceKind::At(addr) => OpenedSmp::over_udp(*addr).await,
         }
     }
 
@@ -522,12 +554,12 @@ impl Source {
                     .ok()
                     .flatten()
                     .ok_or(timeout)?;
-                Ok((self.open(&id).await?, id))
+                Ok((self.open(&id).await?.session, id))
             }
             _ => {
                 let rebooted = async {
                     loop {
-                        if let Ok(session) = self.open(&self.device_id).await
+                        if let Ok(OpenedSmp { session, .. }) = self.open(&self.device_id).await
                             && let Ok(images) = session.list_images().await
                             && images.iter().any(|s| s.active && s.hash == expected_hash)
                         {
@@ -585,14 +617,8 @@ async fn until_stopped<T>(
 ) -> Option<T> {
     tokio::select! {
         done = work => Some(done),
-        () = tx.closed() => {
-            tracing::debug!("OTA stream dropped; stopping");
-            None
-        }
-        () = cancel.requested() => {
-            tracing::debug!("OTA cancelled; stopping");
-            None
-        }
+        () = tx.closed() => None,
+        () = cancel.requested() => None,
     }
 }
 
@@ -611,14 +637,19 @@ async fn ota(
     macro_rules! emit {
         ($event:expr) => {
             if tx.send(Ok($event)).await.is_err() {
-                tracing::debug!("OTA stream dropped; stopping");
                 return Ok(());
             }
         };
     }
 
-    let session = source.open(id).await?;
+    let OpenedSmp {
+        session,
+        params_unread,
+    } = source.open(id).await?;
     emit!(OtaEvent::SessionOpened);
+    if let Some(cause) = params_unread {
+        emit!(OtaEvent::DefaultChunkSize { cause });
+    }
 
     let mut staged_hash = None;
     let mut upload = session.upload(image, options.upload);
@@ -769,14 +800,14 @@ mod tests {
 
     const SETTLE: Duration = Duration::from_millis(50);
 
-    async fn loopback_session() -> Session {
+    async fn loopback_session() -> OpenedSmp {
         let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        Session::connect_udp(silent.local_addr().unwrap())
+        OpenedSmp::over_udp(silent.local_addr().unwrap())
             .await
             .unwrap()
     }
 
-    async fn cached(discovery: &Discovery, id: &DeviceId) -> Option<Arc<Session>> {
+    async fn cached(discovery: &Discovery, id: &DeviceId) -> Option<OpenedSmp> {
         let sessions = discovery.inner.sessions.lock().await;
         sessions.get(id).and_then(|active| active.smp.clone())
     }
@@ -845,7 +876,10 @@ mod tests {
         let open = || async {
             opens.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             tokio::time::sleep(SETTLE).await;
-            Ok(loopback_session().await)
+            Ok(OpenedSmp {
+                params_unread: Some(Arc::new(wslib_mcumgr::Error::Timeout)),
+                ..loopback_session().await
+            })
         };
 
         let (first, second) = tokio::join!(
@@ -853,8 +887,39 @@ mod tests {
             discovery.open_smp_shared(&id, open())
         );
 
-        assert!(Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
+        let (first, second) = (first.unwrap(), second.unwrap());
+        assert!(Arc::ptr_eq(&first.session, &second.session));
+        assert!(second.params_unread.is_some(), "each open is told");
         assert_eq!(opens.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn an_update_says_when_the_devices_buffer_sizes_could_not_be_read() {
+        let (addr, _) = smp_device(false).await;
+        let (discovery, id) = seen_over_udp_at(addr);
+        let unread = async {
+            Ok(OpenedSmp {
+                params_unread: Some(Arc::new(wslib_mcumgr::Error::Timeout)),
+                ..OpenedSmp::over_udp(addr).await?
+            })
+        };
+        let _shared = discovery.open_smp_shared(&id, unread).await.unwrap();
+
+        let mut events = discovery.ota_udp(
+            &id,
+            mcuboot_image([0xAB; 32], &IMAGE_BODY),
+            OtaOptions::default(),
+        );
+
+        assert!(matches!(
+            events.next().await,
+            Some(Ok(OtaEvent::SessionOpened))
+        ));
+        assert!(matches!(
+            events.next().await,
+            Some(Ok(OtaEvent::DefaultChunkSize { cause }))
+                if matches!(*cause, wslib_mcumgr::Error::Timeout)
+        ));
     }
 
     #[tokio::test]
@@ -1114,6 +1179,7 @@ mod tests {
     fn golden_name(event: &OtaEvent) -> &'static str {
         match event {
             OtaEvent::SessionOpened => "session_opened",
+            OtaEvent::DefaultChunkSize { .. } => "default_chunk_size",
             OtaEvent::UploadProgress(p) if p.image_hash.is_some() => "upload_progress_final",
             OtaEvent::UploadProgress(_) => "upload_progress",
             OtaEvent::Activating => "activating",
@@ -1135,6 +1201,11 @@ mod tests {
         let progress = |json| OtaEvent::UploadProgress(serde_json::from_str(json).unwrap());
         let samples = [
             OtaEvent::SessionOpened,
+            OtaEvent::DefaultChunkSize {
+                cause: Arc::new(wslib_mcumgr::Error::Io(std::io::Error::other(
+                    "the link dropped",
+                ))),
+            },
             progress(r#"{"bytes_sent":512,"total_bytes":1024,"resumed_from":256}"#),
             progress(r#"{"bytes_sent":1024,"total_bytes":1024,"image_hash":[171,205]}"#),
             OtaEvent::Activating,

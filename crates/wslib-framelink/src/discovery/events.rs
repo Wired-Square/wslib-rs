@@ -47,18 +47,20 @@ impl DiscoveryEvent {
         message: impl Into<String>,
         cause: Option<Arc<dyn Error + Send + Sync>>,
     ) -> Self {
-        let outermost = cause
-            .as_deref()
-            .map(|cause| cause as &(dyn Error + 'static));
         Self::Error {
             source,
             message: message.into(),
-            causes: successors(outermost, |&error| error.source())
-                .map(ToString::to_string)
-                .collect(),
+            causes: cause.as_deref().map(|e| causes(e)).unwrap_or_default(),
             cause,
         }
     }
+}
+
+/// What `outermost` and each error under it say.
+pub(super) fn causes(outermost: &(dyn Error + 'static)) -> Vec<String> {
+    successors(Some(outermost), |&error| error.source())
+        .map(ToString::to_string)
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

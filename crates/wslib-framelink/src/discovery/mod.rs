@@ -29,7 +29,7 @@ pub use events::{DiscoveryEvent, ErrorSource};
 pub use legacy::{FrameLinkDevice, discover};
 #[cfg(feature = "smp")]
 pub use smp::{
-    CancelOutcome, OtaCancel, OtaEvent, OtaOptions, OtaStream, ota_udp_addr,
+    CancelOutcome, OpenedSmp, OtaCancel, OtaEvent, OtaOptions, OtaStream, ota_udp_addr,
     ota_udp_addr_cancellable,
 };
 
@@ -37,9 +37,13 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(feature = "ble")]
+use btleplug::{api::Central, platform::Peripheral};
 use futures_util::Stream;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
+#[cfg(feature = "ble")]
+use tokio::task::JoinSet;
 use wslib_mdns::{InProcess, Options};
 
 use crate::{Device, DeviceId, Error, Transport};
@@ -65,7 +69,7 @@ pub struct Discovery {
 struct DiscoveryInner {
     tracker: Arc<Mutex<PresenceTracker>>,
     event_tx: broadcast::Sender<DiscoveryEvent>,
-    tasks: Mutex<Vec<JoinHandle<()>>>,
+    tasks: tokio::sync::Mutex<Vec<JoinHandle<()>>>,
     mdns: Option<mdns::Mdns>,
     #[cfg(feature = "ble")]
     ble_store: Arc<ble::BlePeripheralStore>,
@@ -84,7 +88,7 @@ struct ActiveSessions {
     #[cfg(feature = "wifi-prov")]
     wifi_prov: Option<Arc<crate::ble::wifi_prov::WifiProvSession>>,
     #[cfg(feature = "smp")]
-    smp: Option<Arc<wslib_mcumgr::Session>>,
+    smp: Option<OpenedSmp>,
     opening: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -107,16 +111,16 @@ trait Connected {
 }
 
 #[cfg(feature = "wifi-prov")]
-impl Connected for crate::ble::wifi_prov::WifiProvSession {
+impl Connected for Arc<crate::ble::wifi_prov::WifiProvSession> {
     fn is_connected(&self) -> impl Future<Output = bool> + Send {
         crate::ble::wifi_prov::WifiProvSession::is_connected(self)
     }
 }
 
 #[cfg(feature = "smp")]
-impl Connected for wslib_mcumgr::Session {
+impl Connected for OpenedSmp {
     fn is_connected(&self) -> impl Future<Output = bool> + Send {
-        wslib_mcumgr::Session::is_connected(self)
+        self.session.is_connected()
     }
 }
 
@@ -149,23 +153,51 @@ impl Discovery {
 
         #[cfg(feature = "ble")]
         {
-            let inner = &discovery.inner;
             let adapter = init_with_backoff(
                 "BLE adapter",
-                &inner.event_tx,
+                &discovery.inner.event_tx,
                 ErrorSource::Ble,
                 crate::ble::default_adapter,
             )
             .await?;
-            let scanner = spawn_supervised_ble_scanner(
-                adapter,
-                Arc::clone(&inner.tracker),
-                Arc::clone(&inner.ble_store),
-                inner.event_tx.clone(),
-            );
-            inner.tasks.lock().expect("tasks lock").push(scanner);
+            discovery
+                .scan_on(adapter, crate::ble::default_adapter)
+                .await;
         }
         Ok(discovery)
+    }
+
+    /// Scans on `adapter`, and on one from `reacquire` whenever the scanner
+    /// exits.
+    #[cfg(feature = "ble")]
+    async fn scan_on<C, F>(&self, adapter: C, reacquire: fn() -> F)
+    where
+        C: Central<Peripheral = Peripheral> + 'static,
+        F: Future<Output = Result<C, Error>> + Send + 'static,
+    {
+        let inner = &self.inner;
+        let scanner = crate::runtime::ble_runtime().spawn(supervise_ble_scanner(
+            adapter,
+            reacquire,
+            Arc::clone(&inner.tracker),
+            Arc::clone(&inner.ble_store),
+            inner.event_tx.clone(),
+        ));
+        inner.tasks.lock().await.push(scanner);
+    }
+
+    /// Stops this discovery and every clone of it, returning once its mDNS
+    /// browses are released, so that another can start on the same responder;
+    /// a BLE scan ends a moment later. Dropping the last clone stops it too,
+    /// without the wait. Sessions already open stay open, and an event stream
+    /// ends once every clone is dropped.
+    pub async fn stop(&self) {
+        let mut tasks = self.inner.tasks.lock().await;
+        tasks.iter().for_each(JoinHandle::abort);
+        while let Some(task) = tasks.last_mut() {
+            let _ = task.await;
+            tasks.pop();
+        }
     }
 
     fn with(
@@ -177,11 +209,11 @@ impl Discovery {
         Self {
             inner: Arc::new(DiscoveryInner {
                 tracker,
-                event_tx,
-                tasks: Mutex::new(tasks),
-                mdns,
                 #[cfg(feature = "ble")]
-                ble_store: Arc::default(),
+                ble_store: Arc::new(ble::BlePeripheralStore::new(event_tx.downgrade())),
+                event_tx,
+                tasks: tokio::sync::Mutex::new(tasks),
+                mdns,
                 #[cfg(any(feature = "wifi-prov", feature = "smp"))]
                 sessions: tokio::sync::Mutex::default(),
                 #[cfg(feature = "smp")]
@@ -263,6 +295,16 @@ impl Discovery {
         }
     }
 
+    /// The BLE notifications dropped by every session of this discovery,
+    /// Wi-Fi provisioning and SMP alike, because its reader fell behind.
+    #[cfg(feature = "ble")]
+    pub fn notifications_dropped(&self) -> u64 {
+        self.inner
+            .ble_store
+            .notifications_dropped
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn tracker(&self) -> std::sync::MutexGuard<'_, PresenceTracker> {
         self.inner.tracker.lock().expect("tracker lock")
     }
@@ -283,7 +325,9 @@ impl Discovery {
             let lease = self
                 .resolve_ble_lease(id, crate::Capability::WifiProv)
                 .await?;
-            crate::ble::wifi_prov::open_session(lease).await
+            crate::ble::wifi_prov::open_session(lease)
+                .await
+                .map(Arc::new)
         })
         .await
     }
@@ -295,12 +339,12 @@ impl Discovery {
     /// `open` makes. Opens of one device wait their turn, but the session map
     /// is not held across one; a device released meanwhile does not keep it,
     /// and one whose open fails is left as it was found.
-    async fn open_shared<S: Connected>(
+    async fn open_shared<S: Connected + Clone>(
         &self,
         id: &DeviceId,
-        slot: fn(&mut ActiveSessions) -> &mut Option<Arc<S>>,
+        slot: fn(&mut ActiveSessions) -> &mut Option<S>,
         open: impl Future<Output = Result<S, Error>>,
-    ) -> Result<Arc<S>, Error> {
+    ) -> Result<S, Error> {
         let opening = {
             let mut sessions = self.inner.sessions.lock().await;
             Arc::clone(&sessions.entry(id.clone()).or_default().opening)
@@ -309,17 +353,16 @@ impl Discovery {
         let cached = (self.inner.sessions.lock().await)
             .get_mut(id)
             .and_then(|active| slot(active).clone());
-        if let Some(existing) = cached {
-            if existing.is_connected().await {
-                return Ok(existing);
-            }
-            tracing::debug!(id = %id, "cached session disconnected; re-opening");
+        if let Some(existing) = cached
+            && existing.is_connected().await
+        {
+            return Ok(existing);
         }
-        let opened = open.await.map(Arc::new);
+        let opened = open.await;
         let mut sessions = self.inner.sessions.lock().await;
         match (sessions.get_mut(id), &opened) {
             (Some(active), Ok(session)) if Arc::ptr_eq(&active.opening, &opening) => {
-                *slot(active) = Some(Arc::clone(session));
+                *slot(active) = Some(session.clone());
             }
             // Two holders, the map and this open, so no other open waits.
             (Some(active), Err(_))
@@ -329,8 +372,7 @@ impl Discovery {
             {
                 sessions.remove(id);
             }
-            (_, Ok(_)) => tracing::debug!(id = %id, "released while its session opened; not kept"),
-            (_, Err(_)) => {}
+            _ => {}
         }
         opened
     }
@@ -395,11 +437,6 @@ where
         match init().await {
             Ok(v) => return Ok(v),
             Err(e) => {
-                tracing::warn!(
-                    attempt,
-                    error = &e as &dyn std::error::Error,
-                    "{label} init failed"
-                );
                 if attempt == INIT_MAX_ATTEMPTS {
                     return Err(e);
                 }
@@ -419,25 +456,25 @@ where
 /// Respawns the scanner whenever it exits, as when the adapter goes, until
 /// the adapter cannot be had back.
 #[cfg(feature = "ble")]
-fn spawn_supervised_ble_scanner(
-    adapter: btleplug::platform::Adapter,
+async fn supervise_ble_scanner<C, F>(
+    mut adapter: C,
+    reacquire: fn() -> F,
     tracker: Arc<Mutex<PresenceTracker>>,
     store: Arc<ble::BlePeripheralStore>,
     event_tx: broadcast::Sender<DiscoveryEvent>,
-) -> JoinHandle<()> {
-    let first = ble::spawn_scanner(adapter, Arc::clone(&tracker), Arc::clone(&store));
-    crate::runtime::ble_runtime().spawn(async move {
-        let mut current = first;
-        loop {
-            let _ = event_tx.send(scanner_ended(current.await));
-            let adapter = match init_with_backoff(
-                "BLE adapter",
-                &event_tx,
-                ErrorSource::Ble,
-                crate::ble::default_adapter,
-            )
-            .await
-            {
+) where
+    C: Central<Peripheral = Peripheral> + 'static,
+    F: Future<Output = Result<C, Error>>,
+{
+    // A set aborts its tasks when dropped; a JoinHandle would leave the
+    // scanner running after this task is aborted.
+    let mut scanner = JoinSet::new();
+    loop {
+        scanner.spawn(ble::scan(adapter, Arc::clone(&tracker), Arc::clone(&store)));
+        let ended = scanner.join_next().await.expect("the scanner just spawned");
+        let _ = event_tx.send(scanner_ended(ended));
+        adapter =
+            match init_with_backoff("BLE adapter", &event_tx, ErrorSource::Ble, reacquire).await {
                 Ok(a) => a,
                 Err(e) => {
                     let _ = event_tx.send(DiscoveryEvent::error(
@@ -448,9 +485,7 @@ fn spawn_supervised_ble_scanner(
                     return;
                 }
             };
-            current = ble::spawn_scanner(adapter, Arc::clone(&tracker), Arc::clone(&store));
-        }
-    })
+    }
 }
 
 #[cfg(feature = "ble")]
@@ -472,11 +507,7 @@ fn scanner_ended(joined: Result<(), tokio::task::JoinError>) -> DiscoveryEvent {
 
 impl Drop for DiscoveryInner {
     fn drop(&mut self) {
-        if let Ok(mut tasks) = self.tasks.lock() {
-            for handle in tasks.drain(..) {
-                handle.abort();
-            }
-        }
+        self.tasks.get_mut().iter().for_each(JoinHandle::abort);
     }
 }
 
@@ -578,6 +609,20 @@ mod tests {
             "{cancelled:?}"
         );
         assert!(caused_by(&exited).is_none(), "{exited:?}");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_discovery_has_released_its_browses_for_the_next() {
+        let responder = mdns::offline_responder();
+        let running = Discovery::idle();
+        let tracker = Arc::clone(&running.inner.tracker);
+        let (_mdns, tasks) = mdns::start(responder.clone(), Arc::clone(&tracker)).unwrap();
+        *running.inner.tasks.lock().await = tasks;
+        assert!(mdns::start(responder.clone(), Arc::clone(&tracker)).is_err());
+
+        running.clone().stop().await;
+
+        assert!(mdns::start(responder, tracker).is_ok());
     }
 
     #[tokio::test]

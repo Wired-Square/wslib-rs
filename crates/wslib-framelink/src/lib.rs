@@ -40,7 +40,7 @@ pub use wslib_framelink_protocol::can_id::{
 
 #[cfg(feature = "smp")]
 pub use discovery::{
-    CancelOutcome, OtaCancel, OtaEvent, OtaOptions, OtaStream, ota_udp_addr,
+    CancelOutcome, OpenedSmp, OtaCancel, OtaEvent, OtaOptions, OtaStream, ota_udp_addr,
     ota_udp_addr_cancellable,
 };
 #[cfg(feature = "discovery")]

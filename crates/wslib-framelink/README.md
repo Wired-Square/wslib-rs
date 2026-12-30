@@ -54,12 +54,15 @@ None is on by default.
   (`Seen`, `Updated`, `Lost`, `Error`) of `Device`s; `discover`, a one-shot
   browse; and `registry`, devices pinned to an address in one JSON file under
   `$XDG_CONFIG_HOME`, `~/.config` or `%APPDATA%`, at `framelink/framelink.json`.
+  Dropping a `Discovery` stops it; `stop` also waits until its browses are
+  released, so another can start on the same responder.
 - `ble`: `ble::scan` and the FrameLink GATT UUIDs over btleplug. With
   `discovery`, `Discovery` scans BLE too, decoding each device's capabilities
-  from its manufacturer data.
+  from its manufacturer data. `Discovery::notifications_dropped` counts the
+  notifications its sessions were too slow to read.
 - `wifi-prov` (with `ble` and `discovery`): `Discovery::open_wifi_prov`, a
   session writing Wi-Fi credentials to a device over BLE and streaming its
-  progress. Opening it pairs the host first with a device that advertises
+  progress. Its `status` lists the fields it could not read. Opening it pairs the host first with a device that advertises
   `PAIRING_REQUIRED`, whose characteristics need an encrypted link: on Linux
   through wslib-ble, which supplies the pairing agent a headless host lacks,
   for that one device and only until the bond is made. A refusal is
@@ -91,10 +94,14 @@ None is on by default.
   firmware update as a stream of `OtaEvent`s: upload, test, reset,
   reconnect, verify the running image, confirm. With `ble`, `open_smp_ble`
   and `ota_ble` too, which pair the host first as `open_wifi_prov` does.
+  `open_smp` and `ota` read the registry and fail if it cannot be read;
+  `open_smp_on` and `ota_on` don't use it. A session opened without the
+  device's buffer sizes keeps the default chunk size and says why, in
+  `OpenedSmp::params_unread` or `OtaEvent::DefaultChunkSize`.
 
 `Device`, `DiscoveryEvent`, the registry's records and the Wi-Fi types
 serialise as they did before the move; `tests/goldens.rs` pins them.
 
 ```toml
-wslib-framelink = { version = "0.7", registry = "wired-square" }
+wslib-framelink = { version = "0.9", registry = "wired-square" }
 ```

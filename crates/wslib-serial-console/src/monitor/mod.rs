@@ -4,6 +4,7 @@
 mod bounds;
 mod echo;
 mod link;
+mod notice;
 mod port;
 mod subscription;
 #[cfg(test)]
@@ -22,6 +23,8 @@ use wslib_backoff::Backoff;
 
 pub use bounds::Bounds;
 pub(crate) use link::Opener;
+use notice::OnLineChange;
+pub use notice::{LineChange, LineError};
 use port::{Command, Port};
 pub use subscription::{Seat, Subscription};
 
@@ -110,6 +113,16 @@ pub struct Monitored {
     pub open: Option<String>,
 }
 
+/// What [`Monitors::revoke`] ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Revoked {
+    /// The path of the line it closed, if one was open.
+    pub closed: Option<String>,
+    /// How many subscriptions it ended.
+    pub subscriptions: usize,
+}
+
 /// Every port's monitor, created on its first subscriber and kept until it
 /// is released, so a replug or a flash keeps its ring and its consoles.
 #[derive(Clone)]
@@ -121,6 +134,7 @@ struct Shared {
     registry: Mutex<Registry>,
     next_subscriber: AtomicU64,
     close_when_idle: AtomicBool,
+    on_line_change: Mutex<Option<OnLineChange>>,
 }
 
 #[derive(Default)]
@@ -142,7 +156,16 @@ impl Monitors {
             registry: Mutex::default(),
             next_subscriber: AtomicU64::new(0),
             close_when_idle: AtomicBool::new(false),
+            on_line_change: Mutex::default(),
         }))
+    }
+
+    /// Calls `told` whenever a port's line opens or is lost, from the task
+    /// that reads the port, so it must not block. Applies to ports first
+    /// subscribed after.
+    pub fn on_line_change(self, told: impl Fn(LineChange) + Send + Sync + 'static) -> Self {
+        *lock(&self.0.on_line_change) = Some(Arc::new(told));
+        self
     }
 
     /// Closes a port's line when its last subscriber leaves, keeping its ring,
@@ -189,8 +212,15 @@ impl Monitors {
             None => {
                 let baud = baud.unwrap_or(self.0.options.default_baud);
                 let idle = self.0.close_when_idle.load(Ordering::Relaxed);
-                let port = Port::new(key.clone(), baud, &self.0.options, paused, idle, runtime);
-                let port = Arc::new(port);
+                let port = Arc::new(Port::new(
+                    key.clone(),
+                    baud,
+                    &self.0.options,
+                    paused,
+                    idle,
+                    lock(&self.0.on_line_change).clone(),
+                    runtime,
+                ));
                 registry.ports.insert(key, port.clone());
                 (port, !paused)
             }
@@ -237,7 +267,6 @@ impl Monitors {
             port.stop().await;
             port.set_status(MonitorState::Paused, None);
         }
-        tracing::info!(port = %key, "serial port paused for a flash");
         paused
     }
 
@@ -265,21 +294,22 @@ impl Monitors {
             return Ok(false);
         };
         port.stop().await;
-        tracing::info!(port = %key, "serial port released");
         Ok(true)
     }
 
     /// Ends every subscription to `key` and closes its line, as
     /// [`release`](Self::release) does but paused or not, each subscription
-    /// told `reason` by [`Subscription::revoked`]; false when no monitor had it.
-    pub async fn revoke(&self, key: &PortKey, reason: &str) -> bool {
-        let Some(port) = lock(&self.0.registry).ports.remove(key) else {
-            return false;
+    /// told `reason` by [`Subscription::revoked`]; `None` when no monitor had
+    /// it.
+    pub async fn revoke(&self, key: &PortKey, reason: &str) -> Option<Revoked> {
+        let port = lock(&self.0.registry).ports.remove(key)?;
+        let revoked = Revoked {
+            closed: lock(&port.open).clone(),
+            subscriptions: port.subscriptions(),
         };
         let _ = port.revoked.set(reason.to_owned());
         port.stop().await;
-        tracing::info!(port = %key, reason, "serial port revoked");
-        true
+        Some(revoked)
     }
 
     /// Every port a monitor holds, by key.

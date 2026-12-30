@@ -53,7 +53,7 @@ pub use compress::Uncompressed;
 
 /// What [`audit!`] expands into; not for calling directly.
 #[doc(hidden)]
-pub use audit::record as __audit;
+pub use audit::{record as __audit, refusal as __audit_refusal};
 pub use control::{ControlRouter, ServeError, daemon};
 pub use error::ApiError;
 // `LocalAuthority` is not exported: a consumer could layer it onto its own routes and authorise everything.
@@ -64,7 +64,7 @@ pub use extract::{
 pub use factors::{
     HostSessions, ReauthenticationWindow, issue_session, password_proved, prove_acting_admin,
     prove_caller, reauthentication_route, remove_account_passkey, require_totp_enrolment,
-    second_factor_routes, session_cookie, session_token_in,
+    second_factor_routes, session_cookie, session_token_in, sign_in_failed,
 };
 pub use feed::{feed, sse};
 pub use hooks::{BackupHooks, HookCaller, Notes};

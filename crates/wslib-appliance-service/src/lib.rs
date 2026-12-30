@@ -218,6 +218,7 @@ impl Service {
             backend::until_stop(serving, &built.stop, stop).await
         };
         let deadline = stopped_at.unwrap_or_else(tokio::time::Instant::now) + backend::GRACE;
+        backend::join_unfinished(&built.state, deadline).await;
         backend::close_audit_queue(backend::logs(&built.state));
         backend::join_tasks(built.tasks, deadline).await;
         Ok(served?)
@@ -227,8 +228,28 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+
+    #[tokio::test]
+    async fn stopping_waits_for_work_run_to_completion() {
+        let finished = Arc::new(AtomicBool::new(false));
+        let builder = testing::Harness::builder();
+        let store = builder.bootstrap().open_store(None).await.expect("store");
+        let service = Service::new(store, Branding::unbranded(), "0.0.0", logs(&[])).task({
+            let finished = finished.clone();
+            async move |app, stop| {
+                backend::to_completion(&app, async move {
+                    stop.cancelled().await;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    finished.store(true, Ordering::SeqCst);
+                });
+            }
+        });
+        builder.serve(service).await.stop().await;
+        assert!(finished.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn a_wrapped_error_says_only_its_own_layer_and_is_the_source() {

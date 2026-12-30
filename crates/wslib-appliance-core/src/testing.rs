@@ -231,7 +231,7 @@ pub fn harness_branding(app_name: &str) -> wslib_appliance_types::Branding {
     branding
 }
 
-/// Waits for the bridge to write the row; panics if none lands within a second.
+/// Waits for the row, which an `audit` event writes late; panics if none lands within a second.
 #[doc(hidden)]
 pub async fn audit_row(
     store: &wslib_appliance_store::Store,

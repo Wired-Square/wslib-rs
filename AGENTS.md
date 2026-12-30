@@ -52,8 +52,8 @@ publishing them.
   in its API: a return value, an event stream, a progress callback or
   stream, or stats. A background task always has a channel the consumer
   holds. wslib-telemetry is exempt, as the consumer's own tool. The
-  `tracing` calls still in other crates are debt to remove, not precedent:
-  add none. ci.sh refuses a `tracing` or `log` dependency, tower-http's
+  `tracing` calls still in the `wslib-appliance-*` family are debt to remove,
+  not precedent: add none. ci.sh refuses a `tracing` or `log` dependency, tower-http's
   request logger, or a print in library code, in a crate not listed in
   `scripts/may-emit.txt`.
 - wslib-error's `Chain` is the one rendering of an error with its causes. No

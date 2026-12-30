@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0
+
+- **Breaking:** on wslib-appliance-auth 0.4, whose `authenticate` and
+  `Sessions::issue` return a `SignInError`. It does not convert to an
+  `ApiError`: where a sign-in route used `?`, answer
+  `Err(sign_in_failed(&app, e).await)`, which writes a refusal to the audit
+  log. `issue_session` does this itself.
+- The family's refusals are written to the audit log directly, with the rows
+  they had, rather than as `audit` events. None is lost to a full queue or a
+  missing subscriber, and one is written even if the client disconnects. They
+  no longer appear in the journal or on the Logs screen, except where the
+  store will not take one. A product's own `audit` events still become rows.
+- `audit!(warn: &app, &who, "refused a restart")` writes a refusal's row, at
+  `WARN`.
+- `backend::prove_password` takes the `ApplianceState` in place of the
+  `Store`.
+
 ## 0.4.0
 
 - **Breaking:** on wslib-service 0.3 and wslib-http-server 0.3, whose types

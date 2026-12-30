@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use wslib_appliance_core::backend::{prove_password, sessions, signed_in};
 use wslib_appliance_core::{
     HostSessions, Proof, issue_session, password_proved, prove_caller, session_cookie,
+    sign_in_failed,
 };
 use wslib_appliance_store::Account;
 use wslib_appliance_types::User;
@@ -41,9 +42,10 @@ async fn sign_in(
     sessions(&app)?;
     let username = clean_username(&body.username).map_err(|_| ApiError::Refused)?;
     let proof = Proof::begin();
-    let account =
-        wslib_appliance_auth::authenticate(&app.store, &username, body.password.expose()).await?;
-    password_proved(&app, &Cookies, account, proof).await
+    match wslib_appliance_auth::authenticate(&app.store, &username, body.password.expose()).await {
+        Ok(account) => password_proved(&app, &Cookies, account, proof).await,
+        Err(e) => Err(sign_in_failed(&app, e).await),
+    }
 }
 
 #[derive(Clone)]
@@ -93,13 +95,7 @@ async fn change_password(
 ) -> Result<(SetCookie, StatusCode), ApiError> {
     sessions(&app)?;
     let user = signed_in(&who)?;
-    let account = prove_password(
-        &app.store,
-        &user.id,
-        body.current_password,
-        "password change",
-    )
-    .await?;
+    let account = prove_password(&app, &user.id, body.current_password, "password change").await?;
     let hash = hash(body.new_password).await?;
     if app.store.totp(&user.id).await?.is_some_and(|t| t.confirmed) {
         prove_caller(&app, &who, &reached, body.proof, "password change").await?;
@@ -112,13 +108,12 @@ async fn change_password(
         .set_password_if_unchanged(&user.id, account.password_hash.expose(), &hash)
         .await?;
     let Some(valid_from) = written else {
-        tracing::warn!(
-            name: "audit",
-            actor = %user.username,
-            actor_id = %user.id,
-            user_id = %user.id,
-            "password change refused: the password changed after it was verified"
-        );
+        audit!(
+            warn: &app, &who,
+            "password change refused: the password changed after it was verified",
+            "user_id" => &user.id,
+        )
+        .await;
         return Err(ApiError::Conflict(
             "this account's password was changed by something else while that request was \
              in flight, so nothing was written. If an administrator was resetting it for \
@@ -385,7 +380,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_sign_in_reaches_the_audit_log_through_the_bridge() {
+    async fn a_refused_sign_in_reaches_the_audit_log() {
         let app = Harness::new().await;
         assert!(!app.signs_in("nobody", Harness::PASSWORD).await);
 

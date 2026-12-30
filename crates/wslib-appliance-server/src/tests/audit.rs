@@ -40,6 +40,38 @@ async fn an_event_reaches_the_table_with_its_actor_and_fields() {
 }
 
 #[tokio::test]
+async fn a_refusal_is_recorded_at_warn_under_the_callers_module() {
+    let app = Harness::new().await;
+    let who = somebody("mallory\nroot");
+    crate::audit!(warn: app.state(), &who, "refused a thing", "to" => "widget-01").await;
+
+    let row = app.store().audit(10, None).await.expect("read").items;
+    let [row] = row.as_slice() else {
+        panic!("one row: {row:?}");
+    };
+    assert_eq!(row.level, "WARN");
+    assert_eq!(row.actor, "mallory\\nroot");
+    assert_eq!(row.actor_id.as_deref(), Some("an-id"));
+    assert_eq!(row.target, module_path!());
+    assert_eq!(row.message, "refused a thing");
+    assert_eq!(row.fields, [("to".to_string(), "widget-01".to_string())]);
+}
+
+#[tokio::test]
+async fn a_refusal_abandoned_while_it_waits_for_the_store_is_still_recorded() {
+    let app = Harness::new().await;
+    let who = somebody("admin");
+    let only_connection = app.store().begin().await.expect("a transaction");
+    let refusing = crate::audit!(warn: app.state(), &who, "refused a thing");
+    tokio::time::timeout(std::time::Duration::from_millis(50), refusing)
+        .await
+        .expect_err("it waits for the connection");
+    only_connection.commit().await.expect("release");
+
+    app.audit_row("refused a thing").await;
+}
+
+#[tokio::test]
 async fn the_control_socket_is_recorded_as_itself() {
     let app = Harness::new().await;
     crate::audit!(app.state(), &Identity::Local, "did a thing").await;

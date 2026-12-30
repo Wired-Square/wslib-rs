@@ -206,8 +206,8 @@ impl HarnessBuilder {
         self
     }
 
-    /// The appliance's tasks run as under `serve`, so a refusal reaches the
-    /// audit log a moment after the request: see [`Harness::audit_row`].
+    /// The appliance's tasks run as under `serve`, so a product's `audit` event
+    /// reaches the audit log a moment later: see [`Harness::audit_row`].
     pub async fn build(self) -> Harness {
         #[cfg(test)]
         crate::install_test_provider();
@@ -388,8 +388,8 @@ impl Harness {
             .harnessed(self.local.clone(), backend::logs(&self.state).clone())
     }
 
-    /// The audit row whose message is `message`, waiting for the bridge to
-    /// write it.
+    /// The audit row whose message is `message`, waiting for one an `audit`
+    /// event writes.
     ///
     /// # Panics
     ///

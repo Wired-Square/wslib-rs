@@ -10,7 +10,7 @@ use wslib_appliance_types::{MAX_PASSWORD_BYTES, MIN_PASSWORD_LEN};
 use wslib_auth_password::{PasswordError, Policy};
 use wslib_secret::Secret;
 
-use crate::{AuthError, off_thread};
+use crate::{AuthError, Refusal, SignInError, off_thread};
 
 /// Counted in characters, not bytes, so a passphrase in a language that does
 /// not spell its words in ASCII is not held to a longer one.
@@ -74,10 +74,9 @@ pub fn is_reserved_username(name: &str) -> bool {
 
 /// Check a username and password.
 ///
-/// Every refusal is [`AuthError::Refused`] and an `audit` event (see the crate
-/// doc); an unknown name [`is_reserved_username`] refuses is recorded quoted.
-/// A success is no `audit` event and is not a sign-in yet: whatever issues the
-/// session stamps the login and writes that row.
+/// Every refusal is a [`SignInError::Refused`] for the caller to audit. A
+/// success is not a sign-in yet: whatever issues the session stamps the login
+/// and writes that row.
 ///
 /// Every path takes one `spawn_blocking` hop and one argon2 call, and the
 /// password is verified before the account's enabled-ness, so the three
@@ -91,8 +90,11 @@ pub async fn authenticate(
     store: &Store,
     username: &str,
     password: &str,
-) -> Result<Account, AuthError> {
-    let account = store.user_by_username(username).await?;
+) -> Result<Account, SignInError> {
+    let account = store
+        .user_by_username(username)
+        .await
+        .map_err(AuthError::from)?;
 
     let tried = account.clone();
     let candidate = password.to_string();
@@ -108,35 +110,15 @@ pub async fn authenticate(
         } else {
             username.to_owned()
         };
-        tracing::warn!(
-            name: "audit",
-            actor = %tried,
-            method = "password",
-            "sign-in refused: no such account"
-        );
-        return Err(AuthError::Refused);
+        return Err(SignInError::Refused(Refusal::NoSuchAccount(tried)));
     };
 
     if !verified {
-        tracing::warn!(
-            name: "audit",
-            actor = %account.user.username,
-            user_id = %account.user.id,
-            method = "password",
-            "sign-in refused: wrong password"
-        );
-        return Err(AuthError::Refused);
+        return Err(SignInError::Refused(Refusal::WrongPassword(account.user)));
     }
 
     if !account.user.enabled {
-        tracing::warn!(
-            name: "audit",
-            actor = %account.user.username,
-            user_id = %account.user.id,
-            method = "password",
-            "sign-in refused: the account is disabled"
-        );
-        return Err(AuthError::Refused);
+        return Err(SignInError::Refused(Refusal::Disabled(account.user)));
     }
 
     Ok(rehashed(store, account, password).await)
@@ -231,25 +213,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_three_refusals_are_the_same_answer() {
+    async fn every_refusal_reads_the_same_and_carries_who_was_tried_and_why() {
         let store = store().await;
-        user(&store, "admin", Role::Admin).await;
+        let admin = user(&store, "admin", Role::Admin).await;
         let disabled = user(&store, "disabled", Role::Viewer).await;
         store
             .set_enabled(&disabled.id, false)
             .await
             .expect("disable");
+        let disabled = stored(&store, &disabled.id).await.user;
 
-        for (username, password) in [
-            ("nobody", PASSWORD),
-            ("admin", "the wrong password"),
-            ("disabled", PASSWORD),
+        for (username, password, why) in [
+            ("nobody", PASSWORD, Refusal::NoSuchAccount("nobody".into())),
+            (
+                "Onboarding",
+                PASSWORD,
+                Refusal::NoSuchAccount("\"Onboarding\"".into()),
+            ),
+            ("admin", "the wrong password", Refusal::WrongPassword(admin)),
+            ("disabled", PASSWORD, Refusal::Disabled(disabled)),
         ] {
             let e = authenticate(&store, username, password)
                 .await
                 .expect_err("must refuse");
-            assert!(matches!(e, AuthError::Refused), "{e:?}");
             assert_eq!(e.to_string(), "the username or password is incorrect");
+            assert_eq!(format!("{e:?}"), "Refused(Refusal)");
+            assert!(std::error::Error::source(&e).is_none());
+            assert!(
+                matches!(e, SignInError::Refused(refusal) if refusal == why),
+                "{username}"
+            );
         }
     }
 
@@ -265,7 +258,7 @@ mod tests {
         let e = authenticate(&store, "admin", PASSWORD)
             .await
             .expect_err("must refuse");
-        assert!(matches!(e, AuthError::Refused), "{e:?}");
+        assert!(matches!(e, SignInError::Refused(_)), "{e:?}");
     }
 
     #[tokio::test]

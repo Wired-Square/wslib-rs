@@ -5,15 +5,17 @@
 use std::time::Duration;
 
 use chrono::Utc;
-use wslib_appliance_auth::{AuthError, Passkeys};
-use wslib_appliance_store::{Account, Store};
+use wslib_appliance_auth::AuthError;
+use wslib_appliance_store::Account;
 use wslib_appliance_types::STALE_PROOF;
 use wslib_appliance_types::passkey::AssertionCredential;
 use wslib_appliance_types::session::{Reauthentication, SignInMethod};
 use wslib_secret::Secret;
 
+use crate::audit::Actor;
 use crate::extract::{Identity, Principal, Vouches};
-use crate::{ApiError, ApplianceState, Reached};
+use crate::factors::SignedIn;
+use crate::{ApiError, ApplianceState, Reached, audit};
 
 /// How long a resolver's [`Principal::reauthenticated_at`] stands in for the
 /// password, for an account the store does not hold.
@@ -42,81 +44,49 @@ pub async fn reauthenticate(
     proof: Reauthentication,
     what: &'static str,
 ) -> Proved {
-    let proved = match proof.passkey {
-        Some(credential) => {
-            passkey_in(
-                &app.store,
-                &app.passkeys,
-                app.vouches,
-                who,
-                reached,
-                &credential,
-                what,
-            )
-            .await?
+    let id = match who {
+        Identity::Resolved(principal) if app.vouches == Vouches::StoreAccounts => &principal.id,
+        Identity::Resolved(principal) => {
+            return recently(app, who, principal, what).await.map(|()| None);
         }
-        None => reauthenticate_in(&app.store, app.vouches, who, proof.password, what).await?,
+        _ => &who.signed_in()?.id,
     };
-    if let Some(method) = proved {
-        crate::audit!(app, who, "re-authenticated", "what" => what, "method" => method.as_str())
-            .await;
-    }
-    Ok(proved)
+    let method = match proof.passkey {
+        Some(credential) => {
+            prove_passkey(app, who, id, reached, &credential, what).await?;
+            SignInMethod::Passkey
+        }
+        None => {
+            let Some(password) = proof.password.filter(|p| !p.is_empty()) else {
+                return Err(wrong_password(app, who, id, what).await);
+            };
+            prove_password(app, id, password, what).await?;
+            SignInMethod::Password
+        }
+    };
+    audit!(app, who, "re-authenticated", "what" => what, "method" => method.as_str()).await;
+    Ok(Some(method))
 }
 
 /// The method that proved the caller just now, or `None` where a recent proof
 /// stood in.
 pub type Proved = Result<Option<SignInMethod>, ApiError>;
 
-async fn reauthenticate_in(
-    store: &Store,
-    vouches: Vouches,
+async fn prove_passkey(
+    app: &ApplianceState,
     who: &Identity,
-    password: Option<Secret>,
-    what: &'static str,
-) -> Proved {
-    let (id, username) = match (who, vouches) {
-        (Identity::Resolved(principal), Vouches::StoreAccounts) => {
-            (&principal.id, &principal.username)
-        }
-        (Identity::Resolved(principal), _) => return recently(principal, what).map(|()| None),
-        _ => {
-            let user = who.signed_in()?;
-            (&user.id, &user.username)
-        }
-    };
-    let password = password
-        .filter(|p| !p.is_empty())
-        .ok_or_else(|| wrong_password(username, id, what))?;
-    prove_password(store, id, password, what).await?;
-    Ok(Some(SignInMethod::Password))
-}
-
-async fn passkey_in(
-    store: &Store,
-    passkeys: &Passkeys,
-    vouches: Vouches,
-    who: &Identity,
+    id: &str,
     reached: &Reached,
     credential: &AssertionCredential,
     what: &'static str,
-) -> Proved {
-    let (id, username) = match who {
-        Identity::Resolved(principal) if vouches == Vouches::StoreAccounts => {
-            (&principal.id, &principal.username)
-        }
-        Identity::Resolved(principal) => return recently(principal, what).map(|()| None),
-        _ => {
-            let user = who.signed_in()?;
-            (&user.id, &user.username)
-        }
-    };
+) -> Result<(), ApiError> {
     let rp = reached.relying_party()?;
-    let refusal = match passkeys
-        .finish_reauthentication(store, &rp, id, credential)
+    let (e, why) = match app
+        .passkeys
+        .finish_reauthentication(&app.store, &rp, id, credential)
         .await
     {
-        Ok(_) => return Ok(Some(SignInMethod::Passkey)),
+        Ok(_) => return Ok(()),
         Err(e @ AuthError::PasskeyRefused(_)) => (e, "the passkey was not accepted"),
         Err(e @ AuthError::PasskeyCounterDidNotMove(_)) => (
             e,
@@ -124,20 +94,20 @@ async fn passkey_in(
         ),
         Err(e) => return Err(e.into()),
     };
-    tracing::warn!(
-        name: "audit",
-        actor = %username,
-        actor_id = %id,
-        user_id = %id,
-        what,
-        method = "passkey",
-        "re-authentication refused: {}",
-        refusal.1
-    );
-    Err(refusal.0.into())
+    audit!(
+        warn: app, who, format!("re-authentication refused: {why}"),
+        "user_id" => id, "what" => what, "method" => "passkey",
+    )
+    .await;
+    Err(e.into())
 }
 
-fn recently(principal: &Principal, what: &'static str) -> Result<(), ApiError> {
+async fn recently(
+    app: &ApplianceState,
+    who: &Identity,
+    principal: &Principal,
+    what: &'static str,
+) -> Result<(), ApiError> {
     let now = Utc::now();
     let recent = principal.reauthenticated_at.is_some_and(|at| {
         (now - at)
@@ -147,30 +117,28 @@ fn recently(principal: &Principal, what: &'static str) -> Result<(), ApiError> {
     if recent {
         return Ok(());
     }
-    tracing::warn!(
-        name: "audit",
-        actor = %principal.username,
-        actor_id = %principal.id,
-        user_id = %principal.id,
-        what,
-        "re-authentication refused: the password was not confirmed recently"
-    );
+    audit!(
+        warn: app, who, "re-authentication refused: the password was not confirmed recently",
+        "user_id" => &principal.id, "what" => what,
+    )
+    .await;
     Err(ApiError::ProofRefused(format!(
         "{STALE_PROOF} in the last {} minutes",
         REAUTHENTICATION_WINDOW.as_secs() / 60
     )))
 }
 
-pub(crate) fn wrong_password(username: &str, id: &str, what: &'static str) -> ApiError {
-    tracing::warn!(
-        name: "audit",
-        actor = %username,
-        actor_id = %id,
-        user_id = %id,
-        what,
-        method = "password",
-        "re-authentication refused: the password is wrong"
-    );
+pub(crate) async fn wrong_password(
+    app: &ApplianceState,
+    who: &impl Actor,
+    id: &str,
+    what: &'static str,
+) -> ApiError {
+    audit!(
+        warn: app, who, "re-authentication refused: the password is wrong",
+        "user_id" => id, "what" => what, "method" => "password",
+    )
+    .await;
     ApiError::ProofRefused("the password is incorrect".to_string())
 }
 
@@ -178,12 +146,13 @@ pub(crate) fn wrong_password(username: &str, id: &str, what: &'static str) -> Ap
 /// account, hash included; a wrong password is 403 and audited under `what`.
 /// No dummy verification: the caller is already signed in as this account.
 pub async fn prove_password(
-    store: &Store,
+    app: &ApplianceState,
     id: &str,
     password: Secret,
     what: &'static str,
 ) -> Result<Account, ApiError> {
-    let account = store
+    let account = app
+        .store
         .user_by_id(id)
         .await?
         .ok_or(ApiError::Unauthenticated)?;
@@ -197,7 +166,7 @@ pub async fn prove_password(
 
     match verified {
         true => Ok(account),
-        false => Err(wrong_password(&account.user.username, id, what)),
+        false => Err(wrong_password(app, &SignedIn(&account.user), id, what).await),
     }
 }
 
@@ -212,6 +181,7 @@ fn unjoined(what: &'static str, e: tokio::task::JoinError) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::probe::Probe;
     use chrono::{DateTime, TimeDelta};
     use wslib_appliance_types::Role;
 
@@ -225,16 +195,37 @@ mod tests {
         })
     }
 
+    async fn prove(
+        probe: &Probe,
+        vouches: Vouches,
+        who: &Identity,
+        proof: Reauthentication,
+    ) -> Proved {
+        let app = ApplianceState {
+            vouches,
+            ..probe.state.clone()
+        };
+        reauthenticate(&app, who, &Reached::at("box.local", 443), proof, "a test").await
+    }
+
+    fn password(password: &str) -> Reauthentication {
+        Reauthentication {
+            password: Some(Secret::new(password)),
+            passkey: None,
+        }
+    }
+
     async fn attempt(who: &Identity) -> Proved {
-        let store = Store::open_in_memory(None).await.expect("store");
-        reauthenticate_in(&store, Vouches::Unsaid, who, None, "a test").await
+        let probe = Probe::new().await;
+        prove(&probe, Vouches::Unsaid, who, Reauthentication::default()).await
     }
 
     /// A store row whose password is `correct horse battery`.
-    async fn store_account(reauthenticated_at: Option<DateTime<Utc>>) -> (Store, Identity) {
-        let store = Store::open_in_memory(None).await.expect("store");
+    async fn store_account(reauthenticated_at: Option<DateTime<Utc>>) -> (Probe, Identity) {
+        let probe = Probe::new().await;
         let hash = wslib_appliance_auth::hash_password("correct horse battery").expect("hash");
-        let user = store
+        let user = probe
+            .store()
             .create_user("admin", &hash, Role::Admin)
             .await
             .expect("an account");
@@ -244,69 +235,63 @@ mod tests {
             role: Role::Admin,
             reauthenticated_at,
         });
-        (store, who)
+        (probe, who)
     }
 
     fn is_wrong_password(refused: &ApiError) -> bool {
         matches!(refused, ApiError::ProofRefused(message) if message == "the password is incorrect")
     }
 
+    async fn audited(probe: &Probe) -> Vec<String> {
+        let rows = probe.store().audit(10, None).await.expect("read").items;
+        rows.into_iter().map(|row| row.message).collect()
+    }
+
     #[tokio::test]
     async fn a_store_accounts_password_is_proved_against_its_own_row_and_a_gone_one_is_signed_out()
     {
         for reauthenticated_at in [None, Some(Utc::now())] {
-            let (store, who) = store_account(reauthenticated_at).await;
-            let prove = |password: &str| {
-                let password = Some(Secret::new(password));
-                reauthenticate_in(&store, Vouches::StoreAccounts, &who, password, "a test")
-            };
+            let (probe, who) = store_account(reauthenticated_at).await;
+            let by = |typed: &str| prove(&probe, Vouches::StoreAccounts, &who, password(typed));
 
-            prove("correct horse battery").await.expect("the password");
-            let refused = prove("not it").await.expect_err("the wrong password");
+            by("correct horse battery").await.expect("the password");
+            let refused = by("not it").await.expect_err("the wrong password");
             assert!(
                 is_wrong_password(&refused),
                 "{reauthenticated_at:?}: {refused:?}"
             );
 
-            store
+            probe
+                .store()
                 .delete_user(who.account_id().expect("an account"))
                 .await
                 .expect("delete");
-            let gone = prove("correct horse battery")
-                .await
-                .expect_err("no account");
+            let gone = by("correct horse battery").await.expect_err("no account");
             assert!(matches!(gone, ApiError::Unauthenticated), "{gone:?}");
         }
     }
 
     #[tokio::test]
     async fn a_store_accounts_blank_password_is_refused_inside_the_window() {
-        let (store, who) = store_account(Some(Utc::now())).await;
-        let logs = crate::logs(&[]).ring().clone();
-        let _logging = tracing::subscriber::set_default(logs.subscriber());
-
-        for blank in [None, Some(Secret::new(""))] {
-            let refused = reauthenticate_in(&store, Vouches::StoreAccounts, &who, blank, "a test")
+        let (probe, who) = store_account(Some(Utc::now())).await;
+        for blank in [Reauthentication::default(), password("")] {
+            let refused = prove(&probe, Vouches::StoreAccounts, &who, blank)
                 .await
                 .expect_err("no password");
             assert!(is_wrong_password(&refused), "{refused:?}");
         }
-        let records = logs.snapshot().records;
-        assert_eq!(records.len(), 2, "{records:?}");
-        assert!(
-            records
-                .iter()
-                .all(|r| r.message == "re-authentication refused: the password is wrong"),
-            "{records:?}"
+        assert_eq!(
+            audited(&probe).await,
+            ["re-authentication refused: the password is wrong"; 2]
         );
     }
 
     #[tokio::test]
     async fn a_consoles_account_is_never_proved_by_a_password() {
         let window = TimeDelta::from_std(REAUTHENTICATION_WINDOW).expect("in range");
-        let (store, who) = store_account(Some(Utc::now() - window - TimeDelta::seconds(1))).await;
-        let password = Some(Secret::new("correct horse battery"));
-        let refused = reauthenticate_in(&store, Vouches::Console, &who, password, "a test")
+        let (probe, who) = store_account(Some(Utc::now() - window - TimeDelta::seconds(1))).await;
+        let right = password("correct horse battery");
+        let refused = prove(&probe, Vouches::Console, &who, right)
             .await
             .expect_err("stale");
         assert!(
@@ -343,105 +328,82 @@ mod tests {
 
     #[tokio::test]
     async fn the_right_password_proves_an_account_and_a_wrong_one_or_a_gone_one_does_not() {
-        let store = Store::open_in_memory(None).await.expect("store");
-        let hash = wslib_appliance_auth::hash_password("correct horse battery").expect("hash");
-        let user = store
-            .create_user("admin", &hash, Role::Admin)
-            .await
-            .expect("an account");
-        let prove =
-            |password: &str| prove_password(&store, &user.id, Secret::new(password), "a test");
+        let (probe, who) = store_account(None).await;
+        let id = who.account_id().expect("an account");
+        let by = |typed: &str| prove_password(&probe.state, id, Secret::new(typed), "a test");
 
-        let account = prove("correct horse battery").await.expect("the password");
-        assert_eq!(account.user.id, user.id);
-        let refused = prove("not it").await.expect_err("the wrong password");
+        let account = by("correct horse battery").await.expect("the password");
+        assert_eq!(account.user.id, id);
+        let refused = by("not it").await.expect_err("the wrong password");
         assert!(is_wrong_password(&refused), "{refused:?}");
 
-        store.delete_user(&user.id).await.expect("delete");
-        let gone = prove("correct horse battery")
-            .await
-            .expect_err("no account");
+        probe.store().delete_user(id).await.expect("delete");
+        let gone = by("correct horse battery").await.expect_err("no account");
         assert!(matches!(gone, ApiError::Unauthenticated), "{gone:?}");
     }
 
-    fn unverifiable() -> AssertionCredential {
+    fn unverifiable() -> Reauthentication {
         use wslib_appliance_types::passkey::AssertionResponse;
-        AssertionCredential {
-            id: "AQ".into(),
-            raw_id: "AQ".into(),
-            kind: "public-key".into(),
-            response: AssertionResponse {
-                client_data_json: "e30".into(),
-                authenticator_data: "AA".into(),
-                signature: "AA".into(),
-                user_handle: None,
-            },
+        Reauthentication {
+            password: None,
+            passkey: Some(AssertionCredential {
+                id: "AQ".into(),
+                raw_id: "AQ".into(),
+                kind: "public-key".into(),
+                response: AssertionResponse {
+                    client_data_json: "e30".into(),
+                    authenticator_data: "AA".into(),
+                    signature: "AA".into(),
+                    user_handle: None,
+                },
+            }),
         }
-    }
-
-    async fn by_passkey(store: &Store, vouches: Vouches, who: &Identity) -> Proved {
-        let reached = Reached::at("box.local", 443);
-        let passkeys = Passkeys::default();
-        passkey_in(
-            store,
-            &passkeys,
-            vouches,
-            who,
-            &reached,
-            &unverifiable(),
-            "a test",
-        )
-        .await
     }
 
     #[tokio::test]
     async fn a_refused_passkey_is_a_403_audited_under_the_account() {
-        let (store, resolved) = store_account(None).await;
-        let Identity::Resolved(principal) = &resolved else {
-            unreachable!()
-        };
-        let session =
-            Identity::Session(store.user_by_id(&principal.id).await.unwrap().unwrap().user);
-        let logs = crate::logs(&[]).ring().clone();
-        let _logging = tracing::subscriber::set_default(logs.subscriber());
+        let (probe, resolved) = store_account(None).await;
+        let id = resolved.account_id().expect("an account");
+        let account = probe.store().user_by_id(id).await.unwrap().unwrap();
+        let session = Identity::Session(account.user);
 
         for (vouches, who) in [
             (Vouches::StoreAccounts, &resolved),
             (Vouches::Unsaid, &session),
         ] {
-            let refused = by_passkey(&store, vouches, who).await.expect_err("refused");
+            let refused = prove(&probe, vouches, who, unverifiable())
+                .await
+                .expect_err("refused");
             assert!(
                 matches!(&refused, ApiError::ProofRefused(m) if m == "the passkey was not accepted"),
                 "{refused:?}"
             );
         }
-        let audited = logs
-            .snapshot()
-            .records
-            .iter()
-            .filter(|r| {
-                r.message
-                    .contains("re-authentication refused: the passkey was not accepted")
-            })
-            .count();
-        assert_eq!(audited, 2);
+        assert_eq!(
+            audited(&probe).await,
+            ["re-authentication refused: the passkey was not accepted"; 2]
+        );
     }
 
     #[tokio::test]
     async fn a_consoles_account_and_the_socket_are_not_proved_by_a_passkey() {
-        let store = Store::open_in_memory(None).await.expect("store");
-        let stale = by_passkey(&store, Vouches::Console, &resolved(None))
+        let probe = Probe::new().await;
+        let by_passkey = |vouches, who| {
+            let probe = &probe;
+            async move { prove(probe, vouches, &who, unverifiable()).await }
+        };
+        let stale = by_passkey(Vouches::Console, resolved(None))
             .await
             .expect_err("stale");
         assert!(
             matches!(&stale, ApiError::ProofRefused(m) if m.contains("5 minutes")),
             "{stale:?}"
         );
-        let recent = by_passkey(&store, Vouches::Console, &resolved(Some(Utc::now())))
+        let recent = by_passkey(Vouches::Console, resolved(Some(Utc::now())))
             .await
             .expect("the recent proof stands in");
         assert_eq!(recent, None, "and the passkey proved nothing");
-        let refused = by_passkey(&store, Vouches::Unsaid, &Identity::Local)
+        let refused = by_passkey(Vouches::Unsaid, Identity::Local)
             .await
             .expect_err("nobody");
         assert!(matches!(refused, ApiError::NotFound(_)), "{refused:?}");

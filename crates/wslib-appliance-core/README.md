@@ -19,15 +19,16 @@ this crate supplies what its routes are written against.
 - **`Mount`**: routes on a state of the product's own beside
   `ApplianceState`, with any rows they add to Settings › About.
 - **`ApiError`**, rendered as `wslib-http-error`'s body, and `audit!`, which
-  writes a row to the audit log for a change a route made. A name of the
-  product's that reaches an audit row goes through `clean_name` first. A
-  mounted route may answer wslib-http-error's `ApiError` instead: the chassis
+  writes a row to the audit log for a change a route made, or with
+  `audit!(warn: ..)` for one it refused. A name of the product's that reaches
+  an audit row goes through `clean_name` first. A mounted route may answer wslib-http-error's `ApiError` instead: the chassis
   logs its cause, URL credentials stripped, and takes it out of the response.
   So a product adds no recorder of its own round the chassis, and one of its
   own inside a mount takes the `ApiError` out too, or the cause is logged
   twice.
-- **`Logs`**: the ring the Logs screen reads and audit events leave through,
-  capturing this family's crates and the product's own by target. Name every
+- **`Logs`**: the ring the Logs screen reads, capturing this family's crates
+  and the product's own by target. Code with no `ApplianceState` emits an
+  `audit` event instead of calling `audit!`, and it becomes a row. Name every
   crate of the product's that emits an `audit` event: one from any other
   target is dropped. A field named like a credential is captured as
   `[redacted]`, a backstop behind `wslib_secret::Secret`.

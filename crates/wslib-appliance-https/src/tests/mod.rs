@@ -6,6 +6,7 @@ mod factors;
 mod foreign_cookie;
 mod listener;
 mod reauth;
+mod refusals;
 
 use std::net::SocketAddr;
 use std::path::Path;

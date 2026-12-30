@@ -1,5 +1,6 @@
 //! Which crates the daemon's log ring captures, and the bridge that turns an
-//! event named `audit` into a durable row. The ring holds this appliance's own
+//! app's event named `audit` into a durable row; the family's own rows go
+//! through [`audit!`](crate::audit!). The ring holds this appliance's own
 //! events only; nothing here reads the journal. Audit rows leave the logger
 //! through a bounded tap [`write_audit_rows`] drains: the layer never touches
 //! the store, and a full queue costs a counted row rather than a stalled logger.
@@ -305,25 +306,6 @@ mod tests {
                 .target
                 .starts_with("wslib_appliance_core::logs")
         );
-    }
-
-    #[tokio::test]
-    async fn a_sign_in_the_auth_crate_refuses_is_an_audit_row() {
-        let store = Store::open_in_memory(None).await.expect("store");
-        let logs = logs(&[]);
-        let drain = tokio::spawn(write_audit_rows(logs.ring(), store.clone()));
-
-        let refused = wslib_appliance_auth::authenticate(&store, "mallory", "a guess")
-            .with_subscriber(logs.ring().subscriber())
-            .await;
-        assert!(refused.is_err());
-        close_audit_queue(&logs);
-        ends(drain).await.expect("the drain ran");
-
-        let page = store.audit(10, None).await.expect("read");
-        assert_eq!(page.items.len(), 1);
-        assert_eq!(page.items[0].actor, "mallory");
-        assert!(page.items[0].target.starts_with("wslib_appliance_auth"));
     }
 
     #[tokio::test]

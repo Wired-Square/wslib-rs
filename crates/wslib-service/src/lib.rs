@@ -10,6 +10,7 @@
 //! use std::sync::Arc;
 //! use std::time::Duration;
 //!
+//! use wslib_error::Chain;
 //! use wslib_service::{Daemon, Layout, LogFile, Stop};
 //!
 //! # async fn serve(stop: Stop) -> std::io::Result<()> { stop.await; Ok(()) }
@@ -28,12 +29,21 @@
 //!             serve(stop).await?;
 //!             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
 //!         })
-//!         .map_or_else(ExitCode::from, |()| ExitCode::SUCCESS)
+//!         .map_or_else(
+//!             |failure| {
+//!                 eprintln!("widgets: {}", Chain::new(&failure));
+//!                 ExitCode::FAILURE
+//!             },
+//!             |()| ExitCode::SUCCESS,
+//!         )
 //! }
 //! ```
 //!
-//! `main`'s error is logged with each cause its `source()` gives, and is the
-//! source of [`Failure::Ended`].
+//! Nothing here logs or prints, but for the Application event log under the
+//! service control manager, so the [`Failure`] is the app's to tell. Its own
+//! text is one layer and leaves the cause out; `Chain` is `wslib_error`'s and
+//! writes both. Where stderr goes nowhere, as under a launchd job that names
+//! no file for it, log the failure as well.
 //!
 //! An app with a serve loop of its own takes `stop` as the future it ends on,
 //! polled once it is listening:
@@ -90,7 +100,10 @@
 //!             std::process::ExitCode::FAILURE
 //!         }
 //!         Ok(Stopped::Asked) => std::process::ExitCode::SUCCESS,
-//!         Err(failure) => failure.into(),
+//!         Err(failure) => {
+//!             eprintln!("widgets: {}", wslib_error::Chain::new(&failure));
+//!             std::process::ExitCode::FAILURE
+//!         }
 //!     }
 //! }
 //! # #[cfg(not(unix))]
@@ -122,12 +135,10 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
-use wslib_error::Chain;
 
 pub use file_log::{LogFile, LogFileBuilder};
 pub use layout::Layout;
@@ -139,23 +150,41 @@ const TEARDOWN: Duration = Duration::from_secs(1);
 type Value = Box<dyn Any + Send>;
 type Ended = Box<dyn Error + Send + Sync>;
 type Main = Box<dyn FnOnce(Stop) -> Pin<Box<dyn Future<Output = Result<Value, Ended>>>> + Send>;
+type OnFault = Arc<dyn Fn(Fault) + Send + Sync>;
 
 /// A service to run as `name`, under whichever service manager started it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[must_use = "nothing runs until `run`"]
 pub struct Daemon {
     name: String,
     grace: Duration,
+    on_fault: OnFault,
+}
+
+impl std::fmt::Debug for Daemon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Daemon")
+            .field("name", &self.name)
+            .field("grace", &self.grace)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Daemon {
-    /// `name` is the service's: the Windows service and event source, and the
-    /// `service` field of what this logs.
+    /// `name` is the service's on Windows, and its event source there.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             grace: DEFAULT_GRACE,
+            on_fault: Arc::new(drop),
         }
+    }
+
+    /// Call `on` with each [`Fault`], which nothing else reports, in place of
+    /// any set before; it can be called before `main` is.
+    pub fn on_fault(mut self, on: impl Fn(Fault) + Send + Sync + 'static) -> Self {
+        self.on_fault = Arc::new(on);
+        self
     }
 
     /// How long `main` has to return once stopped, by the service manager or
@@ -200,22 +229,17 @@ impl Daemon {
     /// **Ending once stopped is `Ok` with what `main` returned. Ending
     /// unasked, by returning or panicking, is a failure**, so that the service
     /// manager restarts it, and so is an error or a panic after the stop, or
-    /// overrunning the [`grace`](Self::grace). An error, a panic, ending unasked
-    /// or overrunning is logged: through `tracing` once a subscriber is
-    /// installed, and before then to stderr, or on Windows the Application
-    /// event log under `name`. While `main` runs, the process's panic hook is
-    /// one that logs a panic and where it happened, and the previous one is
-    /// restored once it returns, not chained to, so install a hook of the
-    /// app's own inside `main`. Open what can fail, the log file included,
-    /// inside `main`, so that its failure is the service's. When `run` returns,
-    /// the runtime has been shut down, waiting at most 1 s for its tasks, so
-    /// what they held, sockets included, has been dropped. A task `main` left
-    /// running gets that second, not the grace.
+    /// overrunning the [`grace`](Self::grace). The [`Failure`] is the only word
+    /// of it, so tell it before exiting. The process's panic hook is left as it
+    /// is, and says where a panic happened. Open what can fail, the log file
+    /// included, inside `main`, so that its failure is the service's. When
+    /// `run` returns, the runtime has been shut down, waiting at most 1 s for
+    /// its tasks, so what they held, sockets included, has been dropped. A task
+    /// `main` left running gets that second, not the grace.
     ///
     /// The service is ready when `main` first polls its [`Stop`], or, once
-    /// [`Stop::ready`] has been taken, when the [`Ready`] says so. The first
-    /// time logs one `info` line naming the [`Manager`]. How it stops is the
-    /// manager's:
+    /// [`Stop::ready`] has been taken, when the [`Ready`] says so. How it stops
+    /// is the manager's:
     ///
     /// - **Under the Windows service control manager**, the service is reported
     ///   as starting, with a checkpoint each second, until it is ready, then as
@@ -227,15 +251,15 @@ impl Daemon {
     ///   `sc failure <name> reset= 86400 actions= restart/5000`, and
     ///   `sc failureflag <name> 1` so that an exit code counts as a failure. A
     ///   stop the manager or the app asked for is not a failure unless `main`
-    ///   overruns its grace. A start that finds no failure actions logs a
-    ///   warning. An error or a panic always goes to the Application event log
-    ///   under `name` as well; a warning goes there only while no subscriber is
-    ///   installed. A start that finds `name` unregistered as that log's event
-    ///   source registers it, so that Event Viewer shows each message as
+    ///   overruns its grace. The Application event log gets, under `name`, the
+    ///   failure with its causes, a panic on any thread with where it happened,
+    ///   and a warning for what a start could not set up or found missing, such
+    ///   as failure actions. The panic is recorded by a hook that then calls the
+    ///   one it found. A start that finds `name` unregistered as that log's
+    ///   event source registers it, so that Event Viewer shows each message as
     ///   written, and keeps an installer's registration. Registering needs
-    ///   write access to HKLM, as LocalSystem has; a start that cannot logs a
-    ///   warning, so a service under another account has its installer
-    ///   register the source.
+    ///   write access to HKLM, as LocalSystem has, so a service under another
+    ///   account has its installer register the source.
     /// - **On Windows, not started by the service control manager**, `main`
     ///   runs in the console, and Ctrl-C is the stop.
     /// - **Under systemd**, with `$NOTIFY_SOCKET` set on Linux, ready sends
@@ -249,9 +273,9 @@ impl Daemon {
     ///   the service is serving.
     ///   `$NOTIFY_SOCKET` and `$WATCHDOG_USEC` are left set, for a process
     ///   that re-executes itself.
-    /// - **Otherwise, as under launchd**, `SIGTERM` or `SIGINT` is the stop,
-    ///   logged at `info`. Both handlers are registered before `main` is
-    ///   called, so a signal sent while it starts stops it once it is ready.
+    /// - **Otherwise, as under launchd**, `SIGTERM` or `SIGINT` is the stop.
+    ///   Both handlers are registered before `main` is called, so a signal sent
+    ///   while it starts stops it once it is ready.
     pub fn run<F, Fut, T, E>(self, main: F) -> Result<T, Failure>
     where
         F: FnOnce(Stop) -> Fut + Send + 'static,
@@ -278,38 +302,42 @@ impl Daemon {
     }
 
     fn run_signalled(self, main: Main) -> Result<Value, Failure> {
-        let grace = self.grace;
+        let Self {
+            grace, on_fault, ..
+        } = self;
         let manager = CancellationToken::new();
-        drive(&self.name, grace, manager.clone(), main, move |token| {
+        drive(grace, manager.clone(), main, move |token| {
             #[cfg(target_os = "linux")]
-            let systemd =
-                std::env::var_os("NOTIFY_SOCKET").is_some_and(|socket| !socket.is_empty());
-            let signalled = signal::stop_signal();
-            tokio::spawn(async move {
-                let signal = signalled.await;
-                tracing::info!(signal = signal.as_str(), ?grace, "stopping");
+            let systemd = std::env::var_os("NOTIFY_SOCKET")
+                .is_some_and(|socket| !socket.is_empty())
+                .then(|| {
+                    Arc::new(systemd::Systemd {
+                        notify: wslib_systemd_notify::notify,
+                        on_fault: on_fault.clone(),
+                    })
+                });
+            let signalled = signal::stop_signal(on_fault.clone());
+            tokio::spawn({
                 #[cfg(target_os = "linux")]
-                if systemd {
-                    systemd::stopping(grace, wslib_systemd_notify::notify);
+                let systemd = systemd.clone();
+                async move {
+                    signalled.await;
+                    #[cfg(target_os = "linux")]
+                    if let Some(systemd) = systemd {
+                        systemd.stopping(grace);
+                    }
+                    manager.cancel();
                 }
-                manager.cancel();
             });
             #[cfg(target_os = "linux")]
-            if systemd {
-                tokio::spawn(async {
+            if let Some(systemd) = systemd {
+                tokio::spawn(async move {
                     let fed = wslib_systemd_notify::feed_watchdog(std::future::pending());
                     if let Err(e) = fed.await {
-                        tracing::warn!(
-                            error = &e as &dyn std::error::Error,
-                            "could not feed systemd's watchdog"
-                        );
+                        on_fault(Fault::Watchdog(e));
                     }
                 });
-                return Stop::new(
-                    Manager::Systemd,
-                    token,
-                    systemd::Systemd(wslib_systemd_notify::notify),
-                );
+                return Stop::new(Manager::Systemd, token, systemd);
             }
             let manager = if cfg!(windows) {
                 Manager::WindowsConsole
@@ -325,51 +353,18 @@ impl Daemon {
 /// the token the service manager's stop cancels, inside the runtime, and
 /// judges how it ended by whether the child was cancelled.
 fn drive(
-    name: &str,
     grace: Duration,
     manager: CancellationToken,
     main: Main,
     stop: impl FnOnce(CancellationToken) -> Stop,
 ) -> Result<Value, Failure> {
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-    {
-        Ok(runtime) => runtime,
-        Err(e) => {
-            let failure = Failure::Runtime(e);
-            error(name, Chain::new(&failure));
-            return Err(failure);
-        }
-    };
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new({
-        let name = name.to_string();
-        move |panic| {
-            let at = panic.location().map(|at| format!(" at {at}"));
-            error(
-                &name,
-                format_args!(
-                    "a thread of the service panicked{}: {}",
-                    at.unwrap_or_default(),
-                    panic_message(panic.payload())
-                ),
-            );
-        }
-    }));
+        .map_err(Failure::Runtime)?;
     let token = manager.child_token();
     let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
         runtime.block_on(async {
-            let said_stopping = tokio::spawn({
-                let token = token.clone();
-                let manager = manager.clone();
-                async move {
-                    token.cancelled().await;
-                    if !manager.is_cancelled() {
-                        tracing::info!(?grace, "stopping, by the service itself");
-                    }
-                }
-            });
             let stop = stop(token.clone());
             let shared = stop.shared.clone();
             let overran = async {
@@ -382,57 +377,21 @@ fn drive(
                 }
                 tokio::time::sleep(grace).await;
             };
-            let ended = tokio::select! {
+            tokio::select! {
                 biased;
                 ended = main(stop) => Some(ended),
                 () = overran => None,
-            };
-            // A `main` that returns at once after cancelling the token would
-            // otherwise beat the line to the teardown, which drops it unsaid.
-            if token.is_cancelled() {
-                said_stopping.await.ok();
             }
-            ended
         })
     }));
-    std::panic::set_hook(previous);
     runtime.shutdown_timeout(TEARDOWN);
 
-    let asked = token.is_cancelled();
-    let failure = match ran {
-        Err(_recorded_by_the_hook) => return Err(Failure::Panicked),
-        Ok(None) => Failure::Overran(grace),
-        Ok(Some(Err(e))) => Failure::Ended(e),
-        Ok(Some(Ok(value))) if asked => return Ok(value),
-        Ok(Some(Ok(_))) => Failure::Unasked,
-    };
-    error(name, Chain::new(&failure));
-    Err(failure)
-}
-
-fn panic_message(panic: &(dyn Any + Send)) -> &str {
-    panic
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("no message")
-}
-
-fn subscribed() -> bool {
-    !tracing::dispatcher::get_default(|d| d.is::<tracing::subscriber::NoSubscriber>())
-}
-
-#[cfg(windows)]
-fn error(service: &str, message: impl Display) {
-    scm::record(service, scm::Level::Error, message);
-}
-
-#[cfg(not(windows))]
-fn error(service: &str, message: impl Display) {
-    if subscribed() {
-        tracing::error!(%service, "{message}");
-    } else {
-        eprintln!("{service}: {message}");
+    match ran {
+        Err(panic) => Err(Failure::Panicked(PanicMessage::of(&*panic))),
+        Ok(None) => Err(Failure::Overran(grace)),
+        Ok(Some(Err(e))) => Err(Failure::Ended(e)),
+        Ok(Some(Ok(value))) if token.is_cancelled() => Ok(value),
+        Ok(Some(Ok(_))) => Err(Failure::Unasked),
     }
 }
 
@@ -512,7 +471,6 @@ impl Shared {
     fn ready(&self, status: Option<&str>) {
         self.started.cancel();
         if !self.readied.swap(true, Ordering::SeqCst) {
-            tracing::info!(under = self.manager.as_str(), "serving");
             self.tell.ready(status);
         } else if let Some(status) = status {
             self.tell.status(status);
@@ -634,6 +592,43 @@ impl std::fmt::Debug for Ready {
     }
 }
 
+/// What went wrong between the service and its manager without ending it, told
+/// to [`Daemon::on_fault`].
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Fault {
+    /// systemd was not told the service is ready, stopping or its status, so
+    /// it may time the service out.
+    #[error("could not notify systemd")]
+    Notify(#[source] std::io::Error),
+
+    /// The feeding has ended, so systemd will kill the service.
+    #[error("could not feed systemd's watchdog")]
+    Watchdog(#[source] std::io::Error),
+
+    /// This signal will not stop the service.
+    #[error("could not listen for {signal}")]
+    Signal {
+        signal: &'static str,
+        source: std::io::Error,
+    },
+}
+
+/// The text a panic was raised with.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct PanicMessage(String);
+
+impl PanicMessage {
+    fn of(panic: &(dyn Any + Send)) -> Option<Self> {
+        panic
+            .downcast_ref::<&str>()
+            .map(|text| text.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .map(Self)
+    }
+}
+
 /// How [`Daemon::run`] failed: the service ended unasked, badly or late, or
 /// could not run at all.
 #[derive(Debug, thiserror::Error)]
@@ -646,9 +641,10 @@ pub enum Failure {
     #[error("the service ended without being asked to stop")]
     Unasked,
 
-    /// `main` panicked; the hook logged where.
+    /// `main` panicked, with its message where that was text. Where it happened
+    /// is the panic hook's to say.
     #[error("the service panicked")]
-    Panicked,
+    Panicked(#[source] Option<PanicMessage>),
 
     /// `main` was still running its grace after the stop, and was dropped.
     #[error("the service did not end within its grace of {0:?} once stopped")]
@@ -666,12 +662,6 @@ pub enum Failure {
     /// started the service.
     #[error("the service control manager never started the service")]
     NeverStarted,
-}
-
-impl From<Failure> for ExitCode {
-    fn from(_: Failure) -> Self {
-        ExitCode::FAILURE
-    }
 }
 
 /// A directory or file of the service's that fails its check.
@@ -733,8 +723,20 @@ pub struct Held {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+    use wslib_error::Chain;
+
+    pub(crate) fn faults() -> (OnFault, Arc<Mutex<Vec<Fault>>>) {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let on_fault = Arc::new({
+            let told = told.clone();
+            move |fault| told.lock().unwrap().push(fault)
+        });
+        (on_fault, told)
+    }
 
     #[test]
     fn a_refusal_reads_refusing_the_path_because() {
@@ -746,7 +748,7 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct Told(Arc<std::sync::Mutex<Vec<String>>>);
+    struct Told(Arc<Mutex<Vec<String>>>);
 
     impl Tell for Told {
         fn ready(&self, status: Option<&str>) {
@@ -771,7 +773,6 @@ mod tests {
     ) -> Result<Value, Failure> {
         let told = told.clone();
         drive(
-            "widgets",
             GRACE,
             manager,
             Box::new(|stop| {
@@ -837,7 +838,6 @@ mod tests {
     #[test]
     fn an_error_main_returns_is_the_source_of_ended() {
         let ran = drive(
-            "widgets",
             GRACE,
             CancellationToken::new(),
             Box::new(|_stop| {
@@ -875,7 +875,17 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_is_a_failing_exit_code() {
-        assert_eq!(ExitCode::from(Failure::Unasked), ExitCode::FAILURE);
+    fn a_panics_text_is_the_source_of_panicked_and_a_payload_not_text_has_none() {
+        let told = Told::default();
+        let said = |main: fn()| {
+            let ran = driven(CancellationToken::new(), &told, async move |_stop| main());
+            Chain::new(&ran.expect_err("panicked")).to_string()
+        };
+        assert_eq!(said(|| panic!("boom")), "the service panicked: boom");
+        assert_eq!(
+            said(|| panic!("boom {}", std::hint::black_box(2))),
+            "the service panicked: boom 2"
+        );
+        assert_eq!(said(|| std::panic::panic_any(7)), "the service panicked");
     }
 }

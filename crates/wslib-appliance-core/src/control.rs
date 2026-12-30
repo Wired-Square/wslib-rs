@@ -21,6 +21,7 @@ use std::time::Duration;
 use axum::Router;
 use tokio_util::sync::CancellationToken;
 use wslib_appliance_types::Role;
+use wslib_service::Fault;
 
 /// How long an in-flight request has to finish once shutdown starts; it must
 /// stay inside the service manager's own stop deadline or the process is killed.
@@ -28,9 +29,20 @@ pub const GRACE: Duration = Duration::from_secs(10);
 
 /// The [`Daemon`](wslib_service::Daemon) to serve an appliance under, with a
 /// grace of 22 s that outlasts the listeners' drain and the registered tasks';
-/// a container's stop timeout or a launchd `ExitTimeOut` must exceed it.
+/// a container's stop timeout or a launchd `ExitTimeOut` must exceed it. It
+/// logs each [`Fault`]; the failure `run` returns is the app's to tell.
 pub fn daemon(name: &str) -> wslib_service::Daemon {
-    wslib_service::Daemon::new(name).grace(GRACE * 2 + Duration::from_secs(2))
+    wslib_service::Daemon::new(name)
+        .grace(GRACE * 2 + Duration::from_secs(2))
+        .on_fault(log_fault)
+}
+
+fn log_fault(fault: Fault) {
+    let error = std::error::Error::source(&fault);
+    match fault {
+        Fault::Signal { .. } => tracing::error!(error, "{fault}"),
+        _ => tracing::warn!(error, "{fault}"),
+    }
 }
 
 /// How many connections each control endpoint, the app socket and the hooks
@@ -542,6 +554,20 @@ fn clearing_stale_socket(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_daemons_fault_is_logged_with_its_cause() {
+        let logs = crate::logs(&[]);
+        crate::testing::captured(&logs, || {
+            log_fault(Fault::Notify(std::io::Error::other("no socket")));
+        });
+        let records = logs.ring().snapshot().records;
+        let [record] = &records[..] else {
+            panic!("one line: {records:?}");
+        };
+        assert_eq!(record.message, "could not notify systemd");
+        assert_eq!(record.fields, [("error".into(), "no socket".into())]);
+    }
 
     #[cfg(unix)]
     #[test]

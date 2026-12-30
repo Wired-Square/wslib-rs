@@ -19,7 +19,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use wslib_http_server::{Bounds, LocalSocket, PeerCredentials, serve_http, serve_local};
+use wslib_http_server::{
+    Bounds, LocalSocket, PeerCredentials, ServeError, Served, serve_http, serve_local,
+};
 
 fn app() -> Router {
     Router::new()
@@ -68,7 +70,7 @@ fn socket_in() -> (TempDir, PathBuf) {
 
 struct Serving {
     stop: CancellationToken,
-    served: JoinHandle<Result<(), wslib_http_server::ServeError>>,
+    served: JoinHandle<Result<Served, ServeError>>,
 }
 
 impl Serving {
@@ -78,13 +80,13 @@ impl Serving {
         Self { stop, served }
     }
 
-    async fn stopped(self) {
+    async fn stopped(self) -> Served {
         self.stop.cancel();
         tokio::time::timeout(PATIENT, self.served)
             .await
             .expect("stops once drained")
             .expect("did not panic")
-            .expect("served");
+            .expect("served")
     }
 }
 
@@ -191,8 +193,16 @@ async fn a_socket_nobody_answers_on_is_replaced() {
     let (_dir, path) = socket_in();
     drop(std::os::unix::net::UnixListener::bind(&path).expect("a stale socket"));
 
-    let _serving = Serving::on(bind(&path, Bounds::SERVING));
+    let socket = bind(&path, Bounds::SERVING);
+    assert!(socket.replaced_stale());
+    let _serving = Serving::on(socket);
     assert!(asked(&path, "/peer").await.starts_with("HTTP/1.1 200"));
+}
+
+#[tokio::test]
+async fn a_socket_bound_where_there_was_none_replaced_nothing() {
+    let (_dir, path) = socket_in();
+    assert!(!bind(&path, Bounds::SERVING).replaced_stale());
 }
 
 #[tokio::test]
@@ -325,12 +335,12 @@ async fn a_request_in_flight_at_the_stop_is_finished() {
     });
     tokio::time::sleep(BRIEF / 4).await;
 
-    serving.stopped().await;
+    assert_eq!(serving.stopped().await.open_at_grace, 0);
     assert!(asking.await.expect("did not panic").ends_with("done"));
 }
 
 #[tokio::test]
-async fn a_stalled_request_is_closed_at_the_grace_period() {
+async fn a_stalled_request_is_closed_at_the_grace_period_and_counted() {
     let (_dir, path) = socket_in();
     let serving = Serving::on(bind(
         &path,
@@ -346,7 +356,7 @@ async fn a_stalled_request_is_closed_at_the_grace_period() {
     tokio::time::sleep(BRIEF / 4).await;
 
     let stopping = tokio::time::Instant::now();
-    serving.stopped().await;
+    assert_eq!(serving.stopped().await.open_at_grace, 1);
     assert!(stopping.elapsed() >= BRIEF, "{:?}", stopping.elapsed());
     assert!(closed(&mut peer, PATIENT).await);
 }

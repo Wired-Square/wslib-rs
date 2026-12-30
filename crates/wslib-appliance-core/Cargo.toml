@@ -1,6 +1,6 @@
 [package]
 name = "wslib-appliance-core"
-version = "0.3.0"
+version = "0.4.0"
 description = "The router, the authority and the workers an appliance needs, beneath the backends that serve them behind a console, on their own TLS listener and as a desktop service."
 readme = "README.md"
 edition.workspace = true
@@ -51,10 +51,10 @@ wslib-file-atomic = { path = "../wslib-file-atomic", version = "0.2", registry =
 wslib-homeassistant = { path = "../wslib-homeassistant", version = "0.2", registry = "wired-square" }
 wslib-host = { path = "../wslib-host", version = "0.1.6", registry = "wired-square" }
 wslib-http-error = { path = "../wslib-http-error", version = "0.2", registry = "wired-square", default-features = false, features = ["axum"] }
-wslib-http-server = { path = "../wslib-http-server", version = "0.2", registry = "wired-square" }
+wslib-http-server = { path = "../wslib-http-server", version = "0.3", registry = "wired-square" }
 wslib-http-scaffold = { path = "../wslib-http-scaffold", version = "0.2", registry = "wired-square", default-features = false, features = ["server"] }
 wslib-secret = { path = "../wslib-secret", version = "0.1.1", registry = "wired-square" }
-wslib-service = { path = "../wslib-service", version = "0.2", registry = "wired-square" }
+wslib-service = { path = "../wslib-service", version = "0.3", registry = "wired-square" }
 wslib-telemetry = { path = "../wslib-telemetry", version = "0.1.9", registry = "wired-square", default-features = false, features = ["journald", "ring"] }
 wslib-tls = { path = "../wslib-tls", version = "0.4", registry = "wired-square" }
 

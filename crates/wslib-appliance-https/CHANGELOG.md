@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- **Breaking:** on wslib-appliance-core 0.4.0. `main` prints the `Failure` its daemon
+  returns, as the crate's example does.
+- The listeners' lines (listening, redirecting, an accept error, and
+  connections closed at the grace period, now with how many) come from the
+  target `wslib_appliance_https`, since wslib-http-server no longer logs.
+
 ## 0.3.0
 
 - On wslib-appliance-core 0.3.0.

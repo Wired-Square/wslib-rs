@@ -67,10 +67,7 @@ where
     let running = server.serve(io).await.map_err(Box::new)?;
     match running.waiting().await.map_err(joined)? {
         QuitReason::JoinError(e) => Err(joined(e)),
-        reason => {
-            tracing::debug!(?reason, "MCP stdio server finished");
-            Ok(())
-        }
+        _ => Ok(()),
     }
 }
 

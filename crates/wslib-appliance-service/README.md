@@ -24,9 +24,9 @@ onboarding. A request may do what its endpoint's ceiling allows.
 
 This crate installs no rustls provider. Install one before
 `daemon(..).run`, or `serve_local` refuses with
-`ServeError::NoCryptoProvider`: the service logs that sentence and exits in
-failure, and a service manager set to restart on failure keeps restarting
-it. In `main`, before the daemon:
+`ServeError::NoCryptoProvider`: `run` returns it in its `Failure`, for `main`
+to log and exit on, and a service manager set to restart on failure keeps
+restarting it. In `main`, before the daemon:
 
 ```rust
 let _ = rustls::crypto::ring::default_provider().install_default();

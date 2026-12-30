@@ -9,7 +9,7 @@ use axum::routing::get;
 use support::{BRIEF, PATIENT, closed, dial, exchange, listener};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
-use wslib_http_server::{Bounds, Listener, serve_http};
+use wslib_http_server::{Bounds, Listener, ServeError, Served, serve_http};
 
 fn app() -> Router {
     Router::new()
@@ -32,7 +32,7 @@ async fn serving(
 ) -> (
     SocketAddr,
     CancellationToken,
-    tokio::task::JoinHandle<Result<(), wslib_http_server::ServeError>>,
+    tokio::task::JoinHandle<Result<Served, ServeError>>,
 ) {
     let listener = listener(bounds).await;
     let address = listener.local_addr();
@@ -60,15 +60,16 @@ async fn a_request_in_flight_at_the_stop_is_finished() {
 
     let answer = asking.await.expect("did not panic").expect("an answer");
     assert!(answer.ends_with("done"), "{answer}");
-    tokio::time::timeout(PATIENT, served)
+    let served = tokio::time::timeout(PATIENT, served)
         .await
         .expect("stops once drained")
         .expect("did not panic")
         .expect("served");
+    assert_eq!(served.open_at_grace, 0);
 }
 
 #[tokio::test]
-async fn a_stalled_request_is_closed_at_the_grace_period() {
+async fn a_stalled_request_is_closed_at_the_grace_period_and_counted() {
     let (address, stop, served) = serving(Bounds {
         grace: BRIEF,
         ..Bounds::SERVING
@@ -82,11 +83,12 @@ async fn a_stalled_request_is_closed_at_the_grace_period() {
 
     let stopped = tokio::time::Instant::now();
     stop.cancel();
-    tokio::time::timeout(PATIENT, served)
+    let served = tokio::time::timeout(PATIENT, served)
         .await
         .expect("stops at the grace period")
         .expect("did not panic")
         .expect("served");
+    assert_eq!(served.open_at_grace, 1);
     assert!(stopped.elapsed() >= BRIEF, "{:?}", stopped.elapsed());
     assert!(closed(&mut peer, PATIENT).await);
 }

@@ -410,9 +410,10 @@ async fn a_connection_still_busy_at_the_grace_period_after_a_renew_is_closed() {
     assert!(answer.ends_with("hello"), "{answer}");
 
     stop.cancel();
-    timeout(PATIENT, serving)
+    let served = timeout(PATIENT, serving)
         .await
         .expect("stops")
         .expect("joined")
         .expect("served");
+    assert_eq!(served.open_at_grace, 0, "closed before the stop");
 }

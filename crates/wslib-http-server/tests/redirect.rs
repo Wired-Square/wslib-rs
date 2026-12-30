@@ -3,7 +3,8 @@ mod support;
 use std::net::SocketAddr;
 
 use axum::Router;
-use support::{BRIEF, PATIENT, Pair, closed, dial, exchange, listener};
+use axum::routing::get;
+use support::{BRIEF, PATIENT, Pair, closed, dial, dial_tls, exchange, listener};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -109,6 +110,47 @@ async fn the_stop_drains_both_listeners() {
         .expect("did not panic")
         .expect("served");
     assert!(closed(&mut held, PATIENT).await);
+}
+
+#[tokio::test]
+async fn https_counts_what_both_listeners_closed_at_the_grace_period() {
+    let bounds = Bounds {
+        grace: BRIEF,
+        ..Bounds::SERVING
+    };
+    let pair = Pair::new();
+    let https = Https::new(listener(bounds).await, Tls::new(pair.server_config()));
+    let redirect = listener(bounds).await;
+    let mut stalled = dial(redirect.local_addr()).await;
+    stalled
+        .write_all(b"GET / HTTP/1.1\r\n")
+        .await
+        .expect("half a head");
+    let address = (std::net::Ipv4Addr::LOCALHOST, *https.port().borrow()).into();
+    let stop = CancellationToken::new();
+    let router = Router::new().route("/", get(std::future::pending::<()>));
+    let serving = tokio::spawn(
+        https
+            .redirect_from(redirect)
+            .serve(router, stop.clone().cancelled_owned()),
+    );
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let mut peer = dial_tls(address, &pair.cert, &[b"http/1.1"]).await;
+        peer.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .expect("a request");
+        held.push(peer);
+    }
+    tokio::time::sleep(BRIEF / 4).await;
+
+    stop.cancel();
+    let served = tokio::time::timeout(PATIENT, serving)
+        .await
+        .expect("stops at the grace period")
+        .expect("did not panic")
+        .expect("served");
+    assert_eq!(served.open_at_grace, 3);
 }
 
 #[tokio::test]

@@ -1,56 +1,35 @@
-//! A binary of its own, because it swaps the process's panic hook and installs
-//! the global subscriber.
+//! A binary of its own, because it swaps the process's panic hook.
 #![cfg(unix)]
 
-use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::error::Error;
+use std::sync::Mutex;
 
-use wslib_service::{Daemon, Failure};
+use wslib_service::{Daemon, Failure, PanicMessage};
 
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-fn boom() -> io::Result<()> {
+fn boom() -> std::io::Result<()> {
     panic!("boom")
 }
 
 #[test]
-fn a_panic_is_logged_with_where_and_the_previous_hook_is_back_once_run_returns() {
-    let captured = Captured::default();
-    let writer = captured.clone();
-    wslib_telemetry::Telemetry::new("info")
-        .writer(move || writer.clone())
-        .init();
-    static PREVIOUS_CALLED: AtomicBool = AtomicBool::new(false);
-    std::panic::set_hook(Box::new(|_| PREVIOUS_CALLED.store(true, Ordering::SeqCst)));
+fn the_apps_panic_hook_is_left_in_place_and_the_failure_carries_the_panics_text() {
+    static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    std::panic::set_hook(Box::new(|panic| {
+        HEARD.lock().unwrap().push(panic.to_string());
+    }));
 
-    let ran = Daemon::new("widgets").run(|_stop| async { boom() });
-    assert!(matches!(ran, Err(Failure::Panicked)), "{ran:?}");
-    assert!(
-        !PREVIOUS_CALLED.load(Ordering::SeqCst),
-        "replaced while main ran"
-    );
-    let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-    assert!(
-        logged.contains("a thread of the service panicked at ")
-            && logged.contains("panic_hook.rs")
-            && logged.contains(": boom")
-            && logged.contains("service=widgets"),
-        "{logged}"
-    );
-
+    let failure = Daemon::new("widgets")
+        .run(|_stop| async { boom() })
+        .expect_err("panicked");
+    assert!(matches!(failure, Failure::Panicked(_)), "{failure:?}");
+    let text = failure.source().expect("the panic's text");
+    assert!(text.is::<PanicMessage>());
+    assert_eq!(text.to_string(), "boom");
     std::panic::catch_unwind(|| panic!("after")).unwrap_err();
-    assert!(PREVIOUS_CALLED.load(Ordering::SeqCst), "restored");
+
+    let heard = HEARD.lock().unwrap();
+    assert!(
+        matches!(&heard[..], [main, after]
+            if main.contains("panic_hook.rs") && main.ends_with("boom") && after.ends_with("after")),
+        "{heard:?}"
+    );
 }

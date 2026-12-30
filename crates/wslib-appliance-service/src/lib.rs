@@ -18,7 +18,16 @@
 //!                 .await?;
 //!             Ok::<_, LocalError>(())
 //!         })
-//!         .map_or_else(std::process::ExitCode::from, |()| std::process::ExitCode::SUCCESS)
+//!         .map_or_else(
+//!             |failure| {
+//!                 let failure = wslib_error::Chain::new(&failure);
+//!                 // launchd and Windows keep no stderr by default.
+//!                 tracing::error!("{failure}");
+//!                 eprintln!("myappliance: {failure}");
+//!                 std::process::ExitCode::FAILURE
+//!             },
+//!             |()| std::process::ExitCode::SUCCESS,
+//!         )
 //! }
 //! ```
 //!
@@ -54,7 +63,7 @@ pub use wslib_appliance_core::{
 /// The [`Daemon`] to run [`Service::serve_local`] under, whose grace outlasts
 /// the endpoints' own, so theirs ends the drain.
 pub fn daemon(name: &str) -> Daemon {
-    Daemon::new(name).grace(backend::GRACE + Duration::from_secs(2))
+    wslib_appliance_core::daemon(name).grace(backend::GRACE + Duration::from_secs(2))
 }
 
 /// A ring capturing the family's crates and `crates`, and its subscriber,

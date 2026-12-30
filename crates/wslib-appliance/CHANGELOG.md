@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Pins `wslib-appliance-core`, `-https`, `-server` and `-service` at 0.4.0,
+  and `-backup` at 0.5.0. An app now prints the `Failure` its daemon returns:
+  see wslib-service 0.3.0.
+
 ## 0.3.0
 
 - Pins `wslib-appliance-core`, `-https`, `-server`, `-service`, `-store`,

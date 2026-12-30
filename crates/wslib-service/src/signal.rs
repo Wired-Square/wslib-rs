@@ -1,80 +1,70 @@
 //! **A registration that fails does not stop the service.** One that refuses
 //! to start because it could not install a signal handler is worse than one
-//! that has to be killed to stop, so that half logs and waits forever.
+//! that has to be killed to stop, so that half tells the app and waits forever.
 
 use std::future::Future;
+use std::io;
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Signal {
-    #[cfg(unix)]
-    Terminate,
-    #[cfg(unix)]
-    Interrupt,
-    #[cfg(windows)]
-    CtrlC,
-}
-
-impl Signal {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            #[cfg(unix)]
-            Signal::Terminate => "SIGTERM",
-            #[cfg(unix)]
-            Signal::Interrupt => "SIGINT",
-            #[cfg(windows)]
-            Signal::CtrlC => "Ctrl-C",
-        }
-    }
-}
+use crate::{Fault, OnFault};
 
 /// Both handlers are registered at the call, not at the first poll.
 #[cfg(unix)]
-pub(crate) fn stop_signal() -> impl Future<Output = Signal> + Send + 'static {
+pub(crate) fn stop_signal(on_fault: OnFault) -> impl Future<Output = ()> + Send + 'static {
     use tokio::signal::unix::{SignalKind, signal};
 
-    let terminate = wait_for(Signal::Terminate, signal(SignalKind::terminate()));
-    let interrupt = wait_for(Signal::Interrupt, signal(SignalKind::interrupt()));
+    let terminate = signal(SignalKind::terminate());
+    let interrupt = signal(SignalKind::interrupt());
     async move {
         tokio::select! {
-            which = terminate => which,
-            which = interrupt => which,
+            _ = async { registered("SIGTERM", terminate, &on_fault).await.recv().await } => {}
+            _ = async { registered("SIGINT", interrupt, &on_fault).await.recv().await } => {}
         }
-    }
-}
-
-#[cfg(unix)]
-async fn wait_for(
-    which: Signal,
-    registered: std::io::Result<tokio::signal::unix::Signal>,
-) -> Signal {
-    match registered {
-        Ok(mut signal) => {
-            signal.recv().await;
-            which
-        }
-        Err(e) => registration_failed(which, e).await,
     }
 }
 
 #[cfg(windows)]
-pub(crate) fn stop_signal() -> impl Future<Output = Signal> + Send + 'static {
-    let registered = tokio::signal::windows::ctrl_c();
+pub(crate) fn stop_signal(on_fault: OnFault) -> impl Future<Output = ()> + Send + 'static {
+    let ctrl_c = tokio::signal::windows::ctrl_c();
     async move {
-        match registered {
-            Ok(mut ctrl_c) => {
-                ctrl_c.recv().await;
-                Signal::CtrlC
-            }
-            Err(e) => registration_failed(Signal::CtrlC, e).await,
+        registered("Ctrl-C", ctrl_c, &on_fault).await.recv().await;
+    }
+}
+
+async fn registered<S>(signal: &'static str, handler: io::Result<S>, on_fault: &OnFault) -> S {
+    match handler {
+        Ok(handler) => handler,
+        Err(source) => {
+            on_fault(Fault::Signal { signal, source });
+            std::future::pending().await
         }
     }
 }
 
-async fn registration_failed(which: Signal, e: std::io::Error) -> Signal {
-    tracing::error!(
-        signal = which.as_str(),
-        error = &e as &dyn std::error::Error,
-        "could not listen for a signal"
-    );
-    std::future::pending().await
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::tests::faults;
+
+    #[tokio::test]
+    async fn a_signal_that_cannot_be_listened_for_is_a_fault_and_stops_nothing() {
+        let (on_fault, told) = faults();
+        let refused: io::Result<()> = Err(io::ErrorKind::PermissionDenied.into());
+        let waiting = registered("SIGTERM", refused, &on_fault);
+        let waited = tokio::time::timeout(Duration::from_millis(20), waiting).await;
+        assert!(waited.is_err(), "waits forever");
+
+        let told = told.lock().unwrap();
+        let [fault @ Fault::Signal { .. }] = &told[..] else {
+            panic!("one signal: {told:?}");
+        };
+        assert_eq!(fault.to_string(), "could not listen for SIGTERM");
+        let source = fault.source().and_then(|e| e.downcast_ref::<io::Error>());
+        assert_eq!(
+            source.expect("the io::Error").kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
 }

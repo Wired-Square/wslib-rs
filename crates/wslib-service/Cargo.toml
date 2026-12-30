@@ -1,6 +1,6 @@
 [package]
 name = "wslib-service"
-version = "0.2.1"
+version = "0.3.0"
 description = "A background service on launchd, systemd or the Windows service control manager from one call, and its private state and log."
 readme = "README.md"
 edition.workspace = true
@@ -16,11 +16,9 @@ publish = ["wired-square"]
 testing = []
 
 [dependencies]
-wslib-error = { path = "../wslib-error", version = "0.1", registry = "wired-square" }
 thiserror = "2.0.8"
 tokio = { version = "1.53.3", default-features = false, features = ["macros", "rt-multi-thread", "signal", "time"] }
 tokio-util = { version = "0.7.19", default-features = false }
-tracing = "0.1.41"
 
 # The installer's layout checked: the process's uid, and opening the log
 # without following a link.
@@ -34,6 +32,7 @@ wslib-systemd-notify = { version = "0.1.1", path = "../wslib-systemd-notify", re
 # preshutdown timeout; the log file's and the state directory's owner and DACL.
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
+wslib-error = { path = "../wslib-error", version = "0.1", registry = "wired-square" }
 wslib-file-atomic = { version = "0.2", path = "../wslib-file-atomic", registry = "wired-square" }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
@@ -49,6 +48,8 @@ windows-sys = { version = "0.61.2", features = [
 
 [dev-dependencies]
 tokio = { version = "1.53.3", features = ["macros", "rt", "time"] }
+tracing = "0.1.41"
+wslib-error = { path = "../wslib-error", version = "0.1", registry = "wired-square" }
 wslib-telemetry = { version = "0.1.9", path = "../wslib-telemetry", registry = "wired-square", default-features = false, features = ["setup-core"] }
 
 # The DACL read-backs.

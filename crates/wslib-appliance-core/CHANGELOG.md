@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0
+
+- **Breaking:** on wslib-service 0.3 and wslib-http-server 0.3, whose types
+  `daemon` and `tls` return. The daemon no longer logs or prints how its
+  `main` failed, and its `Failure` no longer converts to an `ExitCode`: print
+  `wslib_error::Chain::new(&failure)` and return `ExitCode::FAILURE`.
+- `daemon` logs what the service manager could not be told or asked, which
+  wslib-service logged. The lines come from the target
+  `wslib_appliance_core`, and can be replaced with `Daemon::on_fault`.
+- The daemon's lines on serving and stopping are gone, and so is its line for
+  a panic; the process's own panic hook says where one happened.
+
 ## 0.3.0
 
 - `backend::load_or_mint` returns a `tls::Started`: the `tls` it returned

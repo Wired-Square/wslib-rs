@@ -8,13 +8,30 @@ need.
 use std::process::ExitCode;
 use std::time::Duration;
 
+use wslib_error::Chain;
+
 fn main() -> ExitCode {
-    wslib_service::Daemon::new("widgets")
+    let ran = wslib_service::Daemon::new("widgets")
         .grace(Duration::from_secs(15))
-        .run(|stop| async move { serve(stop).await })
-        .map_or_else(ExitCode::from, |()| ExitCode::SUCCESS)
+        .on_fault(|fault| tracing::warn!("{}", Chain::new(&fault)))
+        .run(|stop| async move { serve(stop).await });
+    match ran {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            eprintln!("widgets: {}", Chain::new(&failure));
+            ExitCode::FAILURE
+        }
+    }
 }
 ```
+
+**The crate logs and prints nothing**, but for the Application event log under
+the service control manager. A failure the app does not tell is a silent exit.
+`{failure}` alone says only its own layer, such as "the service ended in
+error"; `wslib_error::Chain` writes the causes too. Where stderr goes nowhere,
+as under a launchd job that names no file for it, log the failure as well:
+`tracing::error!("{}", Chain::new(&failure))`, through the subscriber `main`
+installed.
 
 ## What's here
 
@@ -22,25 +39,35 @@ fn main() -> ExitCode {
   own, the one `#[tokio::main]` builds, so call it from a plain `fn main`. It
   hands `main` a `Stop` and returns what `main` returned. **Ending once
   stopped is `Ok`; ending unasked, an error or a panic, or overrunning the
-  grace is a `Failure`**, so the service manager restarts it. `Failure`
-  converts to a failing `ExitCode`. The runtime is torn down, at most 1 s,
-  before `run` returns, so a process can re-execute itself after.
+  grace is a `Failure`**, so exit with a failing code and the service manager
+  restarts it. The runtime is torn down, at most 1 s, before `run` returns, so
+  a process can re-execute itself after.
+- **`Failure`** carries its cause through `source()`. `main`'s error is
+  anything that converts into `Box<dyn Error + Send + Sync>`, kept typed under
+  `Failure::Ended`. `Failure::Panicked` holds the panic's text, if it was
+  text. The process's panic hook is left alone, so the default one still
+  prints where a panic happened, on any thread.
+- **`Daemon::on_fault`** takes a callback told each `Fault`, what went wrong
+  with the service manager without ending the service: `Notify`, systemd was
+  not told something; `Watchdog`, it is no longer fed, so systemd will kill
+  the service; `Signal`, that signal will not stop it. Without a callback
+  nobody hears. One can come before `main` is called, so before a subscriber
+  that `main` installs.
 - **The first poll of `Stop` means ready**, on every platform: running to the
   service control manager, `READY=1` to systemd. Poll it only once serving,
   or take `stop.ready()` and call `Ready::send(Some("status"))` yourself,
   which sends `READY=1` and `STATUS=` in one datagram, once; `Ready::status`
   updates `STATUS=` after. Take `stop.ready()` before handing the `Stop` down
-  to a library: taking it later cannot undo a ready the first poll sent. `Stop::manager()` says which `Manager` ran it, and
-  ready logs one `info` line naming it.
+  to a library: taking it later cannot undo a ready the first poll sent. `Stop::manager()` says which `Manager` ran it.
 - **How it stops is the manager's.** Under the service control manager, a
-  stop, preshutdown or shutdown control, logged by name, with checkpoints
-  while starting and stopping. On Windows outside it, Ctrl-C in the console.
+  stop, preshutdown or shutdown control, with checkpoints while starting and
+  stopping. On Windows outside it, Ctrl-C in the console.
   Under systemd (`$NOTIFY_SOCKET` on Linux), `SIGTERM`, answered with
   `STOPPING=1` and `EXTEND_TIMEOUT_USEC` in one datagram, so a test expecting
   a bare `STOPPING=1` needs updating. systemd is Linux-only here: unlike
   `wslib-systemd-notify`, which sends on any unix with `$NOTIFY_SOCKET`, `run`
   tells nothing off Linux. Elsewhere, as under launchd, `SIGTERM` or
-  `SIGINT`. The signal is logged at `info`.
+  `SIGINT`.
 - **`Stop::token()`** is cancelled at the stop. Cancelling it yourself is a
   stop of your own: a success, under the same grace, reported as stopping to
   the service control manager and as nothing to systemd, so a process that
@@ -57,19 +84,14 @@ fn main() -> ExitCode {
 - **The systemd watchdog** is fed from a task of its own from the start of
   `run` until `main` returns, so it shows the runtime is alive, not that the
   service serves. `$NOTIFY_SOCKET` and `$WATCHDOG_USEC` are left set.
-- **An error, a panic, ending unasked or overrunning is logged** through
-  `tracing`, or to stderr before a subscriber is installed; an error with each
-  cause its `source()` gives. `main`'s error is anything that converts into
-  `Box<dyn Error + Send + Sync>`, kept typed as the source of
-  `Failure::Ended`. On Windows an error or a panic also goes to the
-  Application event log under the service's name, registered as its event
-  source on first start. While `main` runs the panic hook logs where a panic
-  happened; the previous hook is restored once it returns. It is replaced, not
-  chained, so install a hook of your own inside `main`.
 - **Under the service control manager, a failure is a service-specific exit
   code of 1.** The installer sets what follows: `sc failure <name> reset=
-  86400 actions= restart/5000` and `sc failureflag <name> 1`. A start that
-  finds no failure actions logs a warning.
+  86400 actions= restart/5000` and `sc failureflag <name> 1`. A service there
+  has no stderr, so the Application event log gets, under the service's name,
+  the failure with its causes, a panic on any thread, and a warning for each
+  thing a start could not set up, or for failure actions nobody set. The name
+  is registered as an event source on first start. In a console nothing is
+  written there.
 - **Feature `testing`**: `testing::stop()` gives a `Stop` under
   `Manager::Detached` and a `Recorder`, for a consumer's tests in any Tokio
   runtime, without `Daemon::run`. `Recorder::stop()` is the manager's stop;

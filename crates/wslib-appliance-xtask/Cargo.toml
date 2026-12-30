@@ -1,6 +1,6 @@
 [package]
 name = "wslib-appliance-xtask"
-version = "0.2.13"
+version = "0.2.14"
 description = "Renders a product's packaging scaffolding from appliance.toml, stands in for a console in development, and signs app archives."
 readme = "README.md"
 edition.workspace = true
@@ -51,4 +51,4 @@ wslib-appliance-config = { path = "../wslib-appliance-config", version = "0.3", 
 rcgen = { version = "0.14.10", default-features = false }
 rustls = { version = "0.23.27", default-features = false, features = ["ring"] }
 tokio = { version = "1.53.3", features = ["io-util", "macros"] }
-wslib-appliance-server = { path = "../wslib-appliance-server", version = "0.3", registry = "wired-square", features = ["testing"] }
+wslib-appliance-server = { path = "../wslib-appliance-server", version = "0.4", registry = "wired-square", features = ["testing"] }

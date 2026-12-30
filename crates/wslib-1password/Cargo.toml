@@ -1,6 +1,6 @@
 [package]
 name = "wslib-1password"
-version = "0.2.0"
+version = "0.2.1"
 description = "The 1Password CLI, typed: sign-in, accounts, vaults, items and documents byte for byte, op:// references and inject, with op's failures as errors and a fake op for tests."
 readme = "README.md"
 edition.workspace = true
@@ -19,7 +19,6 @@ tokio = ["dep:tokio"]
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.120"
 tempfile = "3.10"
-tracing = "0.1.41"
 wslib-secret = { path = "../wslib-secret", version = "0.1.1", registry = "wired-square", features = ["serde"] }
 tokio = { version = "1.37", default-features = false, features = ["rt"], optional = true }
 
@@ -28,8 +27,4 @@ tokio = { version = "1.37", features = ["macros", "rt"] }
 
 [[test]]
 name = "op"
-required-features = ["testing"]
-
-[[test]]
-name = "logging"
 required-features = ["testing"]

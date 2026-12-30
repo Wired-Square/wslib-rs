@@ -1,6 +1,5 @@
 use std::fmt;
 use std::io::Write;
-use std::time::Instant;
 
 use serde::de::DeserializeOwned;
 use wslib_secret::Secret;
@@ -435,14 +434,8 @@ fn values(fields: &[Assignment]) -> Vec<&str> {
 }
 
 fn checked(runner: &impl Runner, call: Call, secrets: &[&str]) -> Result<Output, Error> {
-    let start = Instant::now();
-    let out = runner.run(&call);
-    let elapsed = start.elapsed();
-    let mut out = out.inspect_err(|e| {
-        tracing::warn!(command = %call, error = e as &dyn std::error::Error, ?elapsed, "op did not run");
-    })?;
+    let mut out = runner.run(&call)?;
     if out.success() {
-        tracing::debug!(command = %call, ?elapsed, "op");
         return Ok(out);
     }
     if !secrets.is_empty() {
@@ -451,7 +444,6 @@ fn checked(runner: &impl Runner, call: Call, secrets: &[&str]) -> Result<Output,
             out.stderr = out.stderr.replace(secret, "<redacted>");
         }
     }
-    tracing::warn!(command = %call, code = ?out.code, stderr = out.stderr.trim(), ?elapsed, "op failed");
     Err(map_cli_error(&out))
 }
 

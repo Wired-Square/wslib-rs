@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- The crate no longer logs, and `tracing` is gone. A failure is the returned
+  `Error`, with `op`'s message in it. To log or time every call, wrap the
+  runner: `Call` prints its command line redacted, but an `Output`'s stderr
+  can still echo a secret.
+
 ## 0.2.0
 
 - `Runner::run` answers the crate's `Error`: `CliNotFound` for no `op`,

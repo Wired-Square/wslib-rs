@@ -2,7 +2,6 @@ wslib-telemetry  # the consumer's own tool
 wslib-cli  # exit::fail renders its own command's failure
 wslib-build-id  # prints cargo: directives for the build script that calls it
 # Debt: each comes off when its last tracing call or print goes.
-wslib-1password
 wslib-db-sqlite
 wslib-framelink
 wslib-http-error

@@ -33,7 +33,7 @@ fn a_sigterm_sent_while_starting_stops_the_service_once_it_is_listening() {
         log_file: dir.join("test.log"),
     };
 
-    let listening_when_stopped = wslib_appliance_service::daemon("stop-signal")
+    let listening_when_stopped = wslib_appliance_service::daemon("stop-signal", drop)
         .run(|stop| async move {
             let sent = std::process::Command::new("kill")
                 .args(["-TERM", &std::process::id().to_string()])
@@ -44,7 +44,7 @@ fn a_sigterm_sent_while_starting_stops_the_service_once_it_is_listening() {
             let store = bootstrap.open_store(None).await?;
             let socket = bootstrap.endpoints[0].path.clone();
             let mut listening_when_stopped = false;
-            Service::new(store, Branding::unbranded(), "0.0.0", logs(&[]))
+            Service::new(store, Branding::unbranded(), "0.0.0", logs(&[]), drop)
                 .serve_local(&bootstrap, async {
                     stop.await;
                     listening_when_stopped = socket.exists();

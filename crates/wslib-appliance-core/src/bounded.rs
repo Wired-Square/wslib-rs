@@ -19,10 +19,13 @@ use axum_server::{AddrListener, Address, Handle};
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 use hyper_util::server::conn::auto::{Builder, Http1Builder};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Sleep;
 use tokio_util::sync::CancellationToken;
+use wslib_http_server::AcceptError;
+
+use crate::notice::{Notice, Notices};
 
 /// Hold a connection's http/1.1 request head, and the wait for its next one, to
 /// `head`. **A hyper timeout without a timer panics the connection task**, so
@@ -43,20 +46,66 @@ pub async fn until_stopped<A: Address>(
     handle: Handle<A>,
     stop: CancellationToken,
     grace: Duration,
+    notices: &Notices,
 ) -> io::Result<()> {
     tokio::pin!(serving);
     tokio::select! {
         served = &mut serving => return served,
         () = stop.cancelled() => {}
     }
-    let stopping = tokio::time::Instant::now();
-    handle.graceful_shutdown(Some(grace));
-    let served = serving.await;
-    // The server reports no count of what it closed, only the time taken.
-    if stopping.elapsed() >= grace {
-        tracing::warn!(?grace, "closed connections still open at the grace period");
+    // With no deadline of the server's own: it would close them uncounted.
+    handle.graceful_shutdown(None);
+    if let Ok(served) = tokio::time::timeout(grace, &mut serving).await {
+        return served;
     }
-    served
+    let connections = handle.connection_count();
+    handle.shutdown();
+    notices.tell(Notice::OpenAtGrace { connections, grace });
+    Ok(())
+}
+
+const BACKOFF: Duration = Duration::from_secs(1);
+
+/// The next connection `poll` accepts, waiting [`BACKOFF`] after a failure that
+/// is the listener's, such as running out of descriptors, not the peer's.
+pub async fn accepted<T>(
+    notices: &Notices,
+    mut poll: impl FnMut(&mut Context<'_>) -> Poll<io::Result<T>>,
+) -> T {
+    use io::ErrorKind::{ConnectionAborted, ConnectionRefused, ConnectionReset};
+    loop {
+        match std::future::poll_fn(&mut poll).await {
+            Ok(connection) => return connection,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ConnectionRefused | ConnectionAborted | ConnectionReset
+                ) => {}
+            Err(e) => {
+                notices.tell(Notice::Accept(AcceptError::Accept(e)));
+                tokio::time::sleep(BACKOFF).await;
+            }
+        }
+    }
+}
+
+/// A TCP listener that tells the app when it cannot accept.
+pub struct Tcp {
+    pub listener: TcpListener,
+    pub notices: Notices,
+}
+
+impl Listener for Tcp {
+    type Io = TcpStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (TcpStream, SocketAddr) {
+        accepted(&self.notices, |cx| self.listener.poll_accept(cx)).await
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
 }
 
 /// An address `L` reports, the peer's or its own, carrying the permits the
@@ -87,8 +136,8 @@ where
 }
 
 /// The peer's address, as `ConnectInfo<SocketAddr>` hands it to a handler.
-impl axum::extract::connect_info::Connected<Bounded<TcpListener>> for SocketAddr {
-    fn connect_info(peer: Bounded<TcpListener>) -> Self {
+impl axum::extract::connect_info::Connected<Bounded<Tcp>> for SocketAddr {
+    fn connect_info(peer: Bounded<Tcp>) -> Self {
         peer.address
     }
 }
@@ -317,8 +366,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Permitted<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Severity;
+    use crate::testing::Told;
     use std::net::Ipv4Addr;
-    use tokio::net::TcpStream;
 
     async fn holding_one() -> BoundedListener<TcpListener> {
         let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -422,13 +472,37 @@ mod tests {
             .expect("accept");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_listener_out_of_descriptors_is_told_and_backs_off_and_a_peers_reset_is_not() {
+        let told = Told::default();
+        let mut failures = [
+            io::Error::other("no descriptors"),
+            io::ErrorKind::ConnectionReset.into(),
+        ]
+        .into_iter();
+        let began = tokio::time::Instant::now();
+        let connection = accepted(&told.notices(), |_| {
+            Poll::Ready(failures.next().map_or(Ok("a peer"), Err))
+        })
+        .await;
+
+        assert_eq!(connection, "a peer");
+        assert_eq!(began.elapsed(), BACKOFF);
+        let told = told.take();
+        let [notice @ Notice::Accept(AcceptError::Accept(_))] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(notice.severity(), Severity::Error);
+        let source = std::error::Error::source(notice).expect("a cause");
+        assert_eq!(source.to_string(), "no descriptors");
+    }
+
     #[tokio::test]
     async fn a_stalled_request_holds_the_stop_for_the_grace_and_is_closed_saying_so() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         const BRIEF: Duration = Duration::from_millis(200);
 
-        let logs = crate::logs(&[]).ring().clone();
-        let _logging = tracing::subscriber::set_default(logs.subscriber());
+        let told = Told::default();
         let listener = holding_one().await;
         let local = listener.local_addr().expect("a local address");
         let handle = Handle::<Bounded<TcpListener>>::new();
@@ -436,12 +510,11 @@ mod tests {
         let stalls =
             axum::Router::new().route("/stalled", axum::routing::get(std::future::pending::<()>));
         let stop = CancellationToken::new();
-        let serving = tokio::spawn(until_stopped(
-            server.serve(stalls.into_make_service()),
-            handle,
-            stop.clone(),
-            BRIEF,
-        ));
+        let serving = tokio::spawn({
+            let (stop, notices) = (stop.clone(), told.notices());
+            let serving = server.serve(stalls.into_make_service());
+            async move { until_stopped(serving, handle, stop, BRIEF, &notices).await }
+        });
 
         let mut peer = TcpStream::connect(local).await.expect("connect");
         peer.write_all(b"GET /stalled HTTP/1.1\r\nHost: box\r\n\r\n")
@@ -461,12 +534,17 @@ mod tests {
             .await
             .expect("the stalled connection is closed")
             .expect("reads");
-        let records = logs.snapshot().records;
+        let told = told.take();
         assert!(
-            records
-                .iter()
-                .any(|r| r.message == "closed connections still open at the grace period"),
-            "{records:?}"
+            matches!(
+                &told[..],
+                [Notice::OpenAtGrace {
+                    connections: 1,
+                    grace: BRIEF
+                }]
+            ),
+            "{told:?}"
         );
+        assert_eq!(told[0].severity(), Severity::Warning);
     }
 }

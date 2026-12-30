@@ -36,6 +36,43 @@ async fn a_handler_is_told_the_address_its_request_came_from() {
     assert_eq!(body_bytes(response).await, "fd7a:115c:a1e0::9");
 }
 
+#[tokio::test]
+async fn a_failure_over_tls_or_the_control_socket_is_one_notice_and_keeps_its_cause_here() {
+    let failing = get(async || {
+        crate::ApiError::unavailable("reach the hub", std::io::Error::other("s3cr3t"))
+    });
+    let app = Harness::builder()
+        .api(Router::new().route("/fail", failing))
+        .build()
+        .await;
+    let address = app.serve_tls().await;
+    app.notices();
+    let is_one_failure = || {
+        let told = app.notices();
+        let [notice @ crate::Notice::RequestFailed(_)] = &told[..] else {
+            panic!("{told:?}");
+        };
+        let cause = std::error::Error::source(notice).expect("a cause");
+        assert_eq!(cause.to_string(), "s3cr3t");
+    };
+
+    let request = axum::http::Request::get("https://box/api/fail")
+        .body(())
+        .expect("a request");
+    let answered = over_h2(&app, address, request).await;
+    assert_eq!(answered.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!format!("{answered:?}").contains("s3cr3t"));
+    let mut body = answered.into_body();
+    let said = body.data().await.expect("a frame").expect("bytes");
+    assert_eq!(&said[..], br#"{"error":"could not reach the hub"}"#);
+    is_one_failure();
+
+    let answered = app.get("/api/fail").local().send().await;
+    assert_eq!(answered.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!body_text(answered).await.contains("s3cr3t"));
+    is_one_failure();
+}
+
 /// An installed pair reaches the listener already serving, h2 and all, and
 /// a connection open on the old one is closed.
 #[tokio::test]

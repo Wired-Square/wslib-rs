@@ -21,6 +21,10 @@ sessions, sign-in, your own password and the first account. Most of it is
   bootstrap's `browser_onboarding` is on; otherwise its first account is
   made over the control socket.
 
+`Server::new` and `daemon` take a callback, which is handed a `Notice` for
+each thing that happens outside an answer; the example in `Notice`'s docs logs
+every one.
+
 ## Sessions and second factors
 
 `POST` and `DELETE /api/session` sign in and out with an `HttpOnly`,
@@ -63,4 +67,5 @@ let _ = rustls::crypto::ring::default_provider().install_default();
   on a dev-dependency, and install a provider in the tests before building a
   harness. It starts with no accounts: `signed_in(username, role)` and
   `admin(username)` make one and answer a session token for `.cookie(..)`,
-  and `serve_tls()` puts the real TLS listener on loopback.
+  and `serve_tls()` puts the real TLS listener on loopback. `notices()`
+  answers the notices told since the last call.

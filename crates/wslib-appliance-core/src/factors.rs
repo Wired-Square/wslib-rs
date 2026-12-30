@@ -242,7 +242,6 @@ async fn signed_in(
     let user = &account.user;
     app.store.stamp_login(&user.id).await?;
     let method = method.as_str();
-    tracing::info!(username = %user.username, user_id = %user.id, method, "signed in");
     let who = SignedIn(user);
     match passkey_id {
         Some(id) => audit!(app, &who, "signed in", "method" => method, "passkey_id" => id).await,
@@ -429,8 +428,11 @@ async fn enrolment_confirm<H: HostSessions>(
 }
 
 /// **Public**: whether a passkey can run on the name and port this request reached.
-async fn passkey_availability(reached: Reached) -> Json<Availability> {
-    Json(match reached.relying_party() {
+async fn passkey_availability(
+    State(app): State<ApplianceState>,
+    reached: Reached,
+) -> Json<Availability> {
+    Json(match reached.relying_party(&app) {
         Ok(rp) => Availability::ready(rp.id()),
         Err(refused) => Availability::unsupported(refused.to_string()),
     })
@@ -449,7 +451,8 @@ async fn passkey_options(
     State(app): State<ApplianceState>,
     reached: Reached,
 ) -> Result<Json<RequestOptions>, ApiError> {
-    Ok(Json(app.passkeys.begin_sign_in(&reached.relying_party()?)?))
+    let rp = reached.relying_party(&app)?;
+    Ok(Json(app.passkeys.begin_sign_in(&rp)?))
 }
 
 /// **Public**: asks for no TOTP after it, since the passkey verified its user.
@@ -459,7 +462,7 @@ async fn passkey_sign_in<H: HostSessions>(
     reached: Reached,
     Json(credential): Json<AssertionCredential>,
 ) -> Result<Response, ApiError> {
-    let rp = reached.relying_party()?;
+    let rp = reached.relying_party(&app)?;
     let proof = Proof::begin();
     match app
         .passkeys
@@ -533,7 +536,7 @@ async fn reauthentication_options(
     reached: Reached,
 ) -> Result<Json<RequestOptions>, ApiError> {
     let user = own_account(&app, &who).await?;
-    let rp = reached.relying_party()?;
+    let rp = reached.relying_party(&app)?;
     let options = app
         .passkeys
         .begin_reauthentication(&app.store, &rp, &user.id)
@@ -723,7 +726,7 @@ async fn registration_options(
     Json(proof): Json<FactorProof>,
 ) -> Result<Json<CreationOptions>, ApiError> {
     let user = own_account(&app, &who).await?;
-    let rp = reached.relying_party()?;
+    let rp = reached.relying_party(&app)?;
     prove_factor_change(&app, &who, &user, &reached, proof, "adding a passkey").await?;
     let options = app
         .passkeys
@@ -739,7 +742,7 @@ async fn register(
     Json(body): Json<PasskeyRegistration>,
 ) -> Result<(StatusCode, Json<PasskeyView>), ApiError> {
     let user = own_account(&app, &who).await?;
-    let rp = reached.relying_party()?;
+    let rp = reached.relying_party(&app)?;
     let passkey = app
         .passkeys
         .finish_registration(&app.store, &rp, &user.id, &body.name, &body.credential)

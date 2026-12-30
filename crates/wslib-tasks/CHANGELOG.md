@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Needs tokio-util 0.7.19, as the crates it is used beside do.
+
 ## 0.3.0
 
 - `Reconciled` has `panicked`: a `Panicked { key, message }` for each task a

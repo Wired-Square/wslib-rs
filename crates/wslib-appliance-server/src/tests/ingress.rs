@@ -141,7 +141,8 @@ async fn the_base_path_is_unused_and_the_page_names_the_ingress_path() {
 
 async fn server() -> Server {
     let store = Store::open_in_memory(None).await.expect("store");
-    Server::new(store, Branding::unbranded(), Harness::VERSION, logs(&[]))
+    let branding = Branding::unbranded();
+    Server::new(store, branding, Harness::VERSION, logs(&[]), drop)
 }
 
 #[tokio::test]

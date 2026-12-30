@@ -1,12 +1,10 @@
 //! One error body ([`ApiErrorBody`]), and one place a failure becomes a status code: the
 //! `From` impls, never a handler. Axum's extractor rejections (`Json`, `Query`, `Path`)
 //! fire before a handler and stay `text/plain`. [`ApiError::Internal`] renders only what
-//! was being attempted; its cause goes to the journal through [`redact::foreign`].
-
-use std::error::Error as _;
+//! was being attempted; its cause goes to the app in a [`Notice`].
 
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -15,6 +13,7 @@ use wslib_appliance_store::StoreError;
 use wslib_appliance_types::ApiErrorBody;
 use wslib_appliance_types::totp::ClockSkew;
 
+use crate::notice::{Cause, Notice, Notices};
 use crate::redact;
 
 /// Why a request was refused; it grows, so a `match` on it needs a `_` arm.
@@ -78,25 +77,17 @@ pub enum ApiError {
         retry_after: std::time::Duration,
     },
 
-    /// Something below the handler failed. 500. Build it with [`ApiError::internal`]:
-    /// `#[non_exhaustive]` stops a struct literal outside this crate skipping the redaction.
-    #[error("could not {context}")]
+    /// Something below the handler failed. 500. Build it with [`ApiError::internal`];
+    /// its `what()` is the attempt and its `source()` the cause, which `Debug` withholds.
+    #[error(transparent)]
     #[non_exhaustive]
-    Internal {
-        /// A phrase this crate wrote, rendered outward.
-        context: &'static str,
-        /// Already sanitised; logged, never rendered.
-        because: String,
-    },
+    Internal(wslib_http_error::ApiError),
 
     /// Something the appliance depends on is not there: 503, "come back". Build it
     /// with [`ApiError::unavailable`], as [`Internal`](ApiError::Internal) is built.
-    #[error("could not {context}")]
+    #[error(transparent)]
     #[non_exhaustive]
-    Unavailable {
-        context: &'static str,
-        because: String,
-    },
+    Unavailable(wslib_http_error::ApiError),
 
     /// A host the caller named did not answer as one. 502; the sentence is rendered.
     #[error("{0}")]
@@ -109,22 +100,16 @@ pub enum ApiError {
 }
 
 impl ApiError {
-    /// A 500 whose cause, with each of its own, reaches the journal, not the
-    /// client. `context` completes "could not …" and is rendered, so it is a
-    /// literal.
-    pub fn internal(context: &'static str, because: &(dyn std::error::Error + 'static)) -> Self {
-        Self::Internal {
-            context,
-            because: redact::foreign(because),
-        }
+    /// A 500 whose cause reaches the app, in a [`Notice::RequestFailed`], and
+    /// not the client. `context` completes "could not …" and is rendered, so it
+    /// is a literal.
+    pub fn internal(context: &'static str, cause: impl Into<Cause>) -> Self {
+        Self::Internal(wslib_http_error::ApiError::internal(context, cause))
     }
 
-    /// A 503, with the same redaction and the same "could not …" phrasing.
-    pub fn unavailable(context: &'static str, because: &(dyn std::error::Error + 'static)) -> Self {
-        Self::Unavailable {
-            context,
-            because: redact::foreign(because),
-        }
+    /// A 503, keeping its cause and phrased as [`internal`](Self::internal) is.
+    pub fn unavailable(context: &'static str, cause: impl Into<Cause>) -> Self {
+        Self::Unavailable(wslib_http_error::ApiError::unavailable(context, cause))
     }
 
     fn status(&self) -> StatusCode {
@@ -139,32 +124,33 @@ impl ApiError {
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::TooManyRequests { .. } => StatusCode::TOO_MANY_REQUESTS,
-            Self::Internal { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Internal(failure) | Self::Unavailable(failure) => failure.status(),
             Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
-            Self::Unavailable { .. } | Self::Unsupported(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Unsupported(_) => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 }
 
-/// Logs the cause of a `wslib_http_error::ApiError` that a mounted route answered, and
-/// takes it out of the response, so that an outer recorder does not log it again.
-pub(crate) async fn record_cause(mut response: Response) -> Response {
+/// Tells of the failure a response carries, and takes it out, so that an outer
+/// recorder does not see it again.
+pub(crate) async fn record_cause(
+    State(notices): State<Notices>,
+    mut response: Response,
+) -> Response {
     let failure: Option<wslib_http_error::ApiError> = response.extensions_mut().remove();
-    if let Some((context, cause)) = failure.as_ref().and_then(|e| e.what().zip(e.source())) {
-        tracing::error!(context, because = redact::foreign(cause), "request failed");
+    if let Some(failure) = failure.filter(|failure| failure.what().is_some()) {
+        notices.tell(Notice::RequestFailed(failure));
     }
     response
 }
 
-/// The one place an [`ApiError`]'s failure is logged, so it is logged exactly once.
+/// An [`Internal`](ApiError::Internal) or [`Unavailable`](ApiError::Unavailable) leaves
+/// its cause in the response's extensions, for [`record_cause`].
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        if let Self::Internal { context, because } | Self::Unavailable { context, because } = &self
-        {
-            tracing::error!(context, because, "request failed");
-        }
         let sentence = self.to_string();
         match self {
+            Self::Internal(failure) | Self::Unavailable(failure) => failure,
             Self::ClockSkew(skew) => wslib_http_error::ApiError::bad_request(sentence)
                 .with_field("clock_skew", serde_json::json!(skew)),
             Self::TooManyRequests { retry_after, .. } => {
@@ -272,7 +258,7 @@ impl From<StoreError> for ApiError {
             StoreError::BadCursor(_) => {
                 Self::BadRequest("that cursor did not come from this appliance".to_string())
             }
-            other => Self::internal("reach the database", &other),
+            other => Self::internal("reach the database", other),
         }
     }
 }
@@ -294,12 +280,12 @@ impl From<crate::tls::TlsError> for ApiError {
 
             Unreachable(_) | Unreadable { .. } => Self::BadGateway(redact::foreign(&e)),
 
-            Unwritable { .. } => Self::internal("write the certificate", &e),
+            Unwritable { .. } => Self::internal("write the certificate", e),
 
             // Transient: installing again serves it now.
-            Unfinished { .. } => Self::unavailable("finish installing the certificate", &e),
+            Unfinished { .. } => Self::unavailable("finish installing the certificate", e),
             Corrupt { .. } | Internal(_) | Failed(_) => {
-                Self::internal("read or write the certificate", &e)
+                Self::internal("read or write the certificate", e)
             }
         }
     }
@@ -338,13 +324,15 @@ impl From<AuthError> for ApiError {
                 Self::BadRequest(e.to_string())
             }
             AuthError::Store(e) => e.into(),
-            other => Self::internal("complete the sign-in", &other),
+            other => Self::internal("complete the sign-in", other),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
+
     use axum::routing::get;
     use axum::{Json, Router};
 
@@ -403,10 +391,13 @@ mod tests {
     async fn an_internal_failure_names_the_attempt_and_nothing_underneath_it() {
         let error = ApiError::internal(
             "reach the database",
-            &std::io::Error::other("no such column: sekrit_value in /var/lib/x.db"),
+            std::io::Error::other("no such column: sekrit_value in /var/lib/x.db"),
         );
+        assert!(!format!("{error:?}").contains("sekrit_value"), "{error:?}");
         let response = error.into_response();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let headers = format!("{response:?}");
+        assert!(!headers.contains("sekrit_value"), "{headers}");
 
         let body = body_json(response).await;
         assert_eq!(body["error"], "could not reach the database");
@@ -417,72 +408,80 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_mounted_routes_cause_is_logged_once_on_each_listener_without_its_credentials() {
+    async fn a_failure_is_one_notice_on_each_listener_and_its_cause_reaches_no_client() {
         #[derive(Debug, thiserror::Error)]
         #[error("the hook was not sent")]
         struct Unsent(#[source] std::io::Error);
 
-        let failing = async || -> Result<(), wslib_http_error::ApiError> {
-            let refused =
-                std::io::Error::other("no route to https://hook:s3cr3t@example.invalid/x");
-            Err(wslib_http_error::ApiError::internal(
-                "notify",
-                Unsent(refused),
+        fn unsent() -> Unsent {
+            Unsent(std::io::Error::other(
+                "no route to https://hook:s3cr3t@example.invalid/x",
             ))
-        };
-        let product = Router::new().route("/product/hook", get(failing));
+        }
+        let ours = async || ApiError::internal("notify", unsent());
+        let theirs = async || wslib_http_error::ApiError::internal("notify", unsent());
+        let product = Router::new()
+            .route("/product/ours", get(ours))
+            .route("/product/theirs", get(theirs));
         let probe = Probe::hosting(AboveAdmin::Present, Vec::new(), |chassis| {
             chassis.api(product)
         })
         .await;
 
-        let logs = crate::logs(&[]);
-        let _logging = tracing::subscriber::set_default(logs.ring().subscriber());
-        let mut responses = vec![probe.https("/api/product/hook", None).await];
-        responses.extend(probe.local(Role::Admin, "/api/product/hook").await);
-        let page = Req::new(probe.https.clone(), "GET", "/api/product/hook")
-            .header("accept", "text/html")
-            .send()
-            .await;
-        assert!(body_text(page).await.contains("<p>could not notify</p>"));
+        for path in ["/api/product/ours", "/api/product/theirs"] {
+            let mut responses = vec![probe.https(path, None).await];
+            responses.extend(probe.local(Role::Admin, path).await);
+            let page = Req::new(probe.https.clone(), "GET", path)
+                .header("accept", "text/html")
+                .send()
+                .await;
+            assert!(body_text(page).await.contains("<p>could not notify</p>"));
 
-        let records = logs.ring().snapshot().records;
-        assert_eq!(records.len(), responses.len() + 1, "{records:?}");
-        for record in records {
-            assert_eq!(record.message, "request failed");
-            let record = format!("{record:?}");
-            assert!(record.contains("notify"), "{record}");
-            assert!(
-                record.contains(
+            let told = probe.told.take();
+            assert_eq!(told.len(), responses.len() + 1, "{told:?}");
+            for notice in told {
+                assert!(matches!(notice, Notice::RequestFailed(_)), "{notice:?}");
+                assert_eq!(notice.to_string(), "could not notify");
+                assert_eq!(notice.severity(), crate::Severity::Error);
+                let cause = notice.source().expect("a cause");
+                assert!(cause.is::<Unsent>());
+                assert_eq!(
+                    wslib_telemetry::foreign_error(&wslib_error::Chain::new(cause)),
                     "the hook was not sent: no route to https://redacted@example.invalid/x"
-                ),
-                "{record}"
-            );
-        }
-        for response in responses {
-            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-            assert!(
-                response
-                    .extensions()
-                    .get::<wslib_http_error::ApiError>()
-                    .is_none()
-            );
-            let body = body_json(response).await;
-            assert_eq!(body, serde_json::json!({ "error": "could not notify" }));
+                );
+            }
+            for response in responses {
+                assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+                assert!(
+                    response
+                        .extensions()
+                        .get::<wslib_http_error::ApiError>()
+                        .is_none()
+                );
+                let head = format!("{response:?}");
+                assert!(!head.contains("s3cr3t"), "{head}");
+                let body = body_json(response).await;
+                assert_eq!(body, serde_json::json!({ "error": "could not notify" }));
+            }
         }
     }
 
-    #[test]
-    fn an_internal_cause_is_sanitised_as_it_is_built_not_as_it_is_logged() {
-        let ApiError::Internal { because, .. } = ApiError::internal(
-            "notify",
-            &std::io::Error::other(
-                "error sending request for url (https://hook:s3cr3t@example.invalid/x)",
-            ),
-        ) else {
-            panic!("internal builds an Internal")
+    #[tokio::test]
+    async fn a_refusal_is_no_notice() {
+        let probe = Probe::new().await;
+        let refused = probe.https("/api/probe/viewer", None).await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        let told = probe.told.take();
+        assert!(told.is_empty(), "{told:?}");
+    }
+
+    /// What a failure was attempting, and its cause with each of its own.
+    fn failure(error: &ApiError) -> (&'static str, String) {
+        let ApiError::Internal(failure) = error else {
+            panic!("not internal: {error:?}");
         };
-        assert!(!because.contains("s3cr3t"), "{because}");
+        let cause = failure.source().expect("a cause");
+        (failure.what().expect("an attempt"), redact::chain(cause))
     }
 
     #[test]
@@ -500,28 +499,24 @@ mod tests {
             what: "role",
             source: Box::new(wslib_appliance_types::UnknownRole("superuser".into())),
         });
-        assert!(
-            matches!(
-                &unreadable,
-                ApiError::Internal { because, .. }
-                    if because == r#"unreadable role in users: unknown role: "superuser""#
-            ),
-            "{unreadable:?}"
+        assert_eq!(
+            failure(&unreadable).1,
+            r#"unreadable role in users: unknown role: "superuser""#
         );
+        assert!(unreadable.source().unwrap().is::<StoreError>());
     }
 
     #[test]
-    fn a_failed_sign_in_journals_each_cause_of_its_auth_error() {
+    fn a_failed_sign_in_keeps_each_cause_of_its_auth_error() {
         let failed = ApiError::from(AuthError::Hash(Box::new(std::io::Error::other(
             "out of memory",
         ))));
-        assert!(
-            matches!(
-                &failed,
-                ApiError::Internal { context: "complete the sign-in", because }
-                    if because == "the password could not be hashed: out of memory"
-            ),
-            "{failed:?}"
+        assert_eq!(
+            failure(&failed),
+            (
+                "complete the sign-in",
+                "the password could not be hashed: out of memory".to_string()
+            )
         );
     }
 
@@ -542,13 +537,12 @@ mod tests {
             path: "/srv/tls/key.pem".into(),
             source: std::io::Error::other("the disk is full"),
         });
-        assert!(
-            matches!(
-                &unwritten,
-                ApiError::Internal { context: "write the certificate", because }
-                    if because == "could not write /srv/tls/key.pem: the disk is full"
-            ),
-            "{unwritten:?}"
+        assert_eq!(
+            failure(&unwritten),
+            (
+                "write the certificate",
+                "could not write /srv/tls/key.pem: the disk is full".to_string()
+            )
         );
     }
 
@@ -663,7 +657,7 @@ mod tests {
         }
         assert!(matches!(
             ApiError::from(AuthError::Random),
-            ApiError::Internal { .. }
+            ApiError::Internal(_)
         ));
     }
 

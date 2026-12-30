@@ -350,6 +350,7 @@ mod socket {
                     path.to_path_buf(),
                     uid,
                     app.shutdown(),
+                    backend::notices(app.state()).clone(),
                 ),
             )
             .await
@@ -366,7 +367,7 @@ mod socket {
     async fn served(dir: &Path, socket: AppSocket) -> Vec<String> {
         let store = Store::open_in_memory(None).await.expect("store");
         let server =
-            Server::new(store, Branding::unbranded(), "0.0.0", logs(&[])).backup_hooks(who());
+            Server::new(store, Branding::unbranded(), "0.0.0", logs(&[]), drop).backup_hooks(who());
         let bootstrap = bootstrap_in(dir);
         let serving = tokio::spawn(async move {
             server
@@ -408,7 +409,7 @@ mod socket {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let store = Store::open_in_memory(None).await.expect("store");
-        let server = Server::new(store, Branding::unbranded(), "0.0.0", logs(&[]));
+        let server = Server::new(store, Branding::unbranded(), "0.0.0", logs(&[]), drop);
         let socket = AppSocket::new(dir.join("app.sock"), own_uid(dir))
             .hooks(dir.join("missing").join("hooks.sock"));
         let bootstrap = bootstrap_in(dir);

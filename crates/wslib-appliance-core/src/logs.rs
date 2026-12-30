@@ -5,8 +5,11 @@
 //! through a bounded tap [`write_audit_rows`] drains: the layer never touches
 //! the store, and a full queue costs a counted row rather than a stalled logger.
 
+use std::collections::VecDeque;
 use std::future::Future;
+use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use tracing_subscriber::Layer;
@@ -15,6 +18,8 @@ use wslib_appliance_store::Store;
 use wslib_appliance_types::AuditRecord;
 use wslib_telemetry::log::TRUNCATED;
 use wslib_telemetry::{LogRecord, LogsBuilder, Tap, Telemetry};
+
+use crate::notice::{Notice, Notices};
 
 /// Every `wslib_appliance_*` crate, `wslib_db_sqlite`, `wslib_http_server` and
 /// `wslib_tls`: an audit event from a target neither here nor in the product's
@@ -81,30 +86,95 @@ impl Logs {
 /// Write audit rows to the store until the queue is [closed](close_audit_queue)
 /// and empty. The queue opens when this is called, not when the future first
 /// runs; it ignores the shutdown token, since listeners answer through their grace period.
-/// A failed write is logged and dropped: retrying an unanswering database is a loop.
+/// A refused row is told and dropped: retrying an unanswering database is a loop.
 pub(crate) fn write_audit_rows(
     logs: &wslib_telemetry::Logs,
     store: Store,
+    notices: Notices,
 ) -> impl Future<Output = ()> + Send + 'static {
     let tap = logs.tap(AUDIT_NAME, AUDIT_QUEUE_DEPTH);
     async move {
-        let Some(Tap { mut rx, lost }) = tap else {
-            tracing::error!("the audit bridge was started twice; the second is ignored");
+        let Some(tap) = tap else {
+            notices.tell(Notice::AuditBridgeStartedTwice);
             return;
         };
-        let report_lost = || {
-            let lost = lost.swap(0, Ordering::Relaxed);
-            if lost > 0 {
-                tracing::warn!(lost, "audit rows were lost: the queue was full");
-            }
-        };
-        while let Some(record) = rx.recv().await {
+        let mut drain = Drain::new(tap, notices);
+        while let Some((record, echo)) = drain.next().await {
+            let mut written = false;
             if let Some(row) = as_audit(&record) {
-                crate::audit::write(&store, &row).await;
+                match crate::audit::append(&store, row).await {
+                    None => written = true,
+                    Some(_) if echo => drain.untold += 1,
+                    Some(refused) => drain.tell(refused),
+                }
             }
-            report_lost();
+            drain.tell_lost();
+            if written && drain.tap.rx.is_empty() {
+                drain.tell_untold();
+            }
         }
-        report_lost();
+        drain.tell_lost();
+        drain.tell_untold();
+    }
+}
+
+/// An echo is a row the app's callback queued while being told something here.
+/// One the store refuses is only counted, and the count waits for a write that
+/// succeeds: telling it at once would have the callback queue another, for ever.
+struct Drain {
+    tap: Tap,
+    notices: Notices,
+    taken: usize,
+    /// By position in everything the queue has carried.
+    echoes: VecDeque<Range<usize>>,
+    untold: u64,
+}
+
+impl Drain {
+    fn new(tap: Tap, notices: Notices) -> Self {
+        Self {
+            tap,
+            notices,
+            taken: 0,
+            echoes: VecDeque::new(),
+            untold: 0,
+        }
+    }
+
+    async fn next(&mut self) -> Option<(Arc<LogRecord>, bool)> {
+        let record = self.tap.rx.recv().await?;
+        let at = self.taken;
+        self.taken += 1;
+        while self.echoes.front().is_some_and(|echoes| echoes.end <= at) {
+            self.echoes.pop_front();
+        }
+        let echo = self.echoes.front().is_some_and(|e| e.contains(&at));
+        Some((record, echo))
+    }
+
+    fn tell(&mut self, notice: Notice) {
+        let queued = self.taken + self.tap.rx.len();
+        let lost = self.tap.lost.load(Ordering::Relaxed);
+        self.notices.tell(notice);
+        self.echoes
+            .push_back(queued..self.taken + self.tap.rx.len());
+        let echoes_lost = self.tap.lost.load(Ordering::Relaxed) - lost;
+        self.tap.lost.fetch_sub(echoes_lost, Ordering::Relaxed);
+        self.untold += echoes_lost;
+    }
+
+    fn tell_lost(&mut self) {
+        let rows = self.tap.lost.swap(0, Ordering::Relaxed);
+        if rows > 0 {
+            self.tell(Notice::AuditRowsLost { rows });
+        }
+    }
+
+    fn tell_untold(&mut self) {
+        let rows = std::mem::take(&mut self.untold);
+        if rows > 0 {
+            self.tell(Notice::AuditRowsLost { rows });
+        }
     }
 }
 
@@ -148,7 +218,7 @@ mod tests {
     use wslib_telemetry::log::LOG_TEXT_MAX;
 
     use super::*;
-    use crate::testing::captured;
+    use crate::testing::{Told, captured};
 
     #[test]
     fn the_family_and_a_named_product_crate_are_captured_and_nothing_else() {
@@ -289,7 +359,9 @@ mod tests {
     async fn the_drain_writes_queued_rows_and_finishes_them_once_the_queue_closes() {
         let store = Store::open_in_memory(None).await.expect("store");
         let logs = logs(&[]);
-        let drain = tokio::spawn(write_audit_rows(logs.ring(), store.clone()));
+        let told = Told::default();
+        let drain = write_audit_rows(logs.ring(), store.clone(), told.notices());
+        let drain = tokio::spawn(drain);
 
         captured(&logs, || {
             tracing::warn!(name: "audit", actor = "mallory", "sign-in refused: no such account");
@@ -298,6 +370,7 @@ mod tests {
         ends(drain).await.expect("the drain ran");
 
         let page = store.audit(10, None).await.expect("read");
+        assert!(told.take().is_empty());
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].actor, "mallory");
         assert_eq!(page.items[0].level, "WARN");
@@ -312,7 +385,7 @@ mod tests {
     async fn the_queue_opens_when_the_drain_is_called_not_when_it_first_runs() {
         let store = Store::open_in_memory(None).await.expect("store");
         let logs = logs(&[]);
-        let drain = write_audit_rows(logs.ring(), store.clone());
+        let drain = write_audit_rows(logs.ring(), store.clone(), Told::default().notices());
 
         captured(&logs, || {
             tracing::warn!(name: "audit", actor = "early", "before the drain first ran");
@@ -328,8 +401,15 @@ mod tests {
         let store = Store::open_in_memory(None).await.expect("store");
         let logs = logs(&[]);
         let ring = logs.ring();
-        let first = write_audit_rows(ring, store.clone());
-        ends(write_audit_rows(ring, store.clone()).with_subscriber(ring.subscriber())).await;
+        let told = Told::default();
+        let first = write_audit_rows(ring, store.clone(), told.notices());
+        ends(write_audit_rows(ring, store.clone(), told.notices())).await;
+        let refused = told.take();
+        assert!(
+            matches!(&refused[..], [Notice::AuditBridgeStartedTwice]),
+            "{refused:?}"
+        );
+        assert_eq!(refused[0].severity(), crate::Severity::Error);
 
         captured(&logs, || {
             tracing::warn!(name: "audit", actor = "admin", "did a thing");
@@ -338,43 +418,89 @@ mod tests {
         ends(first).await;
 
         assert_eq!(audited(&store).await, ["admin"], "written once");
-        assert!(
-            ring.snapshot()
-                .records
-                .iter()
-                .any(|r| r.message.contains("started twice")),
-            "the second says why it did nothing"
-        );
+        assert!(told.take().is_empty());
     }
 
-    /// The count is the layer's, the warning the drain's: a warning from inside
-    /// the layer would be captured by the layer emitting it.
     #[tokio::test]
     async fn a_full_queue_loses_rows_and_the_drain_reports_how_many() {
         let store = Store::open_in_memory(None).await.expect("store");
         let logs = logs(&[]);
-        let ring = logs.ring();
-        let drain = write_audit_rows(ring, store.clone());
+        let told = Told::default();
+        let drain = write_audit_rows(logs.ring(), store.clone(), told.notices());
 
         captured(&logs, || {
             for i in 0..AUDIT_QUEUE_DEPTH + 2 {
                 tracing::warn!(name: "audit", actor = "admin", i, "did a thing");
             }
         });
-        let before = ring.snapshot().records.len();
         close_audit_queue(&logs);
-        ends(drain.with_subscriber(ring.subscriber())).await;
+        ends(drain).await;
 
         assert_eq!(audited(&store).await.len(), AUDIT_QUEUE_DEPTH);
-        let reported: Vec<_> = ring.snapshot().records[before..]
-            .iter()
-            .filter(|r| r.message.contains("were lost"))
-            .map(|r| r.fields.clone())
-            .collect();
-        assert_eq!(
-            reported,
-            [vec![("lost".to_string(), "2".to_string())]],
-            "reported once, by the drain"
+        let told = told.take();
+        assert!(
+            matches!(&told[..], [Notice::AuditRowsLost { rows: 2 }]),
+            "reported once, by the drain: {told:?}"
         );
+        assert_eq!(told[0].severity(), crate::Severity::Warning);
+    }
+
+    /// A drain over a store that refuses, whose callback emits `emitted` audit
+    /// events for each notice, once the `rows` first queued are drained.
+    async fn told_by_an_auditing_callback(rows: usize, emitted: usize) -> Vec<Notice> {
+        let store = Store::open_in_memory(None).await.expect("store");
+        store.close().await;
+        let logs = logs(&[]);
+        let told = Told::default();
+        let keep = told.callback();
+        let notices = Notices::new(move |notice| {
+            for _ in 0..emitted {
+                tracing::error!(name: "audit", actor = "system", "{notice}");
+            }
+            keep(notice);
+        });
+        let drain = write_audit_rows(logs.ring(), store, notices);
+        captured(&logs, || {
+            for _ in 0..rows {
+                tracing::warn!(name: "audit", actor = "admin", "did a thing");
+            }
+        });
+        let close = async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            close_audit_queue(&logs);
+        };
+        let both = async { tokio::join!(drain, close) };
+        ends(both.with_subscriber(logs.ring().subscriber())).await;
+        told.take()
+    }
+
+    #[tokio::test]
+    async fn a_callback_that_audits_what_it_is_told_does_not_loop() {
+        for emitted in [1, 3] {
+            let told = told_by_an_auditing_callback(2, emitted).await;
+            let [
+                Notice::AuditRowRefused { record: first, .. },
+                Notice::AuditRowRefused { record: second, .. },
+                Notice::AuditRowsLost { rows },
+            ] = &told[..]
+            else {
+                panic!("{told:?}");
+            };
+            assert_eq!((&*first.actor, &*second.actor), ("admin", "admin"));
+            assert_eq!(*rows, 2 * emitted as u64, "the callback's own, counted");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_callback_that_overfills_the_queue_does_not_loop() {
+        let told = told_by_an_auditing_callback(1, AUDIT_QUEUE_DEPTH + 6).await;
+        let [
+            Notice::AuditRowRefused { .. },
+            Notice::AuditRowsLost { rows },
+        ] = &told[..]
+        else {
+            panic!("{told:?}");
+        };
+        assert_eq!(*rows, AUDIT_QUEUE_DEPTH as u64 + 6);
     }
 }

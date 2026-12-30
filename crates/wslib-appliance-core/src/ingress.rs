@@ -28,8 +28,10 @@ use wslib_appliance_store::Store;
 use wslib_appliance_types::Role;
 use wslib_homeassistant::ingress::{self as ha, Caller, Peers};
 
+use crate::bounded::Tcp;
 use crate::control::serve_http1;
 use crate::extract::{Callers, Principal, ResolveCaller, Vouches};
+use crate::notice::Notices;
 use crate::state::ApplianceState;
 use crate::{ApiError, ServeError};
 
@@ -62,10 +64,20 @@ pub async fn serve_ingress(
     listener: TcpListener,
     peers: Peers,
     stop: CancellationToken,
+    notices: Notices,
 ) -> Result<(), ServeError> {
-    tracing::info!(address = ?listener.local_addr().ok(), ?peers, "ingress listening");
-    serve_http1::<TcpListener, SocketAddr>(listener, gate(router, peers), HEADER_READ_TIMEOUT, stop)
-        .await
+    let listener = Tcp {
+        listener,
+        notices: notices.clone(),
+    };
+    serve_http1::<Tcp, SocketAddr>(
+        listener,
+        gate(router, peers),
+        HEADER_READ_TIMEOUT,
+        stop,
+        &notices,
+    )
+    .await
 }
 
 /// A header refusal from `wslib_homeassistant`, every one of which is a 400.
@@ -501,7 +513,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
         let (router, stop) = (probe.https.clone(), stop.clone());
-        tokio::spawn(async move { serve_ingress(router, listener, peers, stop).await });
+        let notices = probe.told.notices();
+        tokio::spawn(serve_ingress(router, listener, peers, stop, notices));
         address
     }
 

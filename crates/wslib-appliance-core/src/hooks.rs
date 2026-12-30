@@ -143,6 +143,10 @@ pub fn hooks(state: &ApplianceState) -> Router {
         .method_not_allowed_fallback(crate::routes::method_not_allowed)
         .fallback(|uri: Uri| async move { no_such_hook(uri.path()) })
         .layer(axum::middleware::from_fn(arrived))
+        .layer(axum::middleware::map_response_with_state(
+            state.notices.clone(),
+            crate::error::record_cause,
+        ))
         .with_state(state.clone())
 }
 
@@ -289,6 +293,7 @@ mod listener {
     use crate::console::{HEADER_READ_TIMEOUT, refuse_unusable};
     use crate::control::socket::Peers;
     use crate::control::{bind_socket, serve_http1};
+    use crate::notice::Notices;
 
     /// Serve `hooks` to `console_uid` alone; `path`'s directory is not created,
     /// and the overflow uid is refused.
@@ -297,12 +302,15 @@ mod listener {
         path: PathBuf,
         console_uid: u32,
         stop: CancellationToken,
+        notices: Notices,
     ) -> Result<(), ServeError> {
         refuse_unusable(&path, console_uid)?;
-        let (listener, _unlink) = bind_socket(&path)?;
-        tracing::info!(path = %path.display(), console_uid, "hooks socket listening");
+        let (listener, _unlink) = bind_socket(&path, &notices)?;
         let console = ConsoleOnly {
-            peers: Peers(listener),
+            peers: Peers {
+                listener,
+                notices: notices.clone(),
+            },
             console_uid,
         };
         serve_http1::<ConsoleOnly, FromConsole>(
@@ -310,6 +318,7 @@ mod listener {
             super::marked(hooks),
             HEADER_READ_TIMEOUT,
             stop,
+            &notices,
         )
         .await
     }
@@ -338,10 +347,6 @@ mod listener {
                 if uid == Some(self.console_uid) {
                     return (stream, ());
                 }
-                tracing::debug!(
-                    ?uid,
-                    "closed a hooks connection from a peer not the console"
-                );
             }
         }
 

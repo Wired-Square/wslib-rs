@@ -115,7 +115,7 @@ impl BackupError {
 /// | `TooDearWithoutASession` | 403 |
 /// | `FormatTooNew`, `SchemaTooNew`, `OtherProduct`, `Refused` | 409 |
 /// | `TooLarge` | 413 |
-/// | `Internal`, `Failed`, `Unwritten`, `Panicked`, `Cancelled` | 500, the cause in the journal |
+/// | `Internal`, `Failed`, `Unwritten`, `Panicked`, `Cancelled` | 500, the cause in a `Notice` |
 /// | `Store` | the store's own mapping |
 ///
 /// `WrongPassphrase` is not 401, which would send a browser to sign in again.
@@ -132,7 +132,7 @@ impl From<BackupError> for ApiError {
             TooLarge { .. } => ApiError::PayloadTooLarge(e.to_string()),
             Store(e) => e.into(),
             Internal(_) | Failed(_) | Unwritten { .. } | Panicked | Cancelled => {
-                ApiError::internal("write the backup", &e)
+                ApiError::internal("write the backup", e)
             }
         }
     }

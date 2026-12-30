@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 
-use axum::Router;
 use axum::serve::Listener;
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio_util::sync::CancellationToken;
@@ -42,8 +41,9 @@ use wslib_appliance_types::Role;
 use wslib_host::Sid;
 
 use super::windows_account::{named_actor, one_rid_under};
-use super::{ControlEndpoint, ServeError, serve_bounded};
+use super::{ControlEndpoint, ControlRouter, ServeError, serve_bounded};
 use crate::extract::LOCAL_ACTOR;
+use crate::notice::{Notice, Notices};
 
 /// What an endpoint's group is granted: without `FILE_CREATE_PIPE_INSTANCE`, so
 /// a member cannot serve an instance of the pipe itself.
@@ -64,7 +64,7 @@ pub(super) fn same_endpoint(a: &Path, b: &Path) -> bool {
 }
 
 pub(super) async fn serve_endpoint(
-    router: Router,
+    router: ControlRouter,
     ControlEndpoint {
         path,
         ceiling,
@@ -129,7 +129,7 @@ fn failing(what: impl Into<String>) -> impl FnOnce(io::Error) -> Unsecured {
 }
 
 pub(super) async fn serve_secured(
-    router: Router,
+    router: ControlRouter,
     name: PathBuf,
     ceiling: Role,
     mut security: Security,
@@ -167,17 +167,11 @@ pub(super) async fn serve_secured(
             .create(&name, false)
             .map_err(|e| failing("creating a second instance")(e).at(&name))?,
     );
-    tracing::info!(
-        pipe = %name.display(),
-        %ceiling,
-        owner = %security.expected.owner,
-        aces = ?security.expected.aces,
-        "control pipe listening"
-    );
     let listener = PipeListener {
         name,
         security,
         listening: first,
+        notices: router.notices.clone(),
     };
     serve_bounded(listener, router, ceiling, stop).await
 }
@@ -206,6 +200,7 @@ struct PipeListener {
     name: PathBuf,
     security: Security,
     listening: NamedPipeServer,
+    notices: Notices,
 }
 
 impl PipeListener {
@@ -216,9 +211,12 @@ impl PipeListener {
         loop {
             match self.security.create(&self.name, false) {
                 Ok(pipe) => return pipe,
-                Err(e) => {
-                    let pipe = self.name.display();
-                    tracing::error!(%pipe, error = &e as &dyn std::error::Error, retry = ?delay, "could not create a pipe instance");
+                Err(source) => {
+                    self.notices.tell(Notice::PipeInstance {
+                        pipe: self.name.clone(),
+                        retry: delay,
+                        source,
+                    });
                     tokio::time::sleep(delay).await;
                     delay = (delay * 2).min(RETRY_CAP);
                 }
@@ -236,17 +234,9 @@ impl Listener for PipeListener {
             let connected = self.listening.connect().await;
             let successor = self.successor().await;
             let pipe = std::mem::replace(&mut self.listening, successor);
-            let name = self.name.display();
-            match connected {
-                Ok(()) => {
-                    let peer = wslib_host::pipe_client_user(&pipe)
-                        .inspect_err(|e| tracing::debug!(pipe = %name, error = e as &dyn std::error::Error, "a control pipe client's account is unread"))
-                        .ok();
-                    return (pipe, peer);
-                }
-                Err(e) => {
-                    tracing::debug!(pipe = %name, error = &e as &dyn std::error::Error, "a control pipe client left before it was accepted");
-                }
+            if connected.is_ok() {
+                let peer = wslib_host::pipe_client_user(&pipe).ok();
+                return (pipe, peer);
             }
         }
     }
@@ -314,10 +304,11 @@ impl Security {
     fn verify(&self, pipe: &NamedPipeServer) -> Result<(), Unsecured> {
         let found = read_security(pipe.as_raw_handle()).map_err(failing("reading its security"))?;
         if found != self.expected {
-            tracing::error!(expected = ?self.expected, ?found, "a control pipe's security differs");
-            return Err("its security does not read back as it was created"
-                .to_string()
-                .into());
+            return Err(format!(
+                "its security does not read back as it was created: expected {:?}, found {found:?}",
+                self.expected
+            )
+            .into());
         }
         Ok(())
     }

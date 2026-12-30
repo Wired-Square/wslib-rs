@@ -13,15 +13,15 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use wslib_appliance_store::{Store, parse_stamp, stamp};
+use wslib_appliance_store::{Store, StoreError, parse_stamp, stamp};
 use wslib_appliance_types::host::{ClockView, Ntp};
 
-use crate::backend::value_or_logged_default;
+use crate::Severity;
 
 const LAST_SWEEP: &str = "retention.last_sweep";
 const ANCHOR: &str = "retention.anchor";
 
-/// How far the clock may run ahead of the sweep time before it is logged.
+/// How far the clock may run ahead of the sweep time before it is reported.
 const AHEAD: chrono::TimeDelta = chrono::TimeDelta::minutes(1);
 
 /// How long after boot a round waits for NTP to synchronise the clock.
@@ -45,6 +45,59 @@ impl Clock for () {
     }
 }
 
+/// What a sweeper from [`spawn_sweeper`] reports; it goes on after each.
+///
+/// `Display` says what happened and `source()` is why, raw, to render as
+/// [`Notice`](crate::Notice) says.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum SweepEvent {
+    /// The window reaches past the earliest date there is.
+    #[error("the audit retention window {keep_audit:?} is too long; keeping the whole audit log")]
+    WindowTooLong { keep_audit: Duration },
+
+    /// The first round is a whole period from now.
+    #[error("could not read when this box last swept")]
+    LastSweepUnread(#[source] StoreError),
+
+    #[error("could not read the bound on the sweep time; this round is skipped")]
+    BoundUnread(#[source] StoreError),
+
+    /// The round goes ahead as if there were none.
+    #[error("the stored bound on the sweep time will not parse; it starts again")]
+    BoundUnparseable(#[source] serde_json::Error),
+
+    #[error("could not record the bound on the sweep time")]
+    BoundUnrecorded(#[source] StoreError),
+
+    /// NTP is on and the hour's wait for it is over. Reported once.
+    #[error("the clock has not synchronised and the wait for it is over; sweeping without it")]
+    Unsynchronised,
+
+    /// Reported once.
+    #[error(
+        "the clock is {} s ahead of the time this box's uptime vouches for; sweeping by that time instead",
+        by.as_secs()
+    )]
+    ClockAhead { by: Duration },
+
+    #[error("could not sweep the audit log")]
+    AuditUnswept(#[source] StoreError),
+
+    /// A restart may sweep early.
+    #[error("could not record the sweep")]
+    SweepUnrecorded(#[source] StoreError),
+}
+
+impl SweepEvent {
+    pub fn severity(&self) -> Severity {
+        match self {
+            Self::ClockAhead { .. } => Severity::Info,
+            _ => Severity::Warning,
+        }
+    }
+}
+
 /// Every `every`, which must not be zero, delete audit rows older than
 /// `keep_audit` and then await `sweeps` with the store and the sweep time,
 /// until `stop` fires between rounds.
@@ -64,6 +117,8 @@ impl Clock for () {
 /// A round is held while `clock` says NTP is on and has not synchronised,
 /// rechecking every minute, until it synchronises or the box has been up an
 /// hour; then it runs late, and the next is a period after it.
+///
+/// `report` is called between the sweeper's own steps, so it must not block.
 pub fn spawn_sweeper<C, S, Fut>(
     store: Store,
     clock: C,
@@ -71,6 +126,7 @@ pub fn spawn_sweeper<C, S, Fut>(
     keep_audit: Duration,
     stop: CancellationToken,
     sweeps: S,
+    report: impl FnMut(SweepEvent) + Send + 'static,
 ) -> JoinHandle<()>
 where
     C: Clock,
@@ -82,18 +138,18 @@ where
         up: wslib_host::uptime,
         boot: wslib_host::boot_id,
         recheck: RECHECK,
-        said_unsynced: false,
     };
-    sweeper(store, trust, every, keep_audit, stop, sweeps)
+    sweeper(store, trust, every, keep_audit, stop, sweeps, report)
 }
 
 fn sweeper<C, S, Fut>(
     store: Store,
-    mut trust: Trust<C>,
+    trust: Trust<C>,
     every: Duration,
     keep_audit: Duration,
     stop: CancellationToken,
     mut sweeps: S,
+    mut report: impl FnMut(SweepEvent) + Send + 'static,
 ) -> JoinHandle<()>
 where
     C: Clock,
@@ -103,31 +159,37 @@ where
     tokio::spawn(async move {
         let window = chrono::Duration::from_std(keep_audit).ok();
         if audit_cutoff(window, Utc::now()).is_none() {
-            tracing::warn!(
-                ?keep_audit,
-                "the audit retention window is too long; keeping the whole audit log"
-            );
+            report(SweepEvent::WindowTooLong { keep_audit });
         }
 
-        let due = until_due(last_sweep(&store).await, every, Utc::now());
+        let last = last_sweep(&store).await.unwrap_or_else(|e| {
+            report(SweepEvent::LastSweepUnread(e));
+            None
+        });
+        let due = until_due(last, every, Utc::now());
         let mut ticks = tokio::time::interval_at(Instant::now() + due, every);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-        let mut said_ahead = false;
+        let (mut said_unsynced, mut said_ahead) = (false, false);
         while stop.run_until_cancelled(ticks.tick()).await.is_some() {
             let Some(waited) = trust.wait(&stop).await else {
                 break;
             };
+            if waited.gave_up && !std::mem::replace(&mut said_unsynced, true) {
+                report(SweepEvent::Unsynchronised);
+            }
             if waited.held {
                 ticks.reset();
             }
             let anchor = match store.box_state_doc(ANCHOR).await {
-                Ok(anchor) => value_or_logged_default(ANCHOR, anchor),
+                Ok(anchor) => {
+                    if let Some(e) = anchor.unparseable {
+                        report(SweepEvent::BoundUnparseable(e));
+                    }
+                    anchor.value
+                }
                 Err(e) => {
-                    tracing::warn!(
-                        error = &e as &dyn std::error::Error,
-                        "could not read the sweep anchor; skipping this sweep"
-                    );
+                    report(SweepEvent::BoundUnread(e));
                     continue;
                 }
             };
@@ -136,33 +198,20 @@ where
             if let Some(anchor) = anchor
                 && let Err(e) = store.set_box_state_doc(ANCHOR, &anchor).await
             {
-                tracing::warn!(
-                    error = &e as &dyn std::error::Error,
-                    "could not record the sweep anchor"
-                );
+                report(SweepEvent::BoundUnrecorded(e));
             }
             if wall - at > AHEAD && !std::mem::replace(&mut said_ahead, true) {
-                tracing::info!(
-                    ahead_secs = (wall - at).num_seconds(),
-                    "the clock is ahead of the time this box's uptime vouches for; \
-                     sweeping by that time instead"
-                );
+                let by = (wall - at).to_std().unwrap_or_default();
+                report(SweepEvent::ClockAhead { by });
             }
-            if let Some(before) = audit_cutoff(window, at) {
-                match store.sweep_audit(before).await {
-                    Ok(swept) => tracing::debug!(swept, "swept the audit log"),
-                    Err(e) => tracing::warn!(
-                        error = &e as &dyn std::error::Error,
-                        "could not sweep the audit log"
-                    ),
-                }
+            if let Some(before) = audit_cutoff(window, at)
+                && let Err(e) = store.sweep_audit(before).await
+            {
+                report(SweepEvent::AuditUnswept(e));
             }
             sweeps(store.clone(), at).await;
             if let Err(e) = store.set_box_state(LAST_SWEEP, &stamp(wall)).await {
-                tracing::warn!(
-                    error = &e as &dyn std::error::Error,
-                    "could not record the sweep"
-                );
+                report(SweepEvent::SweepUnrecorded(e));
             }
         }
     })
@@ -173,12 +222,13 @@ struct Trust<C> {
     up: fn() -> Option<Duration>,
     boot: fn() -> Option<String>,
     recheck: Duration,
-    said_unsynced: bool,
 }
 
 struct Waited {
     held: bool,
     synced: bool,
+    /// On a clock NTP should have synchronised by now.
+    gave_up: bool,
 }
 
 impl<C: Clock> Trust<C> {
@@ -190,31 +240,23 @@ impl<C: Clock> Trust<C> {
     }
 
     /// Until the clock may date a round; `None` when `stop` fired first.
-    async fn wait(&mut self, stop: &CancellationToken) -> Option<Waited> {
+    async fn wait(&self, stop: &CancellationToken) -> Option<Waited> {
         let mut held = false;
         loop {
             let read = tokio::time::timeout(CLOCK_WAIT, self.clock.clock());
             let view = stop.run_until_cancelled(read).await?.ok();
             let synced = matches!(view, Some(ClockView::Ready { synced: true, .. }));
-            match view.map_or(Verdict::Sweep, |view| verdict(&view, (self.up)())) {
-                Verdict::Sweep => return Some(Waited { held, synced }),
-                Verdict::SweepUnsynced => {
-                    if !std::mem::replace(&mut self.said_unsynced, true) {
-                        tracing::warn!(
-                            "the clock has not synchronised and the wait for it is over; \
-                             sweeping without it"
-                        );
-                    }
-                    return Some(Waited { held, synced });
-                }
-                Verdict::Hold => {
-                    if !std::mem::replace(&mut held, true) {
-                        tracing::info!("holding a sweep until the clock synchronises");
-                    }
-                    stop.run_until_cancelled(tokio::time::sleep(self.recheck))
-                        .await?;
-                }
+            let verdict = view.map_or(Verdict::Sweep, |view| verdict(&view, (self.up)()));
+            if verdict != Verdict::Hold {
+                return Some(Waited {
+                    held,
+                    synced,
+                    gave_up: verdict == Verdict::SweepUnsynced,
+                });
             }
+            held = true;
+            stop.run_until_cancelled(tokio::time::sleep(self.recheck))
+                .await?;
         }
     }
 }
@@ -296,19 +338,10 @@ fn sweep_time(
     (at, Some(Anchor { at, uptime: here }))
 }
 
-/// A record this build cannot read, or cannot reach, reads as none.
-async fn last_sweep(store: &Store) -> Option<DateTime<Utc>> {
-    let read = store.box_state(LAST_SWEEP).await.and_then(|raw| {
-        raw.map(|raw| parse_stamp("settings", LAST_SWEEP, &raw))
-            .transpose()
-    });
-    read.unwrap_or_else(|e| {
-        tracing::warn!(
-            error = &e as &dyn std::error::Error,
-            "could not read when this box last swept"
-        );
-        None
-    })
+async fn last_sweep(store: &Store) -> Result<Option<DateTime<Utc>>, StoreError> {
+    let raw = store.box_state(LAST_SWEEP).await?;
+    raw.map(|raw| parse_stamp("settings", LAST_SWEEP, &raw))
+        .transpose()
 }
 
 /// A clock that has gone backwards since the last sweep reads as a full period.
@@ -386,7 +419,6 @@ mod tests {
             up: || Some(Duration::ZERO),
             boot: || None,
             recheck: Duration::from_millis(20),
-            said_unsynced: false,
         };
         let task = sweeper(
             store,
@@ -395,6 +427,7 @@ mod tests {
             Duration::from_secs(3600),
             stop.clone(),
             sweeps,
+            drop,
         );
         (rounds, stop, task)
     }
@@ -688,8 +721,8 @@ mod tests {
             up: || Some(Duration::from_secs(3600)),
             boot: || Some("this boot".to_string()),
             recheck: RECHECK,
-            said_unsynced: false,
         };
+        let (events, report) = recording();
         let task = sweeper(
             store.clone(),
             trust,
@@ -700,6 +733,7 @@ mod tests {
                 *handed.lock().unwrap() = Some(at);
                 std::future::ready(())
             },
+            report,
         );
 
         let ran = tokio::time::timeout(Duration::from_secs(5), async {
@@ -714,6 +748,12 @@ mod tests {
 
         let bound = anchored + HOUR;
         assert_eq!(*given.lock().unwrap(), Some(bound));
+        let events = std::mem::take(&mut *events.lock().unwrap());
+        let [ahead @ SweepEvent::ClockAhead { by }] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert!(*by > Duration::from_secs(29 * 24 * 3600), "{by:?}");
+        assert_eq!(ahead.severity(), Severity::Info);
         let left: Vec<_> = store.audit(10, None).await.unwrap().items;
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].message, "old by the clock");
@@ -727,10 +767,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_round_that_cannot_read_its_anchor_sweeps_nothing() {
+    async fn a_round_that_cannot_read_its_anchor_sweeps_nothing_and_says_so() {
         let store = store().await;
         store.close().await;
         let (rounds, sweeps) = counting();
+        let (events, report) = recording();
         let stop = CancellationToken::new();
         let task = spawn_sweeper(
             store,
@@ -739,16 +780,108 @@ mod tests {
             Duration::from_secs(3600),
             stop.clone(),
             sweeps,
+            report,
         );
         tokio::time::sleep(Duration::from_millis(150)).await;
         stop.cancel();
         task.await.unwrap();
         assert_eq!(rounds.load(Ordering::SeqCst), 0);
+
+        let events = events.lock().unwrap();
+        let (first, rest) = events.split_first().expect("events");
+        assert!(matches!(first, SweepEvent::LastSweepUnread(_)), "{first:?}");
+        assert!(!rest.is_empty());
+        for event in rest {
+            assert!(matches!(event, SweepEvent::BoundUnread(_)), "{event:?}");
+            assert_eq!(event.severity(), Severity::Warning);
+            let source = std::error::Error::source(event).expect("a cause");
+            assert!(source.is::<StoreError>());
+        }
+    }
+
+    /// The store closes under the round, after its bound is read and recorded.
+    #[tokio::test]
+    async fn a_round_the_store_fails_midway_reports_it_and_the_next_goes_on() {
+        let store = store().await;
+        let (events, report) = recording();
+        let stop = CancellationToken::new();
+        let task = spawn_sweeper(
+            store,
+            (),
+            Duration::from_millis(20),
+            Duration::from_secs(3600),
+            stop.clone(),
+            |store: Store, _| async move {
+                store.close().await;
+            },
+            report,
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        stop.cancel();
+        task.await.unwrap();
+        let events = events.lock().unwrap();
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    SweepEvent::SweepUnrecorded(_),
+                    SweepEvent::BoundUnread(_),
+                    ..
+                ]
+            ),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unsynchronised_clock_and_an_endless_window_are_each_reported_once() {
+        let (events, report) = recording();
+        let (rounds, sweeps) = counting();
+        let stop = CancellationToken::new();
+        let trust = Trust {
+            clock: Syncing::default(),
+            up: || Some(SYNC_GRACE),
+            boot: || None,
+            recheck: RECHECK,
+        };
+        let every = Duration::from_millis(20);
+        let (keep, token) = (Duration::MAX, stop.clone());
+        let task = sweeper(store().await, trust, every, keep, token, sweeps, report);
+        let swept_twice = async {
+            while rounds.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), swept_twice)
+            .await
+            .expect("two rounds");
+        stop.cancel();
+        task.await.unwrap();
+        let events = events.lock().unwrap();
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    SweepEvent::WindowTooLong {
+                        keep_audit: Duration::MAX
+                    },
+                    SweepEvent::Unsynchronised
+                ]
+            ),
+            "{events:?}"
+        );
     }
 
     async fn stored(store: &Store) -> Option<Anchor> {
-        let anchor = store.box_state_doc(ANCHOR).await.expect("read");
-        value_or_logged_default(ANCHOR, anchor)
+        store.box_state_doc(ANCHOR).await.expect("read").value
+    }
+
+    type Events = Arc<std::sync::Mutex<Vec<SweepEvent>>>;
+
+    fn recording() -> (Events, impl FnMut(SweepEvent) + Send + 'static) {
+        let events = Events::default();
+        let kept = events.clone();
+        (events, move |event| kept.lock().unwrap().push(event))
     }
 
     async fn store() -> Store {
@@ -791,6 +924,7 @@ mod tests {
             .await
             .unwrap();
         let (rounds, sweeps) = counting();
+        let (events, report) = recording();
         let stop = CancellationToken::new();
         let task = spawn_sweeper(
             store.clone(),
@@ -799,6 +933,7 @@ mod tests {
             Duration::from_secs(24 * 3600),
             stop.clone(),
             sweeps,
+            report,
         );
 
         let ran = tokio::time::timeout(Duration::from_secs(5), async {
@@ -817,7 +952,14 @@ mod tests {
         let left: Vec<_> = store.audit(10, None).await.unwrap().items;
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].message, "new");
-        assert!(last_sweep(&store).await.is_some_and(|at| at >= now));
+        assert!(
+            last_sweep(&store)
+                .await
+                .unwrap()
+                .is_some_and(|at| at >= now)
+        );
+        let events = events.lock().unwrap();
+        assert!(events.is_empty(), "{events:?}");
     }
 
     #[tokio::test]
@@ -836,6 +978,7 @@ mod tests {
             Duration::from_secs(3600),
             stop.clone(),
             sweeps,
+            drop,
         );
 
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -861,7 +1004,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(last_sweep(&store).await, Some(at));
+        assert_eq!(last_sweep(&store).await.unwrap(), Some(at));
         assert_eq!(stored(&store).await, Some(anchor("this", 1000)));
         assert!(
             store
@@ -875,17 +1018,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_anchor_this_build_cannot_read_is_none_and_logged() {
+    async fn an_anchor_this_build_cannot_read_is_none_and_reported() {
         let store = store().await;
         store.set_box_state(ANCHOR, "not an anchor").await.unwrap();
-        let logs = crate::logs(&[]);
-        let _logging = tracing::subscriber::set_default(logs.ring().subscriber());
         assert_eq!(stored(&store).await, None);
-        let records = logs.ring().snapshot().records;
-        assert!(
-            records.iter().any(|r| r.message.contains("will not parse")
-                && r.fields.contains(&("key".to_string(), ANCHOR.to_string()))),
-            "{records:?}"
+
+        let (rounds, sweeps) = counting();
+        let (events, report) = recording();
+        let stop = CancellationToken::new();
+        let task = spawn_sweeper(
+            store,
+            (),
+            Duration::from_millis(50),
+            Duration::from_secs(3600),
+            stop.clone(),
+            sweeps,
+            report,
         );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        stop.cancel();
+        task.await.unwrap();
+        assert!(rounds.load(Ordering::SeqCst) > 0, "the round goes ahead");
+        let events = events.lock().unwrap();
+        let [event @ SweepEvent::BoundUnparseable(_)] = &events[..] else {
+            panic!("once, as the round replaces it: {events:?}");
+        };
+        let source = std::error::Error::source(event).expect("a cause");
+        assert!(source.is::<serde_json::Error>());
     }
 }

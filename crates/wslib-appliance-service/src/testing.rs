@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-pub use wslib_appliance_core::testing::{body_json, body_text};
+pub use wslib_appliance_core::testing::{Told, body_json, body_text};
 
 use axum::body::Body;
 use axum::http::StatusCode;
@@ -345,6 +345,7 @@ mod tests {
                 Branding::unbranded(),
                 "0.0.0",
                 crate::logs(&[]),
+                drop,
             ))
             .await;
 

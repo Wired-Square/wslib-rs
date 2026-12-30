@@ -43,6 +43,8 @@ use crate::control::socket::Peers;
 use crate::control::{bind_socket, serve_http1};
 use crate::extract::{Callers, Principal, ResolveCaller, Vouches};
 use crate::hooks::asserted;
+#[cfg(unix)]
+use crate::notice::Notices;
 
 /// Longer than the control socket's: the console keeps connections open.
 #[cfg(unix)]
@@ -151,13 +153,16 @@ pub async fn serve_app_socket(
     path: PathBuf,
     console_uid: u32,
     stop: CancellationToken,
+    notices: Notices,
 ) -> Result<(), ServeError> {
     let path = path.as_path();
     refuse_unusable(path, console_uid)?;
-    let (listener, _unlink) = bind_socket(path)?;
-    tracing::info!(path = %path.display(), console_uid, "app socket listening");
+    let (listener, _unlink) = bind_socket(path, &notices)?;
     let peers = AppPeers {
-        peers: Peers(listener),
+        peers: Peers {
+            listener,
+            notices: notices.clone(),
+        },
         console_uid,
         others: Arc::new(Semaphore::new(OTHERS)),
     };
@@ -166,6 +171,7 @@ pub async fn serve_app_socket(
         marked(router, console_uid),
         HEADER_READ_TIMEOUT,
         stop,
+        &notices,
     )
     .await
 }

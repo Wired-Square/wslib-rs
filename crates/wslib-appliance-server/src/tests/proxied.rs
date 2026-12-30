@@ -361,7 +361,8 @@ async fn serving_binds_no_control_socket() {
     let socket = dir.path().join("app.sock");
 
     let store = Store::open_in_memory(None).await.expect("store");
-    let server = Server::new(store, Branding::unbranded(), "0.0.0", crate::logs(&[]));
+    let logs = crate::logs(&[]);
+    let server = Server::new(store, Branding::unbranded(), "0.0.0", logs, drop);
     let serving = tokio::spawn({
         let (bootstrap, socket) = (bootstrap.clone(), socket.clone());
         let uid = own_uid(dir.path());
@@ -434,7 +435,8 @@ async fn anybody_but_the_console_holds_at_most_four_connections() {
 async fn the_overflow_uid_is_refused_as_the_console() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_in_memory(None).await.expect("store");
-    let server = Server::new(store, Branding::unbranded(), "0.0.0", crate::logs(&[]));
+    let logs = crate::logs(&[]);
+    let server = Server::new(store, Branding::unbranded(), "0.0.0", logs, drop);
     let socket = dir.path().join("app.sock");
     let refused = tokio::time::timeout(
         WITHIN,
@@ -464,6 +466,7 @@ async fn an_abstract_or_empty_path_is_refused() {
             Branding::unbranded(),
             "0.0.0",
             crate::logs(&[]),
+            drop,
         );
         let refused = tokio::time::timeout(
             WITHIN,

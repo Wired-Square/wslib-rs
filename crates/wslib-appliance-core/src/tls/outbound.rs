@@ -17,7 +17,6 @@ use tokio::sync::watch;
 use wslib_appliance_store::{Store, StoreError};
 use wslib_appliance_types::trust::Peer;
 use wslib_appliance_types::{TrustedCa, TrustedCert};
-use wslib_crypto::Fingerprint;
 use wslib_tls::{OsRead, Presented, ProbeError, Trust, Verdict};
 
 pub(crate) use wslib_tls::normalise_host;
@@ -25,6 +24,8 @@ pub(crate) use wslib_tls::normalise_host;
 use super::TlsError;
 use super::inspect::{self, parse};
 use crate::control::ServeError;
+use crate::error::Fault;
+use crate::notice::{BadFingerprint, Cause, Notice, Notices, OsTrustError};
 
 /// What this appliance trusts for the connections it makes; one per appliance,
 /// on [`ApplianceState`](crate::ApplianceState).
@@ -33,6 +34,7 @@ pub struct Outbound {
     trusting: Arc<wslib_tls::Outbound>,
     /// Held across a reading and its swap, so an older reading never lands last.
     reloading: tokio::sync::Mutex<()>,
+    notices: Notices,
 }
 
 /// How the OS store is read: `wslib_tls::Outbound::new`, except under test.
@@ -41,15 +43,20 @@ pub(crate) type OsStore =
 
 impl Outbound {
     /// Read the tables, and start reading the OS store in the background.
-    pub(crate) async fn load(store: &Store, os: OsStore) -> Result<Self, ServeError> {
-        let trust = read(store)
+    pub(crate) async fn load(
+        store: &Store,
+        os: OsStore,
+        notices: Notices,
+    ) -> Result<Self, ServeError> {
+        let trust = read(store, &notices)
             .await
             .map_err(|e| ServeError::Trust(Box::new(e)))?;
         let trusting = os(super::provider()?, trust).map_err(|e| ServeError::Trust(Box::new(e)))?;
-        tokio::spawn(log_os_reads(trusting.os_reads()));
+        tokio::spawn(tell_os_reads(trusting.os_reads(), notices.clone()));
         Ok(Self {
             trusting: Arc::new(trusting),
             reloading: tokio::sync::Mutex::new(()),
+            notices,
         })
     }
 
@@ -58,7 +65,7 @@ impl Outbound {
     #[doc(hidden)]
     pub async fn reload(&self, store: &Store) -> Result<(), StoreError> {
         let _one = self.reloading.lock().await;
-        self.trusting.set_trust(read(store).await?);
+        self.trusting.set_trust(read(store, &self.notices).await?);
         Ok(())
     }
 
@@ -121,17 +128,11 @@ impl Outbound {
 }
 
 /// Until the [`Outbound`] is dropped.
-async fn log_os_reads(mut reads: watch::Receiver<Option<OsRead>>) {
+async fn tell_os_reads(mut reads: watch::Receiver<Option<OsRead>>, notices: Notices) {
     loop {
-        if let Some(read) = &*reads.borrow_and_update() {
-            for e in read.errors.iter() {
-                tracing::warn!(
-                    error = e as &dyn std::error::Error,
-                    "reading the OS trust store"
-                );
-            }
-            let (added, skipped) = (read.added, read.skipped);
-            tracing::debug!(added, skipped, "OS trust store read");
+        let read = reads.borrow_and_update().clone();
+        for error in read.iter().flat_map(OsTrustError::each) {
+            notices.tell(Notice::OsTrustUnread(error));
         }
         if reads.changed().await.is_err() {
             return;
@@ -177,49 +178,46 @@ fn unreachable(e: ProbeError) -> TlsError {
 }
 
 /// The two tables, beside the OS's roots.
-async fn read(store: &Store) -> Result<Trust, StoreError> {
+async fn read(store: &Store, notices: &Notices) -> Result<Trust, StoreError> {
     let mut trust = Trust::os_roots();
     for pin in store.trusted_certs().await? {
         match canonical_sha256(&pin.sha256)
-            .and_then(|hex| hex.parse::<Fingerprint>().map_err(|e| e.to_string()))
+            .and_then(|hex| hex.parse().map_err(|_| BadFingerprint::NotHex))
         {
             Ok(fingerprint) => trust.pin(&pin.host, fingerprint),
-            Err(why) => {
-                tracing::warn!(host = %pin.host, why, "a pin holds no usable fingerprint and is ignored")
+            Err(source) => {
+                let host = pin.host;
+                notices.tell(Notice::PinIgnored { host, source });
             }
         }
     }
-    for ca in &store.trusted_cas().await? {
+    for ca in store.trusted_cas().await? {
         // A restored row was never checked by the route: skip a bad one.
-        if let Err(why) = anchor(&mut trust, ca) {
-            tracing::warn!(sha256 = %ca.sha256, why, "an installed authority was not read");
+        if let Err(source) = anchor(&mut trust, &ca) {
+            let sha256 = ca.sha256;
+            notices.tell(Notice::AuthorityIgnored { sha256, source });
         }
     }
     Ok(trust)
 }
 
-fn anchor(trust: &mut Trust, ca: &TrustedCa) -> Result<(), String> {
-    let leaf = parse(&ca.pem).map_err(|e| crate::redact::chain(&e))?;
+fn anchor(trust: &mut Trust, ca: &TrustedCa) -> Result<(), Cause> {
+    let leaf = parse(&ca.pem)?;
     if Ok(leaf.sha256()) != canonical_sha256(&ca.sha256) {
-        return Err("the row's fingerprint is not the certificate's".to_string());
+        return Err(Fault("the row's fingerprint is not the certificate's").into());
     }
-    trust
-        .anchor(&leaf.into_der())
-        .map_err(|e| crate::redact::chain(&e))
+    Ok(trust.anchor(&leaf.into_der())?)
 }
 
 /// A pasted SHA-256 fingerprint (bare, colon- or space-separated, either case)
 /// as the lowercase hex a pin is compared in.
-pub(crate) fn canonical_sha256(sha256: &str) -> Result<String, String> {
+pub(crate) fn canonical_sha256(sha256: &str) -> Result<String, BadFingerprint> {
     let hex = sha256.trim().replace([':', ' '], "").to_ascii_lowercase();
     if hex.len() != 64 {
-        return Err(format!(
-            "a sha-256 fingerprint is 64 hex characters, and this is {}",
-            hex.len()
-        ));
+        return Err(BadFingerprint::Length(hex.len()));
     }
     if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("a sha-256 fingerprint is hexadecimal".to_string());
+        return Err(BadFingerprint::NotHex);
     }
     Ok(hex)
 }
@@ -320,6 +318,7 @@ mod tests {
     use super::super::inspect::inspect_pem;
     use super::peer::{Authority, TlsPeer, self_signed};
     use super::*;
+    use crate::testing::Told;
 
     async fn store() -> Store {
         Store::open_in_memory(None).await.expect("store")
@@ -331,7 +330,8 @@ mod tests {
             .iter()
             .map(|root| parse(&root.pem).expect("readable").into_der())
             .collect();
-        let trust = read(store).await.expect("read");
+        let notices = Notices::new(drop);
+        let trust = read(store, &notices).await.expect("read");
         let trusting = wslib_tls::testing::outbound_with_os_roots(
             super::super::provider().unwrap(),
             trust,
@@ -341,6 +341,7 @@ mod tests {
         Arc::new(Outbound {
             trusting: Arc::new(trusting),
             reloading: tokio::sync::Mutex::new(()),
+            notices,
         })
     }
 
@@ -381,25 +382,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_read_of_the_os_trust_store_is_logged() {
-        let logs = crate::logs(&[]);
-        let _logging = tracing::subscriber::set_default(logs.ring().subscriber());
-        let _outbound = Outbound::load(&store().await, |provider, trust| {
-            wslib_tls::testing::outbound_with_os_roots(provider, trust, Vec::new())
-        })
-        .await
-        .expect("loads");
-        let logged = || {
-            let records = logs.ring().snapshot().records;
-            records.iter().any(|r| r.message == "OS trust store read")
+    async fn each_error_of_a_read_of_the_os_trust_store_is_told_and_a_clean_read_is_not() {
+        let unread = |why: &str| rustls_native_certs::Error {
+            context: "reading a bundle",
+            kind: rustls_native_certs::ErrorKind::Os(why.into()),
         };
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while !logged() {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .expect("the read is logged");
+        let mut faulty = OsRead::default();
+        faulty.errors = [unread("busy"), unread("gone")].into();
+        let told = Told::default();
+        let (reads, reading) = watch::channel(Some(OsRead::default()));
+        let telling = tokio::spawn(tell_os_reads(reading, told.notices()));
+        tokio::task::yield_now().await;
+        reads.send_replace(Some(faulty));
+        drop(reads);
+        telling.await.expect("ends with its sender");
+
+        let told = told.take();
+        assert_eq!(told.len(), 2, "{told:?}");
+        for (notice, why) in told.iter().zip(["busy", "gone"]) {
+            assert_eq!(
+                notice.to_string(),
+                "could not read all of the OS trust store"
+            );
+            assert_eq!(notice.severity(), crate::Severity::Warning);
+            let source = std::error::Error::source(notice).expect("a cause");
+            assert!(source.is::<rustls_native_certs::Error>());
+            assert!(source.to_string().contains(why), "{source}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pin_or_an_authority_that_is_not_usable_is_told_and_ignored() {
+        let store = store().await;
+        store.pin_cert(&pin("box", "AA:BB")).await.expect("pin");
+        let ca = Authority::new("Widget Root");
+        store
+            .trust_ca(&TrustedCa {
+                sha256: "ab".repeat(32),
+                ..trusted(&ca)
+            })
+            .await
+            .expect("the authority under the wrong fingerprint");
+
+        let told = Told::default();
+        read(&store, &told.notices()).await.expect("read");
+        let told = told.take();
+        let [
+            pin @ Notice::PinIgnored { host, source },
+            authority @ Notice::AuthorityIgnored { sha256, .. },
+        ] = &told[..]
+        else {
+            panic!("{told:?}");
+        };
+        assert_eq!((&**host, source), ("box", &BadFingerprint::Length(4)));
+        assert_eq!(*sha256, "ab".repeat(32));
+        assert_eq!(
+            crate::redact::chain(authority),
+            format!(
+                "the installed authority {sha256} is not usable and is ignored: the row's \
+                 fingerprint is not the certificate's"
+            )
+        );
+        for notice in [pin, authority] {
+            assert_eq!(notice.severity(), crate::Severity::Warning);
+        }
     }
 
     #[test]
@@ -433,6 +479,8 @@ mod tests {
         };
         let why = anchor(&mut Trust::default(), &ca)
             .expect_err("webpki refuses a signature algorithm that is not the body's");
+        assert!(why.is::<wslib_tls::AnchorError>());
+        let why = crate::redact::chain(&*why);
         assert!(
             why.starts_with("not usable as a trust anchor: the certificate does not verify: "),
             "{why}"

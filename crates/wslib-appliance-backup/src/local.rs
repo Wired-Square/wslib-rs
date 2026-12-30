@@ -122,7 +122,7 @@ mod tests {
         callers: Callers,
     ) -> Result<Built, ServeError> {
         let schedule = backups.clone();
-        Chassis::new(store, Branding::unbranded(), "0.0.0", logs.clone())
+        Chassis::new(store, Branding::unbranded(), "0.0.0", logs.clone(), drop)
             .local_api(backups.routes())
             .task(move |state, stop| schedule.run_schedule(state, stop))
             .build(Backend {

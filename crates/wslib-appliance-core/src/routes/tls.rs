@@ -63,7 +63,8 @@ async fn pin(
     State(app): State<ApplianceState>,
     Json(body): Json<PinPeer>,
 ) -> Result<Json<TrustedCert>, ApiError> {
-    let expected = canonical_sha256(&body.expect_sha256).map_err(ApiError::BadRequest)?;
+    let expected =
+        canonical_sha256(&body.expect_sha256).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let peer = app.outbound.inspect(&body.url).await?;
     if peer.certificate.sha256 != expected {
         audit!(

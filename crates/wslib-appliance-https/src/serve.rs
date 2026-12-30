@@ -383,7 +383,9 @@ mod tests {
         let bootstrap = bootstrap(dir.path(), socket.clone());
         let store = Store::open_in_memory(None).await.expect("store");
         let branding = wslib_appliance_types::Branding::unbranded();
-        let server = crate::Server::new(store, branding, "0.0.0", crate::logs(&[]));
+        let told = crate::testing::Told::default();
+        let server =
+            crate::Server::new(store, branding, "0.0.0", crate::logs(&[]), told.callback());
         let (stop, manager) = wslib_service::testing::stop();
         let serving = tokio::spawn(async move { server.serve(&bootstrap, stop).await });
         tokio::time::timeout(crate::tests::WITHIN, manager.ready())
@@ -392,6 +394,12 @@ mod tests {
         tokio::net::UnixStream::connect(&socket)
             .await
             .expect("the control socket listens by the time it is ready");
+        let told = told.take();
+        assert!(
+            told.iter()
+                .any(|notice| matches!(notice, crate::Notice::PairMinted { .. })),
+            "a pair made before the server is built is told too: {told:?}"
+        );
 
         manager.stop();
         let served = tokio::time::timeout(crate::tests::WITHIN, serving)

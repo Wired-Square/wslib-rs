@@ -21,21 +21,46 @@ this crate supplies what its routes are written against.
 - **`ApiError`**, rendered as `wslib-http-error`'s body, and `audit!`, which
   writes a row to the audit log for a change a route made, or with
   `audit!(warn: ..)` for one it refused. A name of the product's that reaches
-  an audit row goes through `clean_name` first. A mounted route may answer wslib-http-error's `ApiError` instead: the chassis
-  logs its cause, URL credentials stripped, and takes it out of the response.
-  So a product adds no recorder of its own round the chassis, and one of its
-  own inside a mount takes the `ApiError` out too, or the cause is logged
-  twice.
+  an audit row goes through `clean_name` first. A mounted route may answer
+  wslib-http-error's `ApiError` instead. Either way the client reads only what
+  was attempted, and the cause is a `Notice` (below). A product adds no
+  recorder of its own round the chassis, and one inside a mount takes the
+  `ApiError` out of the response, or the failure is told twice.
 - **`Logs`**: the ring the Logs screen reads, capturing this family's crates
   and the product's own by target. Code with no `ApplianceState` emits an
   `audit` event instead of calling `audit!`, and it becomes a row. Name every
   crate of the product's that emits an `audit` event: one from any other
   target is dropped. A field named like a credential is captured as
   `[redacted]`, a backstop behind `wslib_secret::Secret`.
-- **`TaskTable`** and `spawn_sweeper`, for work that runs beside the routes,
-  and `feed`/`sse` for live views.
+- **`TaskTable`**, which is wslib-tasks's, and `spawn_sweeper`, for work that
+  runs beside the routes, and `feed`/`sse` for live views. Both workers take a
+  callback for what goes wrong.
 - **`tls`**: the serving pair, and outbound trust in the OS store, pinned
   hosts and installed authorities (below).
+
+## What the appliance tells its app
+
+This crate logs nothing. The server and `daemon` each take a callback, called
+with a `Notice` for each thing that happens outside an answer: a request that
+failed and why, an audit row the store refused, a serving pair replaced, a
+registered task that panicked. An app that logs every one:
+
+```rust
+fn log_notice(notice: Notice) {
+    let cause = notice
+        .source()
+        .map(|cause| wslib_telemetry::foreign_error(&wslib_error::Chain::new(cause)));
+    match notice.severity() {
+        Severity::Error => tracing::error!(cause, "{notice}"),
+        Severity::Warning => tracing::warn!(cause, "{notice}"),
+        Severity::Info => tracing::info!(cause, "{notice}"),
+    }
+}
+```
+
+A cause is raw. `foreign_error` strips the credentials of a URL in it; what a
+database driver writes may still quote a row. The callback must not block,
+and a panic in it unwinds into the task that raised the notice.
 
 ## Asking again
 

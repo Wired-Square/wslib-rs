@@ -7,6 +7,14 @@
   `sign_in_failed`, exported here.
 - A refused sign-in, password change or password reset is written to the
   audit log directly, and no longer to the journal or the Logs screen.
+- **Breaking:** `Server::new` and `daemon` take a callback as their last
+  argument, handed a `Notice` for each thing wslib-appliance-core logged, the
+  serving pair a start mints or replaces included. An app that wants those
+  lines logs them there: see wslib-appliance-core 0.5.0, which has the
+  function to do it and the other changed signatures (`feed`,
+  `spawn_sweeper`, `TaskTable`, `ApiError::internal`).
+- `Notice`, `Severity`, `SweepEvent` and `Panicked` are exported, and
+  `testing::Harness::notices` answers those told since the last call.
 
 ## 0.4.0
 

@@ -565,6 +565,7 @@ mod tests {
                 wslib_appliance_types::Branding::unbranded(),
                 "0.0.0",
                 crate::logs(&[]),
+                drop,
             )
             .serve_local(&bootstrap, std::future::pending()),
         )

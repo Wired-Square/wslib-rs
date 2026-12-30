@@ -17,6 +17,10 @@ here.
   rungs (`Viewer`, `Operator`, `Admin`, `SessionAdmin`, `HostAdmin`), which
   this crate re-exports.
 
+Nothing here logs. `Server::new` and `daemon` take a callback, which is
+handed a `Notice` for each thing that happens outside an answer; the example
+in `Notice`'s docs logs every one.
+
 ## Behind a console
 
 The console asserts the caller in one header, which
@@ -100,3 +104,4 @@ let _ = rustls::crypto::ring::default_provider().install_default();
   `builder().console_app(name, usernames)` declares an app the console in
   front runs, so the harness answers the console's `GET /api/switcher`. It
   lists an app for the usernames given, not by the console's own checks.
+  `Harness::notices` answers the notices told since the last call.

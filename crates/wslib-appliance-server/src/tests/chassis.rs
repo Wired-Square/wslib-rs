@@ -40,6 +40,7 @@ async fn a_registered_task_runs_against_the_state_and_ends_when_serving_does() {
         Branding::unbranded(),
         crate::testing::Harness::VERSION,
         logs(&[]),
+        drop,
     )
     .task(move |state, stop| async move {
         assert_eq!(product_of(&state), Branding::unbranded().app_name);
@@ -69,6 +70,7 @@ async fn winding_down_waits_for_work_run_to_completion_before_the_audit_log_clos
         Branding::unbranded(),
         Harness::VERSION,
         logs(&[]),
+        drop,
     )
     .build(
         Arc::new(backend::no_tls()),
@@ -282,7 +284,7 @@ async fn a_route_prefix_is_one_segment_and_never_one_already_served() {
         "/..",
         "/a b",
     ] {
-        let server = Server::new(store.clone(), Branding::unbranded(), "0", logs(&[]));
+        let server = Server::new(store.clone(), Branding::unbranded(), "0", logs(&[]), drop);
         let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             server.route(prefix, Router::<ApplianceState>::new())
         }));

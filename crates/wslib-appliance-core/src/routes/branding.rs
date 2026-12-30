@@ -96,6 +96,7 @@ mod tests {
                 wslib_appliance_types::Branding::unbranded(),
                 "0.0.0",
                 crate::logs(&[]),
+                drop,
             )
             .build(Backend {
                 callers: Callers::nobody(),

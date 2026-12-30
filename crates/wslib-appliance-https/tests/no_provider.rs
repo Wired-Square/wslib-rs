@@ -32,7 +32,7 @@ async fn serving_with_no_crypto_provider_is_refused_and_fires_the_handle() {
         })
         .expect("resolves");
     let store = Store::open_in_memory(None).await.expect("store");
-    let server = Server::new(store, Branding::unbranded(), "0.0.0", logs(&[]));
+    let server = Server::new(store, Branding::unbranded(), "0.0.0", logs(&[]), drop);
     let stopped = server.shutdown();
 
     let serving = server.serve(&bootstrap, std::future::pending());

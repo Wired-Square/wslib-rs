@@ -139,6 +139,6 @@ mod tests {
         session.negotiate_params().await.unwrap();
         answer.await.unwrap();
 
-        assert_eq!(session.chunk_budget(), UDP_CHUNK_SIZE);
+        assert_eq!(session.chunk_size(), UDP_CHUNK_SIZE);
     }
 }

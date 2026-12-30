@@ -125,13 +125,42 @@ impl WifiCredentials {
     }
 }
 
-/// What the device holds; a field it could not read in time is `None`.
+/// What the device holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProvisioningStatus {
     pub ssid: Option<String>,
     pub security: Option<WifiSecurity>,
     pub status: WifiStatus,
     pub ip_address: Option<Ipv4Addr>,
+}
+
+/// A device's status, and the fields whose read failed or timed out.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct StatusRead {
+    /// An unread field is `None` here, and an unread status `Disconnected`.
+    pub status: ProvisioningStatus,
+    pub unread: Vec<UnreadField>,
+}
+
+/// A field of [`ProvisioningStatus`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum StatusField {
+    Ssid,
+    Security,
+    Status,
+    IpAddress,
+}
+
+/// A status field that could not be read; a timeout's source is
+/// `btleplug::Error::TimedOut`.
+#[derive(Debug, thiserror::Error)]
+#[error("reading the device's {field:?} failed")]
+#[non_exhaustive]
+pub struct UnreadField {
+    pub field: StatusField,
+    pub source: btleplug::Error,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0
+
+- Logs nothing, and no longer depends on `tracing`.
+- `UploadProgress::no_hash_verdict`, on the final event: the device took
+  every byte without saying that they match the image's hash, which was a
+  warning for some such uploads. Serialised only when true.
+- `Session::undecodable_replies` counts the replies dropped because they did
+  not decode, which were log lines.
+- `Session::chunk_size`: the image data per upload request, which
+  `negotiate_params` changes and logged.
+- Already returned, so only the line is gone: an upload that lost ground
+  (`UploadProgress::resumed_from`) and a transport that closed
+  (`Error::LinkClosed`, though not the error it closed with).
+- Gone without a replacement: the lines on a reset that got no reply, which
+  `reset` documents as success, on a reply that no request awaits, and on a
+  BLE link's MTU and the fragments it drops.
+
 ## 0.2.0
 
 - `Error::Unencodable`: ciborium refused a payload, with its error, boxed,

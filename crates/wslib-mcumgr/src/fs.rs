@@ -382,7 +382,7 @@ impl Session {
 
     /// The path rides in every request, so it comes out of the data's room.
     fn fs_chunk_budget(&self, remote_path: &str) -> Result<usize, Error> {
-        let budget = self.chunk_budget();
+        let budget = self.chunk_size();
         match budget.checked_sub(remote_path.len()) {
             Some(room) if room >= MIN_CHUNK_SIZE => Ok(room),
             _ => Err(Error::FsPathTooLong {

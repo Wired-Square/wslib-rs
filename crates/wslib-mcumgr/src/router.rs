@@ -3,11 +3,11 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
-use tracing::debug;
 
 use crate::header::Header;
 use crate::{Error, Group, Transport};
@@ -26,6 +26,7 @@ pub(crate) struct Router {
     transport: Arc<dyn Transport>,
     routes: Mutex<Routes>,
     reader: OnceLock<AbortHandle>,
+    undecodable: AtomicU64,
 }
 
 struct Routes {
@@ -45,6 +46,7 @@ impl Router {
                 by_seq: HashMap::new(),
             }),
             reader: OnceLock::new(),
+            undecodable: AtomicU64::new(0),
         });
         let reader = tokio::spawn(read(transport, Arc::downgrade(&router)));
         let _ = router.reader.set(reader.abort_handle());
@@ -84,23 +86,23 @@ impl Router {
     }
 
     fn deliver(&self, frame: Vec<u8>) {
-        let header = match Header::decode(&frame) {
-            Ok(header) => header,
-            Err(e) => {
-                return debug!(
-                    error = &e as &dyn std::error::Error,
-                    "dropping an undecodable SMP frame"
-                );
-            }
+        let Ok(header) = Header::decode(&frame) else {
+            return self.count_undecodable();
         };
         let mut routes = self.lock();
-        let Entry::Occupied(route) = routes.by_seq.entry(header.seq) else {
-            return debug!(seq = header.seq, "dropping an SMP reply no request awaits");
-        };
-        if (route.get().group, route.get().command) != (header.group, header.command) {
-            return debug!(?header, "dropping an SMP reply to another command");
+        if let Entry::Occupied(route) = routes.by_seq.entry(header.seq)
+            && (route.get().group, route.get().command) == (header.group, header.command)
+        {
+            let _ = route.remove().reply.send(Ok(frame));
         }
-        let _ = route.remove().reply.send(Ok(frame));
+    }
+
+    pub(crate) fn count_undecodable(&self) {
+        self.undecodable.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn undecodable(&self) -> u64 {
+        self.undecodable.load(Ordering::Relaxed)
     }
 
     fn close(&self) {
@@ -127,19 +129,12 @@ impl Drop for Router {
 
 /// Holds no strong reference while it waits, so the router's drop ends it.
 async fn read(transport: Arc<dyn Transport>, router: Weak<Router>) {
-    let error = loop {
-        match transport.receive().await {
-            Ok(frame) => match router.upgrade() {
-                Some(router) => router.deliver(frame),
-                None => return,
-            },
-            Err(e) => break e,
+    while let Ok(frame) = transport.receive().await {
+        match router.upgrade() {
+            Some(router) => router.deliver(frame),
+            None => return,
         }
-    };
-    debug!(
-        error = &error as &dyn std::error::Error,
-        "SMP transport closed"
-    );
+    }
     if let Some(router) = router.upgrade() {
         router.close();
     }

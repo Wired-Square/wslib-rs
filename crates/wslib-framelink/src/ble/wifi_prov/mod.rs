@@ -9,4 +9,7 @@ mod uuids;
 
 pub use session::WifiProvSession;
 pub(crate) use session::open_session;
-pub use types::{ProvisioningEvent, ProvisioningStatus, WifiCredentials, WifiSecurity, WifiStatus};
+pub use types::{
+    ProvisioningEvent, ProvisioningStatus, StatusField, StatusRead, UnreadField, WifiCredentials,
+    WifiSecurity, WifiStatus,
+};

@@ -128,8 +128,8 @@ mod tests {
 
     #[test]
     fn the_connection_failure_comes_before_the_closing_one() {
-        let failed = outcome::<()>(Err(Error::BleLinkDropped), Err(timed_out()));
-        assert!(matches!(failed, Err(Error::BleLinkDropped)));
+        let failed = outcome::<()>(Err(Error::ConnectionClosed), Err(timed_out()));
+        assert!(matches!(failed, Err(Error::ConnectionClosed)));
     }
 
     #[test]

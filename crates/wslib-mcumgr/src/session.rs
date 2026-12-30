@@ -10,7 +10,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Semaphore, mpsc};
-use tracing::{debug, warn};
 
 use crate::frame::{self, BytesRef, Empty, decode_reply};
 use crate::header::{Header, Op};
@@ -100,8 +99,21 @@ impl Session {
         self.chunk_size.store(chunk, Ordering::Release);
         self.buf_count
             .store(params.buf_count.max(1), Ordering::Release);
-        debug!(?params, chunk, "negotiated mcumgr params");
         Ok(params)
+    }
+
+    /// The image data per upload request: what [`new`](Self::new) was given,
+    /// until [`negotiate_params`](Self::negotiate_params) learns the device's.
+    pub fn chunk_size(&self) -> usize {
+        self.chunk_size.load(Ordering::Acquire)
+    }
+
+    /// The replies dropped because they did not decode: a frame with no SMP
+    /// header, or an upload's acknowledgement, which the upload then takes as
+    /// lost. One that fails its request is that request's error, uncounted,
+    /// and so are the fragments a transport drops before they make a frame.
+    pub fn undecodable_replies(&self) -> u64 {
+        self.router.undecodable()
     }
 
     pub async fn echo(&self, text: &str) -> Result<String, Error> {
@@ -142,7 +154,7 @@ impl Session {
         let (events, rx) = mpsc::channel(PROGRESS_CHANNEL_DEPTH);
         let upload = Upload {
             router: Arc::clone(&self.router),
-            chunk_size: self.chunk_size.load(Ordering::Acquire),
+            chunk_size: self.chunk_size(),
             window: upload_window(
                 self.router.transport().max_in_flight(),
                 self.buf_count.load(Ordering::Acquire),
@@ -192,19 +204,12 @@ impl Session {
         let mut replies = self.send(Group::Os, CMD_RESET, reset_frame).await?;
         match tokio::time::timeout(ROUND_TRIP_TIMEOUT, replies.next()).await {
             Ok(Ok(reply)) => decode_reply::<Empty>(&reply, "reset").map(drop),
-            _ => {
-                warn!("no reply to reset; the device has likely rebooted");
-                Ok(())
-            }
+            _ => Ok(()),
         }
     }
 
     pub(crate) fn router(&self) -> Arc<Router> {
         Arc::clone(&self.router)
-    }
-
-    pub(crate) fn chunk_budget(&self) -> usize {
-        self.chunk_size.load(Ordering::Acquire)
     }
 
     pub(crate) async fn request<Q: Serialize, R: DeserializeOwned>(
@@ -280,7 +285,6 @@ impl Stalls {
         if self.count > MAX_RESUMES_WITHOUT_PROGRESS {
             return Err(Error::UploadStalled { offset: at, total });
         }
-        warn!(offset = at, "upload lost ground; resuming");
         Ok(())
     }
 }
@@ -308,7 +312,21 @@ impl Upload {
             bytes_sent,
             total_bytes: self.firmware.len(),
             image_hash: None,
+            no_hash_verdict: false,
             resumed_from: None,
+        }
+    }
+
+    /// An ack that does not decode is as good as lost: the next probe learns
+    /// where the device is.
+    fn ack_or_lost(&self, frame: &[u8], off: usize) -> Result<Option<UploadAck>, Error> {
+        match decode_reply(frame, &format!("upload chunk at {off}")) {
+            Ok(ack) => Ok(Some(ack)),
+            Err(Error::Decode(_) | Error::Undecodable { .. }) => {
+                self.router.count_undecodable();
+                Ok(None)
+            }
+            Err(e) => Err(e),
         }
     }
 
@@ -332,8 +350,9 @@ impl Upload {
         let total = self.firmware.len();
         let sha = Sha256::digest(&self.firmware).to_vec();
         let image_hash = mcuboot_image_hash(&self.firmware)?;
-        let complete = |resumed_from| UploadProgress {
+        let complete = |verdict: Option<bool>, resumed_from| UploadProgress {
             image_hash: Some(image_hash.clone()),
+            no_hash_verdict: verdict.is_none(),
             resumed_from,
             ..self.progress(total)
         };
@@ -346,8 +365,7 @@ impl Upload {
                 return Ok(());
             }
             if probe_at >= total {
-                warn!("the device holds the whole image already; it gave no hash verdict");
-                self.emit(complete(resumed_from)).await;
+                self.emit(complete(None, resumed_from)).await;
                 return Ok(());
             }
             let seq = replies.expect(Group::Image, CMD_UPLOAD)?;
@@ -377,12 +395,10 @@ impl Upload {
                 return Err(beyond_image(ack.off, total));
             }
             if ack.off == total {
-                match ack.matched {
-                    Some(false) => return Err(Error::HashMismatch),
-                    None => warn!("a repeated chunk completed the upload; no hash verdict"),
-                    Some(true) => {}
+                if ack.matched == Some(false) {
+                    return Err(Error::HashMismatch);
                 }
-                self.emit(complete(resumed_from)).await;
+                self.emit(complete(ack.matched, resumed_from)).await;
                 return Ok(());
             }
             let event = UploadProgress {
@@ -422,7 +438,7 @@ impl Upload {
             let frame = frame?;
             if Header::decode(&frame)?.seq == seq {
                 replies.forget();
-                return ack_or_lost(&frame, off);
+                return self.ack_or_lost(&frame, off);
             }
             reject_stale_mismatch(&frame)?;
         }
@@ -483,7 +499,7 @@ impl Upload {
                     reject_stale_mismatch(&frame)?;
                     continue;
                 };
-                let Some(ack) = ack_or_lost(&frame, chunk.start)? else {
+                let Some(ack) = self.ack_or_lost(&frame, chunk.start)? else {
                     return Ok(Some(chunk.start));
                 };
                 if ack.matched == Some(false) {
@@ -499,6 +515,7 @@ impl Upload {
                 let last = chunk.end == total;
                 let event = UploadProgress {
                     image_hash: last.then(|| image_hash.to_vec()),
+                    no_hash_verdict: last && ack.matched.is_none(),
                     ..self.progress(ack.off)
                 };
                 if !self.emit(event).await || last {
@@ -518,22 +535,6 @@ fn reset_frame(seq: u8) -> Result<Vec<u8>, Error> {
         force: u8,
     }
     frame::encode(Op::Write, Group::Os, CMD_RESET, seq, &Reset { force: 0 })
-}
-
-/// An ack that does not decode is as good as lost: the next probe learns
-/// where the device is.
-fn ack_or_lost(frame: &[u8], off: usize) -> Result<Option<UploadAck>, Error> {
-    match decode_reply(frame, &format!("upload chunk at {off}")) {
-        Ok(ack) => Ok(Some(ack)),
-        Err(e @ (Error::Decode(_) | Error::Undecodable { .. })) => {
-            warn!(
-                error = &e as &dyn std::error::Error,
-                "an undecodable upload ack"
-            );
-            Ok(None)
-        }
-        Err(e) => Err(e),
-    }
 }
 
 /// A late final ack from an earlier pass still carries the device's verdict.
@@ -1181,6 +1182,41 @@ mod tests {
 
         assert_eq!(*device.written.lock().unwrap(), image.to_vec());
         assert!(device.garble_once_at.lock().unwrap().is_empty());
+        assert_eq!(session.undecodable_replies(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_frame_with_no_smp_header_is_counted() {
+        let device = ImageDevice::default();
+        device.responses.lock().unwrap().push_back(vec![0x03]);
+        let session = session_on(Arc::new(device));
+
+        run_upload(&session, &test_image(), TEST_CHUNK_TIMEOUT)
+            .await
+            .unwrap();
+
+        assert_eq!(session.undecodable_replies(), 1);
+    }
+
+    #[tokio::test]
+    async fn only_the_final_event_says_the_device_gave_no_hash_verdict() {
+        let one_chunk = Arc::from(make_image([0x5A; 32], &[0xCC; 4]));
+        for image in [one_chunk, test_image()] {
+            for verdict in [None, Some(true)] {
+                let session = session_on(Arc::new(ImageDevice {
+                    verdict,
+                    ..ImageDevice::default()
+                }));
+
+                let reported = run_upload(&session, &image, TEST_CHUNK_TIMEOUT)
+                    .await
+                    .unwrap();
+
+                let (last, earlier) = reported.split_last().unwrap();
+                assert_eq!(last.no_hash_verdict, verdict.is_none());
+                assert!(earlier.iter().all(|p| !p.no_hash_verdict));
+            }
+        }
     }
 
     #[tokio::test]

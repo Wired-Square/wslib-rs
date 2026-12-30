@@ -6,7 +6,6 @@ use btleplug::api::{Characteristic, Peripheral as _, WriteType};
 use btleplug::platform::Peripheral;
 use futures_core::Stream;
 use tokio::sync::Mutex;
-use tracing::debug;
 use uuid::Uuid;
 
 use crate::header::{HEADER_LEN, Header, Op};
@@ -65,7 +64,6 @@ impl BleTransport {
         let mtu = usize::from(peripheral.mtu());
         let max_write = mtu.saturating_sub(ATT_WRITE_HEADER).max(MIN_WRITE);
         peripheral.subscribe(&characteristic).await?;
-        debug!(mtu, max_write, "SMP over BLE open");
         Ok(Self {
             peripheral,
             characteristic,
@@ -130,7 +128,6 @@ impl Rx {
             } else if let Ok(bytes) = tokio::time::timeout(self.reassembly_timeout, next).await {
                 bytes
             } else {
-                debug!("SMP over BLE: dropping an unfinished frame");
                 self.frames = Reassembly::default();
                 continue;
             };
@@ -156,10 +153,6 @@ impl Reassembly {
     /// first lost its tail, the second its head.
     fn push(&mut self, notification: &[u8]) {
         if opens_a_reply(notification) && self.cannot_continue_with(notification.len()) {
-            debug!(
-                dropped = self.buf.len(),
-                "SMP over BLE: a reply began before the last was whole"
-            );
             self.buf.clear();
         }
         self.latest_notification_at = self.buf.len();
@@ -198,10 +191,6 @@ impl Reassembly {
                         0 => self.buf.len(),
                         at => at,
                     };
-                    debug!(
-                        dropped = resync_at,
-                        "SMP over BLE: bytes that start no reply"
-                    );
                     self.buf.drain(..resync_at);
                     self.latest_notification_at = 0;
                 }

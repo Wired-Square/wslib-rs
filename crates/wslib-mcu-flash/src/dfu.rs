@@ -23,7 +23,7 @@ use dfu_core::{DfuIo, DfuProtocol};
 use crate::error::{FlashError, Result, failed};
 use crate::image;
 use crate::ports::{SerialPort, TtySettle};
-use crate::progress::{FlashProgress, FlashStage, check_cancel};
+use crate::progress::{FlashProgress, FlashStage, Progress, check_cancel};
 
 pub use transport::{DeviceStatus, DfuRequest, DfuState, DfuStatus, DownloadFailure};
 
@@ -355,9 +355,9 @@ pub fn detach_and_flash(
 
     if mode == DfuMode::Runtime {
         detach(&info, interface_number, progress)?;
-        progress.on_progress(&format!(
-            "Waiting for {usb_serial} to re-enumerate in DFU mode…"
-        ));
+        progress.on_progress(Progress::WaitingForDfuMode {
+            usb_serial: usb_serial.to_owned(),
+        });
         (info, interface_number) =
             poll_until(options.reenumerate_timeout, options.poll, progress, || {
                 find_dfu(usb_serial)
@@ -389,8 +389,7 @@ pub fn detach_and_flash(
         options.poll,
         progress,
     )?;
-    let paths: Vec<&str> = ports.iter().map(|p| p.path.as_str()).collect();
-    progress.on_progress(&format!("{usb_serial} is back on {}", paths.join(", ")));
+    progress.on_progress(Progress::back(usb_serial, &ports));
     Ok(ports)
 }
 
@@ -399,7 +398,9 @@ fn detach(
     interface_number: u8,
     progress: &mut dyn FlashProgress,
 ) -> Result<()> {
-    progress.on_progress(&format!("Detaching {} into DFU mode", friendly_name(info)));
+    progress.on_progress(Progress::Detaching {
+        device: friendly_name(info),
+    });
     let (device, interface) = open_interface(info, interface_number)?;
     let dfu = DfuSync::new(ExactLength::new(
         dfu_nusb::DfuNusb::open(device, interface, 0)
@@ -407,9 +408,7 @@ fn detach(
     ));
     // A device may drop off the bus before acknowledging DETACH; the wait for DFU mode decides.
     if let Err(e) = dfu.detach() {
-        progress.on_progress(&format!(
-            "DFU_DETACH reported {e}; waiting for DFU mode anyway"
-        ));
+        progress.on_progress(Progress::DetachUnanswered(Box::new(e)));
     }
     if !dfu.will_detach() {
         let _ = dfu.usb_reset();
@@ -459,12 +458,12 @@ fn open(
     progress: &mut dyn FlashProgress,
 ) -> Result<(nusb::Device, Io)> {
     let (device, interface) = open_interface(info, interface_number)?;
-    progress.on_progress(&format!(
-        "Connected: {} ({:04x}:{:04x})",
+    progress.on_progress(Progress::Connected(format!(
+        "{} ({:04x}:{:04x})",
         friendly_name(info),
         info.vendor_id(),
         info.product_id()
-    ));
+    )));
     let io = ExactLength::new(
         dfu_nusb::DfuNusb::open(device.clone(), interface, alt)
             .map_err(|e| failed("DFU handshake failed", e))?,
@@ -491,7 +490,7 @@ fn write(
                 progress.on_bytes(done, total as u64);
                 if progress.cancelled() && !reset_sent {
                     reset_sent = true;
-                    progress.on_progress("Cancellation requested — resetting device…");
+                    progress.on_progress(Progress::Cancelling);
                     let _ = device.reset();
                 }
             }
@@ -696,7 +695,7 @@ mod tests {
     struct CancelAfter(AtomicUsize);
 
     impl FlashProgress for CancelAfter {
-        fn on_progress(&mut self, _message: &str) {}
+        fn on_progress(&mut self, _: Progress) {}
 
         fn cancelled(&self) -> bool {
             self.0

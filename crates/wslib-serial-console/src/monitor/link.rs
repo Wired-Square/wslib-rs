@@ -1,4 +1,4 @@
-use std::{error::Error, io, path::Path};
+use std::{error::Error, path::Path};
 
 use wslib_mcu_flash::ports::{SERIAL_BY_PATH_DIR, by_path_index, not_attached};
 use wslib_serial::{
@@ -6,10 +6,9 @@ use wslib_serial::{
     SerialWriter,
 };
 
-use super::PortKey;
+use super::{LineError, PortKey};
 #[cfg(any(test, feature = "test-support"))]
 use crate::test_support::{FakeLink, FakePorts};
-use wslib_error::Chain;
 
 /// Where a monitor's ports come from.
 #[derive(Clone)]
@@ -19,23 +18,13 @@ pub(crate) enum Opener {
     Fake(FakePorts),
 }
 
-pub(super) enum Unresolved {
-    /// No attached device answers to the key.
-    Missing(String),
-    Failed(String),
-}
-
-fn usb_serial_tty(serial: &str) -> Result<Option<String>, Unresolved> {
+fn usb_serial_tty(serial: &str) -> Result<Option<String>, LineError> {
     Ok(wslib_serial::ports()
-        .map_err(listing_failed)?
+        .map_err(LineError::Listing)?
         .into_iter()
         .filter(|port| matches!(&port.kind, PortKind::Usb(usb) if usb.serial.as_deref() == Some(serial)))
         .map(|port| port.path)
         .min_by_key(|path| (!path.starts_with("/dev/cu."), path.clone())))
-}
-
-fn listing_failed(error: io::Error) -> Unresolved {
-    Unresolved::Failed(format!("listing ports: {}", Chain::new(&error)))
 }
 
 fn topology_tty(name: &str) -> Option<String> {
@@ -46,7 +35,7 @@ fn topology_tty(name: &str) -> Option<String> {
 }
 
 impl Opener {
-    pub(super) fn resolve(&self, key: &PortKey) -> Result<String, Unresolved> {
+    pub(super) fn resolve(&self, key: &PortKey) -> Result<String, LineError> {
         let found = match (self, key) {
             (_, PortKey::Tty(path)) => return Ok(path.clone()),
             (Self::Serial, PortKey::UsbSerial(serial)) => usb_serial_tty(serial)?,
@@ -54,7 +43,7 @@ impl Opener {
             #[cfg(any(test, feature = "test-support"))]
             (Self::Fake(ports), _) => ports.resolve(key),
         };
-        found.ok_or_else(|| Unresolved::Missing(not_attached(key).to_string()))
+        found.ok_or_else(|| LineError::Missing(not_attached(key)))
     }
 
     pub(super) fn open(&self, path: &str, baud: u32) -> Result<Link, SerialError> {
@@ -125,7 +114,9 @@ impl Link {
 
 #[cfg(test)]
 mod tests {
-    use std::fmt;
+    use std::{fmt, io};
+
+    use wslib_error::Chain;
 
     use super::*;
 
@@ -147,12 +138,9 @@ mod tests {
     #[test]
     fn a_listing_that_failed_says_so_with_each_cause() {
         let cause = io::Error::new(io::ErrorKind::PermissionDenied, "sysfs is closed");
-        let failed = listing_failed(io::Error::other(Denied(cause)));
-        let Unresolved::Failed(why) = failed else {
-            panic!("a failure");
-        };
+        let failed = LineError::Listing(io::Error::other(Denied(cause)));
         assert_eq!(
-            why,
+            Chain::new(&failed).to_string(),
             "listing ports: the port list is unreadable: sysfs is closed"
         );
     }

@@ -23,7 +23,7 @@ use crate::error::{FlashError, Result, failed};
 use crate::identity::{Mac, reported_mac};
 use crate::output;
 use crate::ports;
-use crate::progress::{FlashProgress, FlashStage, check_cancel};
+use crate::progress::{FlashProgress, FlashStage, Progress, check_cancel};
 
 const READ_CHUNK_SIZE: u32 = 64 * 1024;
 const READ_BLOCK_SIZE: u32 = 1024;
@@ -141,14 +141,14 @@ fn connect_for_write(
 
     let info = check_expected_mac(options, chip_info_from(&mut flasher))?;
     if let Some(info) = &info {
-        progress.on_progress(&format!(
-            "Connected: {} · MAC {} · {}",
+        progress.on_progress(Progress::Connected(format!(
+            "{} · MAC {} · {}",
             info.chip,
             reported_mac(info.mac),
             info.flash_size_bytes
                 .map(|b| format!("{} MB flash", b / (1024 * 1024)))
                 .unwrap_or_else(|| "flash size unknown".to_string()),
-        ));
+        )));
     }
 
     if let Some(size) = options.flash_size {
@@ -171,7 +171,7 @@ fn patch_bootloader(
     if address == 0x0
         && let Some(notes) = patch_image_header(buffer, options, chip)?
     {
-        progress.on_progress(&format!("Patched image header: {notes}"));
+        progress.on_progress(Progress::PatchedHeader(notes));
     }
     Ok(())
 }
@@ -269,7 +269,10 @@ pub fn read_flash(
         Ok(())
     })?;
 
-    progress.on_progress(&format!("Saved {total} bytes to {}", output_path.display()));
+    progress.on_progress(Progress::Saved {
+        bytes: total,
+        path: output_path.to_owned(),
+    });
     Ok(())
 }
 
@@ -769,7 +772,7 @@ mod tests {
         #[derive(Default)]
         struct Bytes(Vec<(u64, u64)>);
         impl FlashProgress for Bytes {
-            fn on_progress(&mut self, _message: &str) {}
+            fn on_progress(&mut self, _: Progress) {}
             fn on_bytes(&mut self, done: u64, total: u64) {
                 self.0.push((done, total));
             }

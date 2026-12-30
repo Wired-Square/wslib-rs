@@ -24,7 +24,9 @@ session.reset().await?;
   resumed from the offset the device reports, one event per acknowledged
   chunk and cancelled by dropping the stream, with `UploadOptions` for the
   image number and timeouts; `test`, `confirm`, `confirm_running`, `reset`,
-  `echo` and `negotiate_params`. Requests may run at once from several
+  `echo` and `negotiate_params`. The final event's `no_hash_verdict` says
+  whether the device left the image's hash unchecked, and
+  `undecodable_replies` counts the replies dropped. Requests may run at once from several
   tasks: one task per session reads the replies and routes each by sequence
   number, so a session is made within a tokio runtime.
 - The file system group: `fs_upload`, `fs_download`, `fs_status`, `fs_hash`,
@@ -47,5 +49,5 @@ None is on by default; without one there is no socket.
   `CONFIG_MCUMGR_TRANSPORT_BT_REASSEMBLY`.
 
 ```toml
-wslib-mcumgr = { version = "0.2", registry = "wired-square" }
+wslib-mcumgr = { version = "0.3", registry = "wired-square" }
 ```

@@ -590,7 +590,8 @@ async fn a_revoked_port_tells_each_console_why_then_closes_it() {
     reading(&mut logs).await;
 
     let key = PortKey::Tty(PATH.into());
-    assert!(within(bench.monitors.revoke(&key, "handed to the flasher")).await);
+    let ended = within(bench.monitors.revoke(&key, "handed to the flasher")).await;
+    assert_eq!(ended.map(|ended| ended.subscriptions), Some(2));
     let revoked = ConsoleEvent::Error {
         message: "handed to the flasher".into(),
     };

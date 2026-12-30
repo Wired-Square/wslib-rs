@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0
+
+- Logs nothing, and no longer depends on `tracing`.
+- `Monitors::on_line_change` tells the host when a port's line opens or is
+  lost, with nobody subscribed, which were log lines. A `LineChange::Lost`
+  carries the port's state and a typed `LineError`. It is also told of a port
+  that cannot be found or opened, once until the state changes and not at
+  each try.
+- **Breaking:** `Monitors::revoke` returns `Option<Revoked>` in place of a
+  `bool`: the path of the line it closed and how many subscriptions it ended,
+  or `None` when no monitor had the port.
+- Gone without a replacement: the lines on a port paused, released or closed
+  while idle, and on each wait to reopen.
+- `monitor` takes wslib-mcu-flash 0.3 to 0.6; `PortIdentity` is the same in
+  each.
+
 ## 0.4.1
 
 - `monitor` takes wslib-mcu-flash 0.3 to 0.5; `PortIdentity` is the same in

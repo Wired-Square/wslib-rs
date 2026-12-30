@@ -14,8 +14,8 @@ pub use wire::{Frame, frames, text};
 mod monitor;
 #[cfg(feature = "monitor")]
 pub use monitor::{
-    Bounds, MonitorOptions, Monitored, Monitors, Paused, PortKey, Refusal, Seat, Subscription,
-    Update,
+    Bounds, LineChange, LineError, MonitorOptions, Monitored, Monitors, Paused, PortKey, Refusal,
+    Revoked, Seat, Subscription, Update,
 };
 
 #[cfg(all(feature = "monitor", any(test, feature = "test-support")))]

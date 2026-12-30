@@ -16,7 +16,7 @@ use crate::chip::lookup_stm32_pid;
 use crate::error::{FlashError, Result, failed};
 use crate::image::{self, pad_word_with_ff};
 use crate::output;
-use crate::progress::{FlashProgress, FlashStage, check_cancel};
+use crate::progress::{FlashProgress, FlashStage, Progress, check_cancel};
 
 const SYNC_BYTE: u8 = 0x7F;
 const ACK: u8 = 0x79;
@@ -125,14 +125,14 @@ pub fn flash(
     let mut session = connect(port, options)?;
 
     let (chip_name, flash_size_kb) = lookup_stm32_pid(session.pid);
-    progress.on_progress(&format!(
-        "Connected: {chip_name} (PID 0x{:04X}, BL v{}{})",
+    progress.on_progress(Progress::Connected(format!(
+        "{chip_name} (PID 0x{:04X}, BL v{}{})",
         session.pid,
         session.bootloader_version(),
         flash_size_kb
             .map(|kb| format!(", {kb} KB flash"))
             .unwrap_or_default(),
-    ));
+    )));
 
     let spans = image::load_spans(image_path, address)?;
     let total: u64 = spans.iter().map(|s| s.data.len() as u64).sum();
@@ -233,7 +233,10 @@ fn read_memory_to(
         Ok(())
     })?;
 
-    progress.on_progress(&format!("Saved {total} bytes to {}", output_path.display()));
+    progress.on_progress(Progress::Saved {
+        bytes: total,
+        path: output_path.to_owned(),
+    });
     Ok(())
 }
 
@@ -689,7 +692,7 @@ mod tests {
     struct Cancelled;
 
     impl FlashProgress for Cancelled {
-        fn on_progress(&mut self, _: &str) {}
+        fn on_progress(&mut self, _: Progress) {}
 
         fn cancelled(&self) -> bool {
             true

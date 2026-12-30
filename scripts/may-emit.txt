@@ -2,9 +2,6 @@ wslib-telemetry  # the consumer's own tool
 wslib-cli  # exit::fail renders its own command's failure
 wslib-build-id  # prints cargo: directives for the build script that calls it
 # Debt: each comes off when its last tracing call or print goes.
-wslib-framelink
-wslib-mcumgr
-wslib-serial-console
 wslib-appliance-auth
 wslib-appliance-backup
 wslib-appliance-config

@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.9.0
+
+- Logs nothing, and no longer depends on `tracing`.
+- **Breaking:** a device registry that cannot be read is an error, where it
+  was logged and taken as empty, so that a pinned device was looked for by
+  discovery. `registry::target_for` returns a `Result`, and `open_smp`, `ota`
+  and `ota_cancellable` fail with its error; `open_smp_on` and `ota_on` use no
+  registry. A file that cannot be read is `Error::RegistryRead`, where it was
+  `Error::Io`.
+- **Breaking:** `WifiProvSession::status` returns a `StatusRead`: the
+  `ProvisioningStatus`, and in `unread` each field whose read failed or timed
+  out with its error, which were log lines. It no longer returns a `Result`,
+  as it never failed.
+- **Breaking:** `open_smp`, `open_smp_on`, `open_smp_udp` and `open_smp_ble`
+  return an `OpenedSmp`: the `session`, and in `params_unread` why the
+  device's buffer sizes could not be read, which was a log line. An update
+  reports the same as `OtaEvent::DefaultChunkSize`.
+- `Discovery::stop` stops a discovery and its clones and returns once its
+  mDNS browses are released, so another can start on the same responder.
+- A `Discovery::start_with` refused one of its browses releases the other.
+- A dropped `Discovery` stops its BLE scan, which kept running.
+- A BLE session opened while the scanner restarts pauses the next scan, which
+  ran through it.
+- BLE notifications that end always end `provision` and `watch` with
+  `Error::NotificationsEnded`, and an SMP session with a closed link. A
+  reader that had fallen behind was not told, and waited for ever.
+  `Error::BleLinkDropped`, which nothing returned, is gone.
+- `Discovery::notifications_dropped` counts the BLE notifications dropped
+  because their reader fell behind. The frames a session drops are counted in
+  `framing_stats`, as before.
+- A `DiscoveryEvent::Error` reports a BLE link that failed to close when its
+  last session dropped, and an mDNS browse that could not be taken again.
+- Gone without a replacement: the lines on sessions opened, updates stopped,
+  scans paused and resumed, devices withdrawn from mDNS, and a refused mDNS
+  verify or a failed read of a BLE advertisement, which are tried again.
+- On wslib-mcumgr 0.3.
+
 ## 0.8.0
 
 - On wslib-framelink-protocol 0.3 and wslib-framelink-board 0.4: the session

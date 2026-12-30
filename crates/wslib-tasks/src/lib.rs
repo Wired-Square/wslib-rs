@@ -10,21 +10,44 @@ use std::hash::Hash;
 use std::time::Duration;
 
 use tokio::sync::{Mutex, Notify};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 /// For a write [`TaskTable::run`] was not notified of, such as one from another
 /// process.
 const RESYNC: Duration = Duration::from_secs(60);
 
-/// What one pass did. All zeros is the steady state.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Reconciled {
+/// What one pass did. All zeros and no panic is the steady state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reconciled<K> {
     pub started: usize,
     /// Tasks ended and not replaced.
     pub stopped: usize,
     /// Rows whose value changed, or whose task had ended: stopped, then started.
     pub restarted: usize,
+    /// The tasks this pass found ended in a panic, or that panicked as it
+    /// stopped them; each is also counted as stopped or restarted.
+    pub panicked: Vec<Panicked<K>>,
+}
+
+impl<K> Default for Reconciled<K> {
+    fn default() -> Self {
+        Self {
+            started: 0,
+            stopped: 0,
+            restarted: 0,
+            panicked: Vec::new(),
+        }
+    }
+}
+
+/// A row whose task panicked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Panicked<K> {
+    pub key: K,
+    /// `None` when the panic's payload was not text.
+    pub message: Option<String>,
 }
 
 struct Running<T> {
@@ -41,6 +64,8 @@ struct Running<T> {
 /// every task it stops: a task must end promptly when its token is cancelled.
 pub struct TaskTable<K, T> {
     running: Mutex<HashMap<K, Running<T>>>,
+    /// Kept here until a pass returns, so one dropped part-way loses none.
+    panicked: std::sync::Mutex<Vec<Panicked<K>>>,
     wake: Notify,
     root: CancellationToken,
 }
@@ -49,6 +74,7 @@ impl<K, T> Default for TaskTable<K, T> {
     fn default() -> Self {
         Self {
             running: Mutex::default(),
+            panicked: std::sync::Mutex::default(),
             wake: Notify::new(),
             root: CancellationToken::new(),
         }
@@ -70,7 +96,7 @@ impl<K: Clone + Eq + Hash, T: PartialEq> TaskTable<K, T> {
         &self,
         desired: impl IntoIterator<Item = (K, T)>,
         mut start: impl FnMut(&K, &T, CancellationToken) -> Option<F>,
-    ) -> Reconciled
+    ) -> Reconciled<K>
     where
         F: Future<Output = ()> + Send + 'static,
     {
@@ -95,7 +121,7 @@ impl<K: Clone + Eq + Hash, T: PartialEq> TaskTable<K, T> {
         }
         for id in &ending {
             let task = running.get_mut(id).expect("listed above");
-            let _ = (&mut task.handle).await;
+            self.ended(id, (&mut task.handle).await);
             running.remove(id);
         }
         for id in ending {
@@ -119,6 +145,7 @@ impl<K: Clone + Eq + Hash, T: PartialEq> TaskTable<K, T> {
                 running.insert(id, task);
             }
         }
+        counts.panicked = self.take_panicked();
         counts
     }
 
@@ -126,15 +153,16 @@ impl<K: Clone + Eq + Hash, T: PartialEq> TaskTable<K, T> {
     /// 60 s after the last pass when nothing notifies, until `stop` fires; then
     /// stop every task and wait for each.
     ///
-    /// `report` is given the counts of each pass that changed something, and the
-    /// error of each failed read, which leaves the running tasks as they are.
+    /// `report` is given what each pass did that changed something, the error of
+    /// each failed read, which leaves the running tasks as they are, and what
+    /// the final stop did if a task panicked in it.
     /// Dropped part-way, this stops every task without waiting.
     pub async fn run<D, Fut, I, E, S, F>(
         &self,
         stop: CancellationToken,
         mut desired: D,
         mut start: S,
-        mut report: impl FnMut(Result<Reconciled, E>),
+        mut report: impl FnMut(Result<Reconciled<K>, E>),
     ) where
         D: FnMut() -> Fut,
         Fut: Future<Output = Result<I, E>>,
@@ -162,9 +190,37 @@ impl<K: Clone + Eq + Hash, T: PartialEq> TaskTable<K, T> {
 
         self.root.cancel();
         let running = std::mem::take(&mut *self.running.lock().await);
-        for task in running.into_values() {
-            let _ = task.handle.await;
+        let stopped = running.len();
+        for (id, task) in running {
+            self.ended(&id, task.handle.await);
         }
+        let panicked = self.take_panicked();
+        if !panicked.is_empty() {
+            report(Ok(Reconciled {
+                stopped,
+                panicked,
+                ..Reconciled::default()
+            }));
+        }
+    }
+
+    fn ended(&self, id: &K, joined: Result<(), JoinError>) {
+        if let Some(Ok(payload)) = joined.err().map(JoinError::try_into_panic) {
+            let formatted = payload.downcast_ref::<String>().cloned();
+            self.panicked().push(Panicked {
+                key: id.clone(),
+                message: formatted
+                    .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string())),
+            });
+        }
+    }
+
+    fn take_panicked(&self) -> Vec<Panicked<K>> {
+        std::mem::take(&mut *self.panicked())
+    }
+
+    fn panicked(&self) -> std::sync::MutexGuard<'_, Vec<Panicked<K>>> {
+        self.panicked.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn spawn<F>(
@@ -229,9 +285,9 @@ mod tests {
         assert_eq!(
             table.reconcile([("a", 99)], idle).await,
             Reconciled {
-                started: 0,
                 stopped: 1,
-                restarted: 1
+                restarted: 1,
+                ..Reconciled::default()
             }
         );
         assert!(was.is_cancelled(), "the superseded task was left running");
@@ -245,14 +301,146 @@ mod tests {
         let table = table();
         let ends_at_once = |_: &&str, _: &u32, _| Some(async {});
         table.reconcile([("a", 1)], ends_at_once).await;
-        while !table.running.lock().await["a"].handle.is_finished() {
-            tokio::task::yield_now().await;
-        }
+        until_ended(&table, "a").await;
 
         assert_eq!(
             table.reconcile([("a", 1)], idle).await.restarted,
             1,
             "an unchanged row is not evidence of a running task"
+        );
+    }
+
+    /// Panics at once for a config of 0, and otherwise once stopped.
+    fn panics(
+        id: &&'static str,
+        config: &u32,
+        stop: CancellationToken,
+    ) -> Option<impl Future<Output = ()> + Send + use<>> {
+        let (id, at_once) = (*id, *config == 0);
+        Some(async move {
+            if !at_once {
+                stop.cancelled().await;
+            }
+            panic!("{id} broke")
+        })
+    }
+
+    fn broke(key: &'static str) -> Panicked<&'static str> {
+        Panicked {
+            key,
+            message: Some(format!("{key} broke")),
+        }
+    }
+
+    async fn until_ended(table: &TaskTable<&'static str, u32>, id: &str) {
+        while !table.running.lock().await[id].handle.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_task_found_ended_in_a_panic_is_restarted_and_named() {
+        let table = table();
+        table.reconcile([("a", 0)], panics).await;
+        until_ended(&table, "a").await;
+
+        assert_eq!(
+            table.reconcile([("a", 0)], idle).await,
+            Reconciled {
+                restarted: 1,
+                panicked: vec![broke("a")],
+                ..Reconciled::default()
+            }
+        );
+        assert_eq!(
+            table.reconcile([("a", 0)], idle).await,
+            Reconciled::default(),
+            "a panic is told once"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_task_that_panics_while_a_pass_stops_it_is_named() {
+        let table = table();
+        table.reconcile([("a", 1)], panics).await;
+        assert_eq!(
+            table.reconcile([], panics).await,
+            Reconciled {
+                stopped: 1,
+                panicked: vec![broke("a")],
+                ..Reconciled::default()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_panic_message_is_none_unless_it_is_text() {
+        let table = table();
+        let start = |id: &&'static str, _: &u32, _| {
+            let id = *id;
+            Some(async move {
+                match id {
+                    "literal" => panic!("boom"),
+                    _ => std::panic::panic_any(7),
+                }
+            })
+        };
+        table
+            .reconcile([("literal", 0), ("number", 0)], start)
+            .await;
+        let mut panicked = table.reconcile([], start).await.panicked;
+        panicked.sort_by_key(|p| p.key);
+        let messages: Vec<_> = panicked.iter().map(|p| p.message.as_deref()).collect();
+        assert_eq!(messages, [Some("boom"), None]);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_task_is_not_a_panic() {
+        let table = table();
+        table.reconcile([("a", 1)], idle).await;
+        table.running.lock().await["a"].handle.abort();
+        until_ended(&table, "a").await;
+        assert_eq!(
+            table.reconcile([("a", 1)], idle).await,
+            Reconciled {
+                restarted: 1,
+                ..Reconciled::default()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_panic_a_dropped_pass_found_is_told_by_the_next() {
+        let table = table();
+        let gates = HashMap::from(["a", "b"].map(|id| (id, CancellationToken::new())));
+        let start = |id: &&'static str, _: &u32, _| {
+            let (id, gate) = (*id, gates[id].clone());
+            Some(async move {
+                gate.cancelled().await;
+                panic!("{id} broke")
+            })
+        };
+        table.reconcile([("a", 1), ("b", 1)], start).await;
+        let order: Vec<_> = table.running.lock().await.keys().copied().collect();
+        {
+            let mut pass = pin!(table.reconcile([], start));
+            assert!(poll_once(&mut pass).await.is_pending());
+            gates[order[0]].cancel();
+            for _ in 0..16 {
+                tokio::task::yield_now().await;
+                assert!(poll_once(&mut pass).await.is_pending());
+            }
+            assert_eq!(*table.panicked(), [broke(order[0])]);
+        }
+
+        gates[order[1]].cancel();
+        assert_eq!(
+            table.reconcile([], start).await,
+            Reconciled {
+                stopped: 1,
+                panicked: vec![broke(order[0]), broke(order[1])],
+                ..Reconciled::default()
+            }
         );
     }
 
@@ -351,7 +539,7 @@ mod tests {
         fn swapped<'a>(
             &'a self,
             table: &'a TaskTable<&'static str, &'static str>,
-        ) -> impl Future<Output = Reconciled> + 'a {
+        ) -> impl Future<Output = Reconciled<&'static str>> + 'a {
             table.reconcile([("a", "y"), ("b", "x")], |id, token, stop| {
                 self.start(id, token, stop)
             })
@@ -412,8 +600,8 @@ mod tests {
             pass.await,
             Reconciled {
                 started: 1,
-                stopped: 0,
-                restarted: 1
+                restarted: 1,
+                ..Reconciled::default()
             }
         );
         assert_eq!(swap.clashes(), [""; 0]);
@@ -564,13 +752,55 @@ mod tests {
 
         let counts = |started, restarted| Reconciled {
             started,
-            stopped: 0,
             restarted,
+            ..Reconciled::default()
         };
         assert_eq!(
             reported,
             [Ok(counts(1, 0)), Err(Unreadable), Ok(counts(0, 1))],
             "the second pass changed nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_reports_a_panic_its_final_stop_found() {
+        let table = table();
+        let stop = CancellationToken::new();
+        let mut reported = Vec::new();
+        table
+            .run(
+                stop.clone(),
+                || async { Ok::<_, std::convert::Infallible>([("a", 1), ("b", 1)]) },
+                |id, config, token| {
+                    let task = panics(id, config, token.clone())?;
+                    let id = *id;
+                    Some(async move {
+                        match id {
+                            "a" => task.await,
+                            _ => token.cancelled().await,
+                        }
+                    })
+                },
+                |pass| {
+                    reported.push(pass.unwrap());
+                    stop.cancel();
+                },
+            )
+            .await;
+
+        assert_eq!(
+            reported,
+            [
+                Reconciled {
+                    started: 2,
+                    ..Reconciled::default()
+                },
+                Reconciled {
+                    stopped: 2,
+                    panicked: vec![broke("a")],
+                    ..Reconciled::default()
+                }
+            ]
         );
     }
 }

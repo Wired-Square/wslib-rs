@@ -26,7 +26,13 @@
 //!         server.ui(bootstrap.ui.clone()).serve(&bootstrap, stop).await?;
 //!         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
 //!     })
-//!     .map_or_else(std::process::ExitCode::from, |()| std::process::ExitCode::SUCCESS)
+//!     .map_or_else(
+//!         |failure| {
+//!             eprintln!("myappliance: {}", wslib_error::Chain::new(&failure));
+//!             std::process::ExitCode::FAILURE
+//!         },
+//!         |()| std::process::ExitCode::SUCCESS,
+//!     )
 //! # }
 //! ```
 //!

@@ -1,6 +1,7 @@
 mod fixture;
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,7 +14,7 @@ use serde_json::json;
 use wslib_mcp::CancellationToken;
 use wslib_mcp::http::{
     self, BearerAuth, BearerVerifier, Caller, ClientPolicy, ConnectionObserver, HostPolicy,
-    HttpConfig, HttpError,
+    HttpConfig, HttpError, Refusal,
 };
 use wslib_mcp::result::ok_text;
 use wslib_mcp::server::ToolServer;
@@ -34,6 +35,17 @@ impl ConnectionObserver for Recording {
             .unwrap()
             .push(("disconnected", id.to_string()));
     }
+    fn refused(&self, peer: SocketAddr, reason: Refusal) {
+        assert!(peer.ip().is_loopback(), "{peer}");
+        self.0
+            .lock()
+            .unwrap()
+            .push(("refused", format!("{reason:?}")));
+    }
+}
+
+fn refused(reason: Refusal) -> (&'static str, String) {
+    ("refused", format!("{reason:?}"))
 }
 
 struct Running {
@@ -231,6 +243,38 @@ async fn bearer_token_is_required_when_set() {
 }
 
 #[tokio::test]
+async fn the_observer_is_told_why_a_token_was_refused_and_not_of_one_admitted() {
+    let verifier = |token: &str| (token == TOKEN).then(|| Caller::new("alpha"));
+    for auth in [
+        BearerAuth::Token(TOKEN.into()),
+        BearerAuth::Verifier(Arc::new(verifier)),
+    ] {
+        let running = Running::start(HttpConfig {
+            auth,
+            ..Default::default()
+        })
+        .await;
+        running.raw().send().await.unwrap();
+        let basic = running.raw().header("Authorization", "Basic d3Jvbmc=");
+        basic.send().await.unwrap();
+        running.raw().bearer_auth("wrong").send().await.unwrap();
+        running.raw().bearer_auth(TOKEN).send().await.unwrap();
+
+        let events = running.stop().await;
+        assert_eq!(
+            events[..3],
+            [
+                refused(Refusal::NoToken),
+                refused(Refusal::NoToken),
+                refused(Refusal::BadToken)
+            ]
+        );
+        assert_eq!(events[3].0, "connected");
+        assert!(events[4..].iter().all(|(event, _)| *event != "refused"));
+    }
+}
+
+#[tokio::test]
 async fn host_policy_gates_the_host_header() {
     let loopback = Running::start(HttpConfig::default()).await;
     let refused = loopback
@@ -263,14 +307,15 @@ async fn host_policy_gates_the_host_header() {
 #[tokio::test]
 async fn client_policy_gates_the_peer_address() {
     let elsewhere = ClientPolicy::Subnets(vec!["10.0.0.0/8".parse().unwrap()]);
-    let refused = Running::start(HttpConfig {
+    let running = Running::start(HttpConfig {
         allowed_clients: elsewhere,
         ..Default::default()
     })
     .await;
-    assert_eq!(refused.raw().send().await.unwrap().status(), 403);
-    assert!(
-        refused.stop().await.is_empty(),
+    assert_eq!(running.raw().send().await.unwrap().status(), 403);
+    assert_eq!(
+        running.stop().await,
+        [refused(Refusal::Address)],
         "a refused client is never reported connected"
     );
 

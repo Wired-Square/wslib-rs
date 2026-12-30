@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.0
+
+- **Breaking:** logs and prints nothing, but for the Application event log
+  under the Windows service control manager. `run`'s `Failure` is the only
+  word of how a service failed, and an app that drops it exits silently.
+- **Breaking:** `From<Failure> for ExitCode` is gone, so that no app does so
+  unawares. In place of `.map_or_else(ExitCode::from, |()| ExitCode::SUCCESS)`,
+  print `wslib_error::Chain::new(&failure)` and return `ExitCode::FAILURE`.
+  `{failure}` alone leaves the cause out. Where stderr goes nowhere, log it
+  too.
+- **Breaking:** `Failure::Panicked` holds `Option<PanicMessage>`, the panic's
+  text, as its `source()`.
+- `run` leaves the process's panic hook alone, where it replaced it while
+  `main` ran. Under the service control manager it adds one that records the
+  panic in the event log and calls the one before it.
+- `Daemon::on_fault` takes a callback told each `Fault`: systemd not
+  notified, its watchdog not fed, or a signal that cannot be listened for.
+  They were logged; without a callback nobody hears.
+- The event log gets the service's warnings whether or not a subscriber is
+  installed, and nothing from a service run in a console.
+- Gone without a replacement: the lines on serving, which `Stop::manager` and
+  the app's own ready tell, and on stopping, which the `Stop` completing
+  tells.
+
 ## 0.2.1
 
 - The service's log line for a failure uses wslib-error's `Chain`. A cause

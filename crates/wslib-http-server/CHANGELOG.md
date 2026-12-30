@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0
+
+- Logs nothing, and no longer depends on `tracing`.
+- **Breaking:** `serve_http`, `serve_https`, `serve_redirect`, `serve_local`
+  and `Https::serve` return `Served`, whose `open_at_grace` counts the
+  connections closed because the grace period ran out after the stop. It was
+  a warning without the count.
+- `on_accept_error` on `Listener` and `LocalSocket` takes a callback told each
+  `AcceptError`: an accept the OS refused, or a local peer closed for
+  unreadable credentials. Both were logged; without a callback nobody hears.
+- `LocalSocket::replaced_stale` says whether `bind` removed a socket nobody
+  answered on, which was a warning.
+- Gone without a replacement: the lines on starting to listen or redirect,
+  which `local_addr` and the call itself tell, and the debug line for a
+  connection that never said which protocol it speaks.
+
 ## 0.2.0
 
 - `server_config_from_pem` and `server_config_from_pem_files` return

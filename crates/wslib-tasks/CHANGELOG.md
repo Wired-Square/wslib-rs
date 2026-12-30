@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- `Reconciled` has `panicked`: a `Panicked { key, message }` for each task a
+  pass found ended in a panic, or that panicked as the pass stopped it. A task
+  that panicked every pass read only as `restarted: 1`. A cancelled task is
+  not a panic.
+- `Reconciled` is `Reconciled<K>`, by the table's key, and no longer `Copy`.
+- `run` also calls `report` after its final stop, if a task panicked in it.
+
 ## 0.2.0
 
 - The crate no longer logs, and `tracing` is gone. `run` takes a fourth

@@ -115,7 +115,6 @@ impl<S: AsyncRead + Unpin> AsyncRead for Undecided<S> {
             .as_mut()
             .is_some_and(|sniff| sniff.deadline.as_mut().poll(cx).is_ready());
         if overdue {
-            tracing::debug!("dropped a connection that never said what it was");
             return Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "the peer did not begin a request",

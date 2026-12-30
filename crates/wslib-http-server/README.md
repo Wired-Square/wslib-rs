@@ -25,8 +25,19 @@ Without TLS, `serve_http(Listener::bind(address, Bounds::SERVING).await?, app, s
 `stop` is any `Future<Output = ()>`: a `CancellationToken`'s
 `cancelled_owned()`, or several sources joined by the caller.
 
-The listeners log under the `wslib_http_server` tracing target; an app that
-filters by target has to include it.
+The crate logs nothing. What went wrong without ending the serving is told to
+the callback you give it, and to nobody without one; how the stop went is
+returned:
+
+```rust
+let listener = Listener::bind(address, Bounds::SERVING)
+    .await?
+    .on_accept_error(|e| tracing::error!(error = &e as &dyn std::error::Error, "accept"));
+let served = serve_http(listener, app, stop).await?;
+if served.open_at_grace > 0 {
+    tracing::warn!(connections = served.open_at_grace, "closed at the grace period");
+}
+```
 
 ## What's here
 
@@ -39,6 +50,14 @@ filters by target has to include it.
   before serving and port 0 resolves; `local_addr` gives the port bound.
   `Listener::from_tcp(tcp, bounds)` holds a listener the caller bound. A bind
   error is the OS's, without context; add your own.
+- **`on_accept_error`**, on a `Listener` or a `LocalSocket`: told each
+  `AcceptError`, with the `io::Error` as its `source()`. `Accept` is tried
+  again after a second, so a process out of file descriptors tells one a
+  second. `Credentials` is a local peer closed because the OS would not say
+  who it is. A peer gone before its accept is not told.
+- **`Served`**, from every serve call: `open_at_grace`, the connections
+  closed because `grace` ran out after the stop. `Https` counts both its
+  listeners.
 - **`Bounds`**: `connections` held at once, taken before `accept` so the rest
   wait in the kernel's backlog; `head`, the deadline on the TLS handshake, on
   saying which protocol the peer speaks, and on each http/1.1 request head;
@@ -75,6 +94,7 @@ filters by target has to include it.
   `LocalSocket::bind(path, mode, bounds)` removes a socket nobody answers
   on, refuses a live one or anything that is not a socket, and puts the socket at `path` with `mode` already set; it is
   unlinked when serving ends, unless something else is at `path` by then.
+  `replaced_stale()` says whether it removed one.
   `mode` is only the file's permissions: who can connect also turns on the
   socket's group and its directory, which are the app's to arrange.
   `LocalSocket::from_listener` holds a socket the caller bound, and leaves

@@ -28,6 +28,8 @@ use windows_sys::Win32::System::Services::{
     QueryServiceConfig2W, SERVICE_CONFIG_PRESHUTDOWN_INFO, SERVICE_PRESHUTDOWN_INFO,
 };
 
+use wslib_error::Chain;
+
 use crate::progress::{Progress, State, Status};
 use crate::{Failure, Main, Manager, Stop, Value};
 
@@ -75,12 +77,6 @@ fn service_main(_: Vec<OsString>) {
         let requested = requested.clone();
         service_control_handler::register(&name, move |control| match control {
             ServiceControl::Stop | ServiceControl::Preshutdown | ServiceControl::Shutdown => {
-                let control = match control {
-                    ServiceControl::Stop => "stop",
-                    ServiceControl::Preshutdown => "preshutdown",
-                    _ => "shutdown",
-                };
-                tracing::info!(control, ?grace, "stopping");
                 requested.cancel();
                 ServiceControlHandlerResult::NoError
             }
@@ -96,7 +92,7 @@ fn service_main(_: Vec<OsString>) {
                 Level::Error,
                 format_args!(
                     "could not register for service controls: {}",
-                    wslib_error::Chain::new(&e)
+                    Chain::new(&e)
                 ),
             );
             *lock(&OUTCOME) = Some(Err(Failure::ServiceManager(Box::new(e))));
@@ -135,8 +131,9 @@ fn service_main(_: Vec<OsString>) {
         );
     }
 
+    record_panics(name.clone());
     let mut stopped = None;
-    let ended = crate::drive(&name, grace, requested, main, |token| {
+    let ended = crate::drive(grace, requested, main, |token| {
         stopped = Some(token.clone());
         tokio::spawn({
             let (token, progress) = (token.clone(), progress.clone());
@@ -147,32 +144,37 @@ fn service_main(_: Vec<OsString>) {
         });
         Stop::new(Manager::WindowsService, token, progress.clone())
     });
+    if let Err(failure) = &ended {
+        record(&name, Level::Error, Chain::new(failure));
+    }
     let asked = stopped.is_some_and(|token| token.is_cancelled())
         && !matches!(ended, Err(Failure::Overran(_)));
     *lock(&OUTCOME) = Some(ended);
     progress.stopped(asked);
 }
 
+/// A panic's own words go to stderr, which a service has none of.
+fn record_panics(service: String) {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        record(
+            &service,
+            Level::Error,
+            format_args!("a thread of the service {panic}"),
+        );
+        previous(panic);
+    }));
+}
+
 #[repr(u16)]
-pub(crate) enum Level {
+enum Level {
     Warning = EVENTLOG_WARNING_TYPE,
     Error = EVENTLOG_ERROR_TYPE,
 }
 
-/// Through `tracing` once a subscriber is installed, and to the Application
-/// event log before then. An error is one the service ends in, so it goes to
-/// the event log as well.
-pub(crate) fn record(service: &str, level: Level, message: impl Display) {
-    let subscribed = crate::subscribed();
-    if subscribed {
-        match level {
-            Level::Warning => tracing::warn!(%service, "{message}"),
-            Level::Error => tracing::error!(%service, "{message}"),
-        }
-    }
-    if !subscribed || matches!(level, Level::Error) {
-        to_event_log(service, level as REPORT_EVENT_TYPE, &message.to_string());
-    }
+/// To the Application event log.
+fn record(service: &str, level: Level, message: impl Display) {
+    to_event_log(service, level as REPORT_EVENT_TYPE, &message.to_string());
 }
 
 /// .NET Framework's message file maps every event ID to its first string, so

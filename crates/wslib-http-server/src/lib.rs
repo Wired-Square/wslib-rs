@@ -30,7 +30,7 @@ use tokio::task::{JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
 use tower::util::MapResponse;
 
-pub use bounded::{Bounds, Listener};
+pub use bounded::{AcceptError, Bounds, Listener};
 #[cfg(unix)]
 pub use local::{LocalSocket, serve_local};
 pub use redirect::{redirect_router, serve_redirect};
@@ -51,15 +51,22 @@ const H2_SEND_BUFFER: usize = 64 * 1024;
 const H2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(20);
 const H2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How serving ended, once stopped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Served {
+    /// Connections still open when the grace period ended, and closed then.
+    pub open_at_grace: usize,
+}
+
 /// Serve `router` over plain HTTP on `listener` until `stop` completes and it
 /// has drained.
 pub async fn serve_http(
     listener: Listener,
     router: Router,
     stop: impl Future<Output = ()>,
-) -> Result<(), ServeError> {
+) -> Result<Served, ServeError> {
     let bounds = listener.bounds;
-    tracing::info!(address = %listener.local_addr(), "listening");
     let handle = Handle::<Peer>::new();
     let server =
         bound(Server::from_listener(Arc::new(listener)), bounds.head).handle(handle.clone());
@@ -70,15 +77,14 @@ pub async fn serve_http(
 /// Serve `router` over TLS on `listener` until `stop` completes and it has
 /// drained. Handlers get [`PeerCertificates`] as an extension. Each
 /// [`Tls::renew`] drains the connections then open, as a stop would, while
-/// new ones are accepted.
+/// new ones are accepted; one it closes before the stop is not in [`Served`].
 pub async fn serve_https(
     listener: Listener,
     router: Router,
     tls: Tls,
     stop: impl Future<Output = ()>,
-) -> Result<(), ServeError> {
+) -> Result<Served, ServeError> {
     let bounds = listener.bounds;
-    tracing::info!(address = %listener.local_addr(), "listening");
     let listener = Arc::new(listener);
     let mut renewals = tls.renewals();
     let mut generations = JoinSet::new();
@@ -92,25 +98,30 @@ pub async fn serve_https(
             bounds.head,
         )
         .handle(handle.clone());
-        generations.spawn(server.serve(app::<SocketAddr>(router.clone())));
+        let draining = CancellationToken::new();
+        generations.spawn(until_stopped(
+            server.serve(app::<SocketAddr>(router.clone())),
+            handle,
+            draining.clone().cancelled_owned(),
+            bounds.grace,
+        ));
         let renewed = loop {
             tokio::select! {
-                Some(joined) = generations.join_next() => ended(joined)?,
+                Some(joined) = generations.join_next() => { ended(joined)?; }
                 Ok(()) = renewals.changed() => break true,
                 () = &mut stop => break false,
             }
         };
-        handle.graceful_shutdown(Some(bounds.grace));
+        draining.cancel();
         if !renewed {
             break;
         }
     }
-    let stopping = tokio::time::Instant::now();
+    let mut served = Served::default();
     while let Some(joined) = generations.join_next().await {
-        ended(joined)?;
+        served.open_at_grace += ended(joined)?.open_at_grace;
     }
-    warn_past(stopping, bounds.grace);
-    Ok(())
+    Ok(served)
 }
 
 /// A TLS listener and, if asked for, the redirect to it, served together.
@@ -144,14 +155,14 @@ impl Https {
     }
 
     /// Serve `router` until `stop` completes and both listeners have drained,
-    /// or one fails and the other has drained.
+    /// or one fails and the other has drained; [`Served`] counts both.
     pub async fn serve(
         self,
         router: Router,
         stop: impl Future<Output = ()>,
-    ) -> Result<(), ServeError> {
+    ) -> Result<Served, ServeError> {
         let stopping = CancellationToken::new();
-        let stops_both = |served: Result<(), ServeError>| {
+        let stops_both = |served: Result<Served, ServeError>| {
             if served.is_err() {
                 stopping.cancel();
             }
@@ -165,7 +176,7 @@ impl Https {
         );
         let redirect = async {
             let Some(listener) = self.redirect else {
-                return Ok(());
+                return Ok(Served::default());
             };
             serve_redirect(
                 listener,
@@ -187,7 +198,9 @@ impl Https {
                 serving.await
             }
         };
-        https.and(redirect)
+        Ok(Served {
+            open_at_grace: https?.open_at_grace + redirect?.open_at_grace,
+        })
     }
 }
 
@@ -229,9 +242,9 @@ impl From<io::Error> for ServeError {
     }
 }
 
-fn ended(joined: Result<io::Result<()>, JoinError>) -> Result<(), ServeError> {
+fn ended(joined: Result<Result<Served, ServeError>, JoinError>) -> Result<Served, ServeError> {
     match joined {
-        Ok(served) => Ok(served?),
+        Ok(served) => served,
         Err(e) if e.is_panic() => Err(ServeError::Panicked),
         Err(_) => Err(ServeError::Cancelled),
     }
@@ -288,23 +301,25 @@ async fn until_stopped<A: Address>(
     handle: Handle<A>,
     stop: impl Future<Output = ()>,
     grace: Duration,
-) -> Result<(), ServeError> {
+) -> Result<Served, ServeError> {
     tokio::pin!(serving);
     tokio::select! {
-        served = &mut serving => return Ok(served?),
-        () = stop => {}
+        served = &mut serving => served?,
+        () = stop => {
+            // The grace is timed here, not by axum-server, so what is still open
+            // is counted before it is closed.
+            handle.graceful_shutdown(None);
+            match tokio::time::timeout(grace, &mut serving).await {
+                Ok(served) => served?,
+                Err(_) => {
+                    let open_at_grace = handle.connection_count();
+                    handle.shutdown();
+                    return Ok(Served { open_at_grace });
+                }
+            }
+        }
     }
-    let stopping = tokio::time::Instant::now();
-    handle.graceful_shutdown(Some(grace));
-    let served = serving.await;
-    warn_past(stopping, grace);
-    Ok(served?)
-}
-
-fn warn_past(stopping: tokio::time::Instant, grace: Duration) {
-    if stopping.elapsed() >= grace {
-        tracing::warn!(?grace, "closed connections still open at the grace period");
-    }
+    Ok(Served::default())
 }
 
 #[cfg(test)]
@@ -328,7 +343,7 @@ mod tests {
     #[tokio::test]
     async fn a_cancelled_generation_is_cancelled() {
         let mut generations = JoinSet::new();
-        generations.spawn(std::future::pending::<io::Result<()>>());
+        generations.spawn(std::future::pending());
         generations.abort_all();
         let joined = generations.join_next().await.unwrap();
         let error = ended(joined).unwrap_err();
@@ -342,7 +357,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_generation_keeps_its_io_error_as_the_source() {
         let mut generations = JoinSet::new();
-        generations.spawn(async { Err(io::Error::from(io::ErrorKind::ConnectionReset)) });
+        generations.spawn(async { Err(io::Error::from(io::ErrorKind::ConnectionReset).into()) });
         let joined = generations.join_next().await.unwrap();
         let error = ended(joined).unwrap_err();
         assert_eq!(error.to_string(), "serving failed");

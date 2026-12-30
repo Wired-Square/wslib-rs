@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.1
+
+- Logs nothing, and no longer depends on `tracing`.
+- `ConnectionObserver::refused`, with a default body: told the peer and a
+  `Refusal` for each request the address or bearer gate refused, which was a
+  warning. Without an observer nobody hears of one.
+- Gone without a replacement: the lines on the listener being bound or
+  stopped, which `serve` starting and returning tell, and the debug line on
+  the stdio server finishing.
+
 ## 0.4.0
 
 - **Breaking:** `HttpConfig::bearer_token` is gone; `HttpConfig::auth` takes

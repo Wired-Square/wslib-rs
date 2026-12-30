@@ -1,9 +1,9 @@
-use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
+use std::{fmt, io};
 
 use axum_server::{AddrListener, Address};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -45,11 +45,46 @@ impl Default for Bounds {
     }
 }
 
+/// Why a listener did not take a connection; it goes on accepting.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum AcceptError {
+    /// The OS refused the accept, for want of a file descriptor say; it is
+    /// tried again after a second, so one that lasts is told each second.
+    Accept(io::Error),
+    /// A local socket's peer, closed because the OS would not say who it is.
+    #[cfg(unix)]
+    Credentials(io::Error),
+}
+
+impl fmt::Display for AcceptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Accept(_) => "could not accept a connection",
+            #[cfg(unix)]
+            Self::Credentials(_) => "could not read a local peer's credentials",
+        })
+    }
+}
+
+impl std::error::Error for AcceptError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Accept(e) => Some(e),
+            #[cfg(unix)]
+            Self::Credentials(e) => Some(e),
+        }
+    }
+}
+
+pub(crate) type OnAcceptError = Box<dyn Fn(AcceptError) + Send + Sync>;
+
 /// A bound TCP listener held to its [`Bounds`].
 pub struct Listener {
     tcp: TcpListener,
     local: SocketAddr,
     permits: Arc<Semaphore>,
+    on_accept_error: OnAcceptError,
     pub(crate) bounds: Bounds,
 }
 
@@ -65,8 +100,16 @@ impl Listener {
             local: tcp.local_addr()?,
             tcp,
             permits: Arc::new(Semaphore::new(bounds.connections)),
+            on_accept_error: Box::new(drop),
             bounds,
         })
+    }
+
+    /// Call `on` with each [`AcceptError`] while serving, which nothing else
+    /// reports. A peer gone before its accept is not one.
+    pub fn on_accept_error(mut self, on: impl Fn(AcceptError) + Send + Sync + 'static) -> Self {
+        self.on_accept_error = Box::new(on);
+        self
     }
 
     /// The address bound, with the port the OS picked for port 0.
@@ -102,7 +145,7 @@ impl AddrListener<Permitted<TcpStream>, Peer> for Arc<Listener> {
         loop {
             match self.tcp.accept().await {
                 Ok((stream, peer)) => return Ok((Permitted { stream, permit }, Peer(peer))),
-                Err(e) => backed_off(e).await,
+                Err(e) => backed_off(e, &self.on_accept_error).await,
             }
         }
     }
@@ -127,8 +170,8 @@ pub(crate) async fn permit(permits: &Arc<Semaphore>) -> OwnedSemaphorePermit {
 }
 
 // As axum's own `serve`: a peer gone before its accept is retried at once, and
-// anything else, such as EMFILE, is logged and waited out rather than spun on.
-pub(crate) async fn backed_off(e: io::Error) {
+// anything else, such as EMFILE, is told and waited out rather than spun on.
+pub(crate) async fn backed_off(e: io::Error, on: &OnAcceptError) {
     if matches!(
         e.kind(),
         io::ErrorKind::ConnectionRefused
@@ -137,7 +180,7 @@ pub(crate) async fn backed_off(e: io::Error) {
     ) {
         return;
     }
-    tracing::error!(error = &e as &dyn std::error::Error, "accept error");
+    on(AcceptError::Accept(e));
     tokio::time::sleep(Duration::from_secs(1)).await;
 }
 
@@ -191,26 +234,34 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Permitted<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::time::Instant;
 
-    async fn waited(kind: io::ErrorKind) -> Duration {
+    /// How long it waited, and how many errors it told.
+    async fn waited(kind: io::ErrorKind) -> (Duration, usize) {
+        let told = Arc::new(AtomicUsize::new(0));
+        let on: OnAcceptError = Box::new({
+            let told = told.clone();
+            move |_| _ = told.fetch_add(1, Ordering::SeqCst)
+        });
         let started = Instant::now();
-        backed_off(io::Error::from(kind)).await;
-        started.elapsed()
+        backed_off(io::Error::from(kind), &on).await;
+        (started.elapsed(), told.load(Ordering::SeqCst))
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_peer_gone_before_its_accept_is_retried_at_once() {
-        assert_eq!(
-            waited(io::ErrorKind::ConnectionAborted).await,
-            Duration::ZERO
-        );
-        assert_eq!(waited(io::ErrorKind::ConnectionReset).await, Duration::ZERO);
+    async fn a_peer_gone_before_its_accept_is_retried_at_once_and_not_told() {
+        for kind in [
+            io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::ConnectionReset,
+        ] {
+            assert_eq!(waited(kind).await, (Duration::ZERO, 0));
+        }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn any_other_accept_error_waits_a_second() {
+    async fn any_other_accept_error_is_told_and_waits_a_second() {
         let emfile = io::Error::from_raw_os_error(24).kind();
-        assert_eq!(waited(emfile).await, Duration::from_secs(1));
+        assert_eq!(waited(emfile).await, (Duration::from_secs(1), 1));
     }
 }

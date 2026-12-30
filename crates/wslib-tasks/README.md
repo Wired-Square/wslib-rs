@@ -18,7 +18,10 @@ tokio::spawn({
                 || db.enabled_links(),
                 |id, config, cancel| Some(run_link(id.clone(), config.clone(), cancel)),
                 |pass| match pass {
-                    Ok(counts) => tracing::info!(?counts, "reconciled the device links"),
+                    Ok(done) if !done.panicked.is_empty() => {
+                        tracing::error!(?done, "a device link panicked")
+                    }
+                    Ok(done) => tracing::info!(?done, "reconciled the device links"),
                     Err(e) => tracing::warn!(
                         error = &e as &dyn std::error::Error,
                         "could not read which device links should run"
@@ -42,13 +45,16 @@ links.notify();
   read leaves the running tasks alone. Dropping `run` stops every task
   without waiting.
 - **`report`** is called with `Ok(Reconciled)` after a pass that changed
-  something and with `Err`, the error `desired` gave, after a failed read. The
-  crate logs nothing, so a read that keeps failing shows only there.
+  something, or after the final stop if a task panicked in it, and with `Err`,
+  the error `desired` gave, after a failed read. The crate logs nothing, so a
+  read that keeps failing, or a task that panics every pass, shows only there.
 - **`notify()`** asks for a pass soon. The caller says only that something
   changed, never what.
 - **`reconcile(desired, start)`** is one pass, returning `Reconciled`:
-  how many tasks were started, stopped and restarted. All zeros is the
-  steady state.
+  how many tasks were started, stopped and restarted, and in `panicked` the
+  key and message of each that panicked, whether found ended or while being
+  stopped. All zeros is the steady state. The panic hook still prints where a
+  task panicked.
 - **`start`** gets the row's key, its value and a `CancellationToken`, and
   returns the task's future, or `None` for a row that can't run now, which
   is tried again next pass.

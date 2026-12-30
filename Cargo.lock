@@ -8286,7 +8286,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "wslib-appliance-auth",
  "wslib-appliance-backup",
@@ -8325,7 +8325,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-backup"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "argon2",
  "axum",
@@ -8380,7 +8380,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "axum-server",
@@ -8430,7 +8430,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-https"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "chrono",
@@ -8450,6 +8450,7 @@ dependencies = [
  "wslib-appliance-types",
  "wslib-auth",
  "wslib-auth-totp",
+ "wslib-error",
  "wslib-http-server",
  "wslib-secret",
  "wslib-service",
@@ -8458,7 +8459,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "chrono",
@@ -8474,6 +8475,7 @@ dependencies = [
  "wslib-appliance-core",
  "wslib-appliance-store",
  "wslib-appliance-types",
+ "wslib-error",
  "wslib-homeassistant",
  "wslib-service",
  "wslib-telemetry",
@@ -8481,7 +8483,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-service"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "libc",
@@ -8494,6 +8496,7 @@ dependencies = [
  "wslib-appliance-core",
  "wslib-appliance-store",
  "wslib-appliance-types",
+ "wslib-error",
  "wslib-file-atomic",
  "wslib-service",
  "wslib-telemetry",
@@ -8535,7 +8538,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-xtask"
-version = "0.2.13"
+version = "0.2.14"
 dependencies = [
  "chrono",
  "clap",
@@ -9049,7 +9052,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-http-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "axum-server",
@@ -9064,7 +9067,6 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tower",
- "tracing",
  "wslib-host",
 ]
 
@@ -9138,7 +9140,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-mcp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "axum",
  "ipnet",
@@ -9151,7 +9153,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tracing",
 ]
 
 [[package]]
@@ -9303,7 +9304,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-service"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "libc",
  "thiserror 2.0.21",
@@ -9363,7 +9364,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-tasks"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tokio",
  "tokio-util",

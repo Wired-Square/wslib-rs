@@ -25,6 +25,30 @@ use tokio_util::sync::CancellationToken;
 pub trait ConnectionObserver: Send + Sync + 'static {
     fn connected(&self, session_id: &str);
     fn disconnected(&self, session_id: &str);
+    /// A request from `peer` was refused before it reached the server. A
+    /// `Host` or `Origin` rmcp refuses is not told.
+    fn refused(&self, _peer: SocketAddr, _reason: Refusal) {}
+}
+
+/// Why a request was refused; it never holds what the client presented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// [`ClientPolicy`] does not allow the peer's address.
+    Address,
+    /// No `Authorization: Bearer` header.
+    NoToken,
+    /// [`BearerAuth`] does not accept the token presented.
+    BadToken,
+}
+
+impl Refusal {
+    fn status(self) -> StatusCode {
+        match self {
+            Refusal::Address => StatusCode::FORBIDDEN,
+            Refusal::NoToken | Refusal::BadToken => StatusCode::UNAUTHORIZED,
+        }
+    }
 }
 
 /// What the request's `Host` header may name — the DNS-rebinding defence the
@@ -107,17 +131,17 @@ pub enum BearerAuth {
 }
 
 impl BearerAuth {
-    fn admit(&self, presented: Option<&str>) -> Result<Option<Caller>, ()> {
+    fn admit(&self, presented: Option<&str>) -> Result<Option<Caller>, Refusal> {
+        let presented = || presented.ok_or(Refusal::NoToken);
         match self {
             BearerAuth::Off => Ok(None),
-            BearerAuth::Token(token) => presented
-                .filter(|v| secret_eq(v.as_bytes(), token.as_bytes()))
-                .map(|_| None)
-                .ok_or(()),
-            BearerAuth::Verifier(verifier) => presented
-                .and_then(|v| verifier.verify(v))
+            BearerAuth::Token(token) => secret_eq(presented()?.as_bytes(), token.as_bytes())
+                .then_some(None)
+                .ok_or(Refusal::BadToken),
+            BearerAuth::Verifier(verifier) => verifier
+                .verify(presented()?)
                 .map(Some)
-                .ok_or(()),
+                .ok_or(Refusal::BadToken),
         }
     }
 }
@@ -140,7 +164,8 @@ pub struct HttpConfig {
     /// A tools-only server has nothing to stream: answer with a plain JSON
     /// body. rmcp still falls back to SSE if a handler emits first.
     pub json_response: bool,
-    /// `None` disables connection tracking altogether.
+    /// `None` disables connection tracking altogether, and nobody hears of a
+    /// refused request.
     pub observer: Option<Arc<dyn ConnectionObserver>>,
     /// How long a client may be quiet before it is reported gone. Protocol
     /// 2026-07-28 has no disconnect signal, and legacy clients rarely send
@@ -252,7 +277,6 @@ where
     S: ServerHandler + Send + 'static,
 {
     let listener = tokio::net::TcpListener::from_std(listener)?;
-    let local = listener.local_addr()?;
 
     let mut transport = StreamableHttpServerConfig::default()
         .with_cancellation_token(cancel.child_token())
@@ -285,7 +309,6 @@ where
             gate_middleware,
         ));
 
-    tracing::info!(%local, path = %config.path, "MCP listener bound");
     let stop = cancel.child_token();
     let served = async {
         let result = axum::serve(
@@ -301,7 +324,6 @@ where
         served,
         idle_watchdog(gate, config.idle_disconnect, stop.clone())
     );
-    tracing::info!(%local, "MCP listener stopped");
     Ok(served?)
 }
 
@@ -309,6 +331,15 @@ struct Gate {
     auth: BearerAuth,
     clients: ClientPolicy,
     activity: Option<Activity>,
+}
+
+impl Gate {
+    fn refuse(&self, peer: SocketAddr, reason: Refusal) -> Response {
+        if let Some(activity) = &self.activity {
+            activity.observer.refused(peer, reason);
+        }
+        reason.status().into_response()
+    }
 }
 
 struct Activity {
@@ -388,8 +419,7 @@ async fn gate_middleware(
     next: Next,
 ) -> Response {
     if !gate.clients.allows(peer.ip()) {
-        tracing::warn!(%peer, "MCP request refused: client address not allowed");
-        return StatusCode::FORBIDDEN.into_response();
+        return gate.refuse(peer, Refusal::Address);
     }
     let presented =
         header(req.headers(), AUTHORIZATION.as_str()).and_then(|v| v.strip_prefix("Bearer "));
@@ -398,10 +428,7 @@ async fn gate_middleware(
             req.extensions_mut().insert(caller);
         }
         Ok(None) => {}
-        Err(()) => {
-            tracing::warn!(%peer, "MCP request refused: bad or missing bearer token");
-            return StatusCode::UNAUTHORIZED.into_response();
-        }
+        Err(reason) => return gate.refuse(peer, reason),
     }
 
     let is_delete = req.method() == Method::DELETE;

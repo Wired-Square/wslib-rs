@@ -17,7 +17,7 @@ use wslib_appliance_core::ControlRouter;
 use wslib_appliance_core::backend::{self, ControlEndpoint, serve_control};
 use wslib_appliance_store::Store;
 use wslib_appliance_types::Role;
-use wslib_http_server::{Bounds, Listener, Tls};
+use wslib_http_server::{AcceptError, Bounds, Listener, Served, Tls};
 
 use crate::ServeError;
 
@@ -96,12 +96,13 @@ pub(crate) async fn serve_tls(
     tls: Tls,
     stop: CancellationToken,
 ) -> Result<(), ServeError> {
-    let listener = Listener::bind(address, Bounds::SERVING)
-        .await
-        .map_err(|e| bind_failed(address, e))?;
-    port.0.send_replace(listener.local_addr().port());
+    let listener = listening(address, Bounds::SERVING).await?;
+    let address = listener.local_addr();
+    port.0.send_replace(address.port());
+    tracing::info!(%address, "listening");
     wslib_http_server::serve_https(listener, router, tls, stop.cancelled_owned())
         .await
+        .map(|served| log_served(address, served))
         .map_err(serving_failed)
 }
 
@@ -115,12 +116,37 @@ async fn serve_redirect(
     let Some(address) = address else {
         return Ok(());
     };
-    let listener = Listener::bind(address, Bounds::REDIRECT)
-        .await
-        .map_err(|e| bind_failed(address, e))?;
+    let listener = listening(address, Bounds::REDIRECT).await?;
+    let address = listener.local_addr();
+    tracing::info!(%address, "redirecting to https");
     wslib_http_server::serve_redirect(listener, https_port, stop.cancelled_owned())
         .await
+        .map(|served| log_served(address, served))
         .map_err(serving_failed)
+}
+
+async fn listening(address: SocketAddr, bounds: Bounds) -> Result<Listener, ServeError> {
+    Listener::bind(address, bounds)
+        .await
+        .map(|listener| listener.on_accept_error(log_accept_error))
+        .map_err(|source| ServeError::Bind {
+            address: address.to_string(),
+            source,
+        })
+}
+
+fn log_accept_error(e: AcceptError) {
+    tracing::error!(error = std::error::Error::source(&e), "{e}");
+}
+
+fn log_served(address: SocketAddr, served: Served) {
+    if served.open_at_grace > 0 {
+        tracing::warn!(
+            %address,
+            connections = served.open_at_grace,
+            "closed connections still open at the grace period"
+        );
+    }
 }
 
 /// A port an earlier release's Settings moved the listener to, if not the
@@ -139,13 +165,6 @@ pub(crate) async fn moved_port(store: &Store, configured: u16) -> Option<u16> {
         "the HTTPS port was moved to {moved} from Settings, and a moved port is no longer honoured; serving on the configured {configured}; to keep {moved}, set https_port = {moved} in config.toml"
     );
     Some(moved)
-}
-
-fn bind_failed(address: SocketAddr, source: std::io::Error) -> ServeError {
-    ServeError::Bind {
-        address: address.to_string(),
-        source,
-    }
 }
 
 fn serving_failed(error: wslib_http_server::ServeError) -> ServeError {
@@ -172,6 +191,42 @@ mod tests {
                 .and_then(|e| e.downcast_ref::<wslib_http_server::ServeError>()),
             Some(wslib_http_server::ServeError::Io(_))
         ));
+    }
+
+    #[test]
+    fn what_the_listeners_tell_is_logged_and_a_clean_drain_is_not() {
+        let logs = wslib_telemetry::Logs::new(&["wslib_appliance_https"]);
+        let address = (Ipv4Addr::LOCALHOST, 8443).into();
+        tracing::subscriber::with_default(logs.subscriber(), || {
+            log_accept_error(AcceptError::Accept(std::io::Error::other("no descriptors")));
+            log_served(address, Served::default());
+            let mut served = Served::default();
+            served.open_at_grace = 2;
+            log_served(address, served);
+        });
+
+        let records = logs.snapshot().records;
+        let said: Vec<_> = records
+            .iter()
+            .map(|r| (r.message.as_str(), r.fields.as_slice()))
+            .collect();
+        let field = |name: &str, value: &str| (name.to_string(), value.to_string());
+        assert_eq!(
+            said,
+            [
+                (
+                    "could not accept a connection",
+                    &[field("error", "no descriptors")][..]
+                ),
+                (
+                    "closed connections still open at the grace period",
+                    &[
+                        field("address", "127.0.0.1:8443"),
+                        field("connections", "2")
+                    ][..]
+                ),
+            ]
+        );
     }
 
     /// Its control socket's parent is a file (on Windows, not a pipe name).

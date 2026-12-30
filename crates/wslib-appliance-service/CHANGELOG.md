@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+
+- **Breaking:** on wslib-service 0.3. `daemon` no longer logs or prints how
+  its `main` failed: `main` logs and prints the `Failure` it returns, as the
+  crate's example does, since launchd and Windows keep no stderr by default.
+- `daemon` is wslib-appliance-core 0.4.0's with its own grace, so what the
+  service manager could not be told or asked is still logged, from the target
+  `wslib_appliance_core`.
+
 ## 0.3.0
 
 - On wslib-appliance-core 0.3.0.

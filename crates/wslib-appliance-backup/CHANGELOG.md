@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0
+
+- On wslib-appliance-core 0.4.0.
+
 ## 0.4.0
 
 - Two lines that came from the target `wslib_db_sqlite` move, since that crate

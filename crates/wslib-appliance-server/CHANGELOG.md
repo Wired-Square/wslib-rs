@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+
+- **Breaking:** on wslib-appliance-core 0.4.0. `main` prints the `Failure` its daemon
+  returns, as the crate's example does.
+
 ## 0.3.0
 
 - On wslib-appliance-core 0.3.0.

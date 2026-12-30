@@ -32,8 +32,9 @@ The page halves of the `dom` and `tauri-bridge` features are the npm package
   a `HostPolicy` for the `Host`
   header (`Loopback` or `Any`), a `ClientPolicy` for the peer address (`Any`,
   `Loopback`, `Private`, or explicit `Subnets`), an `Origin` allow-list, and a
-  `ConnectionObserver` that is told when a client appears and when it has gone
-  quiet. Runs its idle watchdog inside `serve`, so the final drain completes
+  `ConnectionObserver` that is told when a client appears, when it has gone
+  quiet, and, by `refused`, of each peer turned away for its address or its
+  bearer token, and why. Nothing is logged. Runs its idle watchdog inside `serve`, so the final drain completes
   before it returns.
 - **`stdio`** (feature `stdio`) — `serve` on the process's stdin/stdout, or
   `serve_io` on any read/write pair.

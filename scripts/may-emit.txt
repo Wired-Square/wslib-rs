@@ -3,11 +3,8 @@ wslib-cli  # exit::fail renders its own command's failure
 wslib-build-id  # prints cargo: directives for the build script that calls it
 # Debt: each comes off when its last tracing call or print goes.
 wslib-framelink
-wslib-http-server
-wslib-mcp
 wslib-mcumgr
 wslib-serial-console
-wslib-service
 wslib-appliance-auth
 wslib-appliance-backup
 wslib-appliance-config

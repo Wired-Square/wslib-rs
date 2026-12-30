@@ -16,9 +16,11 @@ use tokio::sync::Semaphore;
 use tower::util::MapRequestLayer;
 use wslib_host::PeerCredentials;
 
-use crate::bounded::{Bounds, Permitted, backed_off, made_bound, permit};
+use crate::bounded::{
+    AcceptError, Bounds, OnAcceptError, Permitted, backed_off, made_bound, permit,
+};
 use crate::deciding::Deciding;
-use crate::{ServeError, app, head_within, until_stopped};
+use crate::{ServeError, Served, app, head_within, until_stopped};
 
 /// A bound Unix socket held to its [`Bounds`]. One [`bind`](Self::bind) made is
 /// unlinked when it is dropped, as serving does when it ends, while the path
@@ -27,7 +29,9 @@ pub struct LocalSocket {
     listener: UnixListener,
     path: PathBuf,
     bound: Option<(u64, u64)>,
+    replaced_stale: bool,
     permits: Arc<Semaphore>,
+    on_accept_error: OnAcceptError,
     pub(crate) bounds: Bounds,
 }
 
@@ -49,7 +53,7 @@ impl LocalSocket {
             ));
         }
         fits_sun_path(path)?;
-        clear_stale_socket(path)?;
+        let replaced_stale = clear_stale_socket(path)?;
 
         // Bound in a private directory and linked into place, so the socket is
         // never reachable with the umask's permissions, and the link fails
@@ -60,12 +64,9 @@ impl LocalSocket {
         let listener = UnixListener::bind(&staged)?;
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(mode))?;
         std::fs::hard_link(&staged, path)?;
-        Ok(Self::holding(
-            listener,
-            path.to_path_buf(),
-            identity(path),
-            bounds,
-        ))
+        let mut socket = Self::holding(listener, path.to_path_buf(), identity(path), bounds);
+        socket.replaced_stale = replaced_stale;
+        Ok(socket)
     }
 
     /// Hold a socket the caller bound at a path. It is never unlinked, even
@@ -94,9 +95,23 @@ impl LocalSocket {
             listener,
             path,
             bound,
+            replaced_stale: false,
             permits: Arc::new(Semaphore::new(bounds.connections)),
+            on_accept_error: Box::new(drop),
             bounds,
         }
+    }
+
+    /// As [`Listener::on_accept_error`](crate::Listener::on_accept_error).
+    pub fn on_accept_error(mut self, on: impl Fn(AcceptError) + Send + Sync + 'static) -> Self {
+        self.on_accept_error = Box::new(on);
+        self
+    }
+
+    /// Whether [`bind`](Self::bind) removed a socket nobody answered on, such
+    /// as a killed server leaves behind.
+    pub fn replaced_stale(&self) -> bool {
+        self.replaced_stale
     }
 
     /// The path bound.
@@ -136,10 +151,11 @@ fn identity(path: &Path) -> Option<(u64, u64)> {
 }
 
 // Only a refused connection means nobody is home: binding over a live socket
-// would steal it from the server answering there.
-fn clear_stale_socket(path: &Path) -> io::Result<()> {
+// would steal it from the server answering there. True if there was one to
+// remove.
+fn clear_stale_socket(path: &Path) -> io::Result<bool> {
     let found = match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         found => found?,
     };
     if !found.file_type().is_socket() {
@@ -153,10 +169,9 @@ fn clear_stale_socket(path: &Path) -> io::Result<()> {
             io::ErrorKind::AddrInUse,
             "a server is answering on the socket",
         )),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-            tracing::warn!(path = %path.display(), "removing a socket nobody answers on");
-            std::fs::remove_file(path)
+            std::fs::remove_file(path).map(|()| true)
         }
         Err(e) => Err(e),
     }
@@ -215,14 +230,9 @@ impl AddrListener<Permitted<UnixStream>, Credentialled> for LocalSocket {
             match self.listener.accept().await {
                 Ok((stream, _)) => match wslib_host::peer_credentials(&stream) {
                     Ok(peer) => return Ok((Permitted { stream, permit }, Credentialled(peer))),
-                    Err(e) => {
-                        tracing::warn!(
-                            error = &e as &dyn std::error::Error,
-                            "closed a peer whose credentials were unreadable"
-                        )
-                    }
+                    Err(e) => (self.on_accept_error)(AcceptError::Credentials(e)),
                 },
-                Err(e) => backed_off(e).await,
+                Err(e) => backed_off(e, &self.on_accept_error).await,
             }
         }
     }
@@ -243,9 +253,8 @@ pub async fn serve_local(
     socket: LocalSocket,
     router: Router,
     stop: impl Future<Output = ()>,
-) -> Result<(), ServeError> {
+) -> Result<Served, ServeError> {
     let bounds = socket.bounds;
-    tracing::info!(path = %socket.path().display(), "listening");
     let handle = Handle::<Credentialled>::new();
     let mut server = Server::from_listener(socket)
         .acceptor(Deciding::http1_within(DefaultAcceptor::new(), bounds.head))

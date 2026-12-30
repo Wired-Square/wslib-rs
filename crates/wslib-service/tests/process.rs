@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use wslib_error::Chain;
 use wslib_service::Daemon;
 
 const CHILD: &str = "WSLIB_SERVICE_CHILD";
@@ -31,14 +32,9 @@ fn child() {
     let Ok(does) = std::env::var(CHILD) else {
         return;
     };
-    if matches!(does.as_str(), "serves" | "stops-itself") {
-        wslib_telemetry::Telemetry::new("info")
-            .writer(std::io::stderr)
-            .without_time()
-            .init();
-    }
     let ran = Daemon::new("widgets")
         .grace(Duration::from_millis(200))
+        .on_fault(|fault| println!("fault: {}", Chain::new(&fault)))
         .run(move |mut stop| async move {
             match does.as_str() {
                 "serves" => {
@@ -87,7 +83,10 @@ fn child() {
             println!("returned {value}");
             std::process::exit(0);
         }
-        Err(_) => std::process::exit(1),
+        Err(failure) => {
+            eprintln!("widgets: {}", Chain::new(&failure));
+            std::process::exit(1)
+        }
     }
 }
 
@@ -137,9 +136,11 @@ fn ended(mut child: Child) -> Ended {
     }
 }
 
-fn stopping(ended: &Ended) -> Vec<&str> {
-    let lines = ended.stderr.lines();
-    lines.filter(|line| line.contains("stopping")).collect()
+/// The app tells its failure in one line on stderr, and the library nothing.
+#[track_caller]
+fn assert_failed_saying_only(ended: &Ended, failure: &str) {
+    assert_eq!(ended.code, 1);
+    assert_eq!(ended.stderr, format!("widgets: {failure}\n"));
 }
 
 fn stopped_by_sigterm(does: &str) -> Ended {
@@ -172,36 +173,22 @@ fn a_service_stopped_by_sigterm_exits_successfully_with_what_main_returned() {
         "{}",
         ended.stdout
     );
-    assert!(
-        matches!(&stopping(&ended)[..], [line] if line.contains("SIGTERM") && line.contains("grace=200ms")),
-        "{}",
-        ended.stderr
-    );
+    assert_eq!(ended.stderr, "", "the library adds nothing");
 }
 
 #[test]
-fn an_error_once_asked_to_stop_is_logged_and_a_failure() {
-    let ended = stopped_by_sigterm("ends-in-error-once-stopped");
-    assert_eq!(ended.code, 1);
-    assert!(
-        ended
-            .stderr
-            .contains("widgets: the service ended in error: an error while stopping"),
-        "{}",
-        ended.stderr
+fn an_error_once_asked_to_stop_is_a_failure() {
+    assert_failed_saying_only(
+        &stopped_by_sigterm("ends-in-error-once-stopped"),
+        "the service ended in error: an error while stopping",
     );
 }
 
 #[test]
 fn a_service_still_running_its_grace_after_sigterm_overran() {
-    let ended = stopped_by_sigterm("overruns");
-    assert_eq!(ended.code, 1);
-    assert!(
-        ended
-            .stderr
-            .contains("widgets: the service did not end within its grace of 200ms once stopped"),
-        "{}",
-        ended.stderr
+    assert_failed_saying_only(
+        &stopped_by_sigterm("overruns"),
+        "the service did not end within its grace of 200ms once stopped",
     );
 }
 
@@ -214,62 +201,43 @@ fn a_stop_of_its_own_is_a_success_with_what_main_returned() {
         "{}",
         ended.stdout
     );
-    assert!(
-        matches!(&stopping(&ended)[..], [line] if line.ends_with("stopping, by the service itself grace=200ms")),
-        "{}",
-        ended.stderr
-    );
+    assert_eq!(ended.stderr, "", "the library adds nothing");
 }
 
 #[test]
 fn a_stop_of_its_own_that_overruns_its_grace_overran() {
-    let ended = ended(spawn("stops-itself-and-overruns"));
-    assert_eq!(ended.code, 1);
-    assert!(
-        ended
-            .stderr
-            .contains("did not end within its grace of 200ms"),
-        "{}",
-        ended.stderr
+    assert_failed_saying_only(
+        &ended(spawn("stops-itself-and-overruns")),
+        "the service did not end within its grace of 200ms once stopped",
     );
 }
 
 #[test]
 fn a_service_that_returns_unasked_fails() {
-    let ended = ended(spawn("returns"));
-    assert_eq!(ended.code, 1);
-    assert!(
-        ended
-            .stderr
-            .contains("widgets: the service ended without being asked to stop"),
-        "{}",
-        ended.stderr
+    assert_failed_saying_only(
+        &ended(spawn("returns")),
+        "the service ended without being asked to stop",
     );
 }
 
 #[test]
-fn a_service_that_fails_unasked_fails_saying_why_with_the_whole_chain() {
-    let ended = ended(spawn("fails"));
-    assert_eq!(ended.code, 1);
-    assert!(
-        ended
-            .stderr
-            .contains("widgets: the service ended in error: boom: the cause"),
-        "{}",
-        ended.stderr
+fn a_service_that_fails_unasked_fails_with_its_whole_chain() {
+    assert_failed_saying_only(
+        &ended(spawn("fails")),
+        "the service ended in error: boom: the cause",
     );
 }
 
 #[test]
-fn a_service_that_panics_fails_saying_where() {
+fn a_service_that_panics_fails_and_the_default_hook_says_where() {
     let ended = ended(spawn("panics"));
     assert_eq!(ended.code, 1);
     assert!(
-        ended
-            .stderr
-            .contains("widgets: a thread of the service panicked at ")
+        ended.stderr.contains("panicked at ")
             && ended.stderr.contains("process.rs")
-            && ended.stderr.contains(": boom"),
+            && ended
+                .stderr
+                .ends_with("widgets: the service panicked: boom\n"),
         "{}",
         ended.stderr
     );
@@ -367,6 +335,20 @@ mod systemd {
         assert_eq!(notified.received(), "READY=1\nSTATUS=x");
         assert_eq!(notified.received(), "STATUS=y");
         assert_eq!(notified.rest(), ["STOPPING=1\nEXTEND_TIMEOUT_USEC=5200000"]);
+    }
+
+    #[test]
+    fn a_socket_nobody_listens_on_is_told_as_faults_and_the_service_goes_on() {
+        let notified = Notified::bind("faults");
+        std::fs::remove_file(&notified.socket).unwrap();
+        let ended = sigterm_once_serving(notified.spawn("serves", Some("200000")));
+        assert_eq!(ended.code, 0, "{}", ended.stderr);
+        for fault in [
+            "fault: could not notify systemd: ",
+            "fault: could not feed systemd's watchdog: ",
+        ] {
+            assert!(ended.stdout.contains(fault), "{}", ended.stdout);
+        }
     }
 
     #[test]

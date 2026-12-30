@@ -3,7 +3,7 @@
 //! the caller's rustls [`CryptoProvider`](rustls::crypto::CryptoProvider).
 //! No crypto provider is enabled here.
 
-mod base64url;
+pub mod base64url;
 mod jwk;
 mod jws;
 #[cfg(test)]

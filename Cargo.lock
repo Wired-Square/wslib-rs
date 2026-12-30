@@ -8804,7 +8804,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-crypto-jose"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustls",
  "serde",
@@ -8868,7 +8868,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-dns-mail"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "flate2",
  "quick-xml 0.38.4",

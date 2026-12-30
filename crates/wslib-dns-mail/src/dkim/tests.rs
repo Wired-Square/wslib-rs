@@ -1,3 +1,5 @@
+use rcgen::PublicKeyData;
+
 use super::*;
 
 const RSA_1024: &str = include_str!("../../testdata/dkim/rsa1024.b64");
@@ -112,6 +114,89 @@ fn display_renders_the_tags_as_written() {
 fn the_wrong_case_of_dkim1_is_out_of_spec_but_usable() {
     assert_eq!(codes("v=dkim1; p="), [FaultCode::NoncanonicalVersion]);
     assert!(parse("v=dkim1; p=").is_usable());
+}
+
+fn public_key_pem(base64: &str, line_ending: &str) -> String {
+    let mut lines = vec!["-----BEGIN PUBLIC KEY-----"];
+    lines.extend(
+        base64
+            .as_bytes()
+            .chunks(64)
+            .map(|line| std::str::from_utf8(line).unwrap()),
+    );
+    lines.push("-----END PUBLIC KEY-----\n");
+    lines.join(line_ending)
+}
+
+fn ed25519_spki() -> Vec<u8> {
+    let mut spki = b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00".to_vec();
+    spki.extend(key::decode_base64(ED25519).unwrap());
+    spki
+}
+
+#[test]
+fn an_rsa_record_is_its_pem_body_on_one_line() {
+    for rsa in [RSA_1024, RSA_2048].map(str::trim) {
+        let expected = format!("v=DKIM1; k=rsa; p={rsa}");
+        for line_ending in ["\n", "\r\n"] {
+            let pem = public_key_pem(rsa, line_ending);
+            assert_eq!(key_record_from_pem(&pem).unwrap(), expected);
+        }
+        let der = key::decode_base64(rsa).unwrap();
+        assert_eq!(key_record(&der).unwrap(), expected);
+        assert!(parse(&expected).faults.is_empty());
+    }
+}
+
+#[test]
+fn an_ed25519_record_holds_the_bare_key() {
+    let expected = format!("v=DKIM1; k=ed25519; p={ED25519}");
+    let spki = ed25519_spki();
+    assert_eq!(key_record(&spki).unwrap(), expected);
+    let pem = public_key_pem(&key::encode_base64(&spki), "\n");
+    assert_eq!(key_record_from_pem(&pem).unwrap(), expected);
+    assert!(parse(&expected).faults.is_empty());
+}
+
+#[test]
+fn a_key_dkim_cannot_publish_is_refused() {
+    let p256 = rcgen::KeyPair::generate()
+        .unwrap()
+        .subject_public_key_info();
+    let pkcs1 = key::decode_base64(include_str!("../../testdata/dkim/rsa1024-pkcs1.b64")).unwrap();
+    let rsa = key::decode_base64(RSA_1024).unwrap();
+    let ed25519 = ed25519_spki();
+    for der in [
+        p256,
+        pkcs1,
+        [&rsa[..], &[0]].concat(),
+        [&ed25519[..], &[0]].concat(),
+        rsa[..rsa.len() - 1].to_vec(),
+        ed25519[..ed25519.len() - 1].to_vec(),
+        Vec::new(),
+    ] {
+        assert!(
+            matches!(key_record(&der), Err(KeyRecordError::UnsupportedKey)),
+            "{der:02x?}"
+        );
+    }
+}
+
+#[test]
+fn pem_without_a_public_key_carries_the_decoders_error() {
+    for pem in [
+        "",
+        "not pem",
+        "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+    ] {
+        let error = key_record_from_pem(pem).unwrap_err();
+        assert!(matches!(error, KeyRecordError::Pem(_)), "{pem}");
+        assert!(
+            std::error::Error::source(&error)
+                .unwrap()
+                .is::<rustls_pki_types::pem::Error>()
+        );
+    }
 }
 
 #[test]

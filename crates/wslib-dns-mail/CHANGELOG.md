@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1
+
+- `dkim::key_record` and `dkim::key_record_from_pem`: the TXT value that
+  publishes an RSA or Ed25519 public key, from its SubjectPublicKeyInfo.
+  Any other key is `KeyRecordError::UnsupportedKey`, and unreadable PEM is
+  `KeyRecordError::Pem`, with the decoder's error as its `source()`.
+
 ## 0.6.0
 
 - `VmcProblem::Chain` is `{ refusal, cause }`: `refusal` a `ChainRefusal`

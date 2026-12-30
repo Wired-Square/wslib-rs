@@ -32,7 +32,42 @@ pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
     (count < 6 && padding <= 2 && leftover_is_zero).then_some(out)
 }
 
+/// Standard base64, padded, on one line.
+pub(crate) fn encode_base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let triple = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() {
+                ALPHABET[(triple >> (18 - 6 * i) & 63) as usize].into()
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
 const RSA_ENCRYPTION: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+
+/// Everything before the 32 key bytes in an Ed25519 SubjectPublicKeyInfo (RFC 8410 §4).
+const ED25519_SPKI_PREFIX: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
+
+pub(crate) fn is_rsa_spki(der: &[u8]) -> bool {
+    tlv(der, 0x30).is_some_and(|(_, trailing)| trailing.is_empty())
+        && spki_rsa_key(der).and_then(pkcs1_modulus_bits).is_some()
+}
+
+pub(crate) fn ed25519_key(spki: &[u8]) -> Option<&[u8]> {
+    spki.strip_prefix(&ED25519_SPKI_PREFIX)
+        .filter(|key| key.len() == 32)
+}
 
 /// The modulus length of an RSA public key, from a SubjectPublicKeyInfo as
 /// RFC 6376 requires, or a bare PKCS #1 RSAPublicKey, which some publish.
@@ -107,6 +142,16 @@ mod tests {
                 "{encoded}"
             );
         }
+        for (plain, encoded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+        ] {
+            assert_eq!(encode_base64(plain.as_bytes()), encoded);
+        }
+        assert_eq!(encode_base64(&[0xfb, 0xff, 0xbf]), "+/+/");
         for bad in ["Zm9v!", "Zg=x", "Z", "Zh=="] {
             assert_eq!(decode_base64(bad), None, "{bad}");
         }

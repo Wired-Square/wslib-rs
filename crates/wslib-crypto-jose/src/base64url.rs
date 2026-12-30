@@ -1,6 +1,8 @@
+//! Base64url without padding (RFC 4648 §5), as JOSE and ACME write it.
+
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-pub(crate) fn encode(bytes: &[u8]) -> String {
+pub fn encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
     let (mut buffer, mut bits) = (0u32, 0);
     for &byte in bytes {
@@ -17,8 +19,8 @@ pub(crate) fn encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Unpadded, with unused trailing bits zero, so each byte string has one encoding.
-pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
+/// `None` for anything [`encode`] never writes: padding, another alphabet, whitespace or stray trailing bits.
+pub fn decode(text: &str) -> Option<Vec<u8>> {
     if text.len() % 4 == 1 {
         return None;
     }
@@ -66,7 +68,9 @@ mod tests {
 
     #[test]
     fn refuses_padding_the_standard_alphabet_and_stray_bits() {
-        for text in ["Zg==", "Zm8=", "+/+/", "Z", "Zh", "Zm9", "Zm 9v"] {
+        for text in [
+            "Zg==", "Zm8=", "Zm9=", "+/+/", "Zm+v", "Zm/v", "Z", "Zh", "Zm9", "Zm 9v", "Zm9v YQ",
+        ] {
             assert_eq!(decode(text), None, "{text}");
         }
     }

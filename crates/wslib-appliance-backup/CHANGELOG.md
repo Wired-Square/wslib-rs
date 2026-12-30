@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- Two lines that came from the target `wslib_db_sqlite` move, since that crate
+  no longer logs: a reserved key that a bundle carried and the restore did not
+  apply comes from `wslib_appliance_backup`, and a stored schedule or backup
+  state that would not parse, and reads as its default, from
+  `wslib_appliance_core`.
+- On wslib-appliance-core 0.3.0, wslib-appliance-store 0.3 and
+  wslib-appliance-types 0.2.
+
 ## 0.3.4
 
 - A proxied restore made while a capture or restore runs is refused before

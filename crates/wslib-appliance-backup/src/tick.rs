@@ -10,9 +10,11 @@ use std::sync::atomic::Ordering;
 use chrono::{DateTime, Utc};
 use wslib_appliance_core::backend;
 use wslib_appliance_core::{Actor, ApplianceState, CancellationToken, audit};
-use wslib_appliance_types::backup::{BackupSchedule, BackupState};
+use wslib_appliance_types::backup::BackupSchedule;
 
-use crate::routes::{Engine, HostHalf, PASSPHRASE_SECRET, SCHEDULE_SETTING, STATE_KEY};
+use crate::routes::{
+    Engine, HostHalf, PASSPHRASE_SECRET, STATE_KEY, stored_schedule, stored_state,
+};
 use crate::{BackupError, Sections, schedule};
 
 struct Scheduler;
@@ -75,8 +77,8 @@ impl<S: Sections, H: HostHalf> Engine<S, H> {
         &self,
         app: &ApplianceState,
     ) -> Result<(), wslib_appliance_store::StoreError> {
-        let wanted: BackupSchedule = app.store.setting_doc(SCHEDULE_SETTING).await?;
-        let mut record: BackupState = app.store.box_state_doc(STATE_KEY).await?;
+        let wanted = stored_schedule(&app.store).await?;
+        let mut record = stored_state(&app.store).await?;
         let now = wslib_appliance_store::now();
         if !schedule::due(&wanted, &record, now) {
             return Ok(());

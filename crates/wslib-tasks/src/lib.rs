@@ -5,7 +5,6 @@
 //! desired set, so no caller has to name what it changed.
 
 use std::collections::HashMap;
-use std::fmt::Display;
 use std::future::Future;
 use std::hash::Hash;
 use std::time::Duration;
@@ -41,28 +40,18 @@ struct Running<T> {
 /// tasks never hold one resource, even when two rows swap it. A pass waits for
 /// every task it stops: a task must end promptly when its token is cancelled.
 pub struct TaskTable<K, T> {
-    name: &'static str,
     running: Mutex<HashMap<K, Running<T>>>,
     wake: Notify,
     root: CancellationToken,
 }
 
-impl<K, T> TaskTable<K, T> {
-    /// A table whose log lines carry `name` as their `table` field, to tell it
-    /// from a service's other tables. `Default` names it `unnamed`.
-    pub fn named(name: &'static str) -> Self {
+impl<K, T> Default for TaskTable<K, T> {
+    fn default() -> Self {
         Self {
-            name,
             running: Mutex::default(),
             wake: Notify::new(),
             root: CancellationToken::new(),
         }
-    }
-}
-
-impl<K, T> Default for TaskTable<K, T> {
-    fn default() -> Self {
-        Self::named("unnamed")
     }
 }
 
@@ -137,18 +126,19 @@ impl<K: Clone + Eq + Hash, T: PartialEq> TaskTable<K, T> {
     /// 60 s after the last pass when nothing notifies, until `stop` fires; then
     /// stop every task and wait for each.
     ///
-    /// A failed read is logged and leaves the running tasks as they are.
+    /// `report` is given the counts of each pass that changed something, and the
+    /// error of each failed read, which leaves the running tasks as they are.
     /// Dropped part-way, this stops every task without waiting.
     pub async fn run<D, Fut, I, E, S, F>(
         &self,
         stop: CancellationToken,
         mut desired: D,
         mut start: S,
+        mut report: impl FnMut(Result<Reconciled, E>),
     ) where
         D: FnMut() -> Fut,
         Fut: Future<Output = Result<I, E>>,
         I: IntoIterator<Item = (K, T)>,
-        E: Display,
         S: FnMut(&K, &T, CancellationToken) -> Option<F>,
         F: Future<Output = ()> + Send + 'static,
     {
@@ -159,20 +149,10 @@ impl<K: Clone + Eq + Hash, T: PartialEq> TaskTable<K, T> {
                 Some(Ok(rows)) => {
                     let counts = self.reconcile(rows, &mut start).await;
                     if counts != Reconciled::default() {
-                        tracing::info!(
-                            table = self.name,
-                            started = counts.started,
-                            stopped = counts.stopped,
-                            restarted = counts.restarted,
-                            "reconciled the task table"
-                        );
+                        report(Ok(counts));
                     }
                 }
-                Some(Err(e)) => tracing::warn!(
-                    table = self.name,
-                    error = %e,
-                    "could not read which tasks should run"
-                ),
+                Some(Err(e)) => report(Err(e)),
             }
             let woken = tokio::time::timeout(RESYNC, self.wake.notified());
             if stop.run_until_cancelled(woken).await.is_none() {
@@ -490,6 +470,7 @@ mod tests {
                                 live.fetch_sub(1, Ordering::SeqCst);
                             })
                         },
+                        drop,
                     )
                     .await
             }
@@ -538,6 +519,7 @@ mod tests {
                             *token.lock().unwrap() = Some(stop.clone());
                             Some(async move { stop.cancelled().await })
                         },
+                        drop,
                     )
                     .await
             }
@@ -550,38 +532,45 @@ mod tests {
         assert!(token.lock().unwrap().as_ref().unwrap().is_cancelled());
     }
 
-    #[tokio::test]
-    async fn a_pass_that_changed_something_names_its_table() {
-        for (table, name) in [
-            (TaskTable::named("widget links"), "widget links"),
-            (TaskTable::default(), "unnamed"),
-        ] {
-            let logs = wslib_telemetry::Logs::new(&["wslib_tasks"]);
-            let _logging = tracing::subscriber::set_default(logs.subscriber());
-            let stop = CancellationToken::new();
-            table
-                .run(
-                    stop.clone(),
-                    || async { Ok::<_, std::convert::Infallible>([("a", 1)]) },
-                    |_, _, task: CancellationToken| {
-                        stop.cancel();
-                        Some(async move { task.cancelled().await })
-                    },
-                )
-                .await;
+    #[tokio::test(start_paused = true)]
+    async fn run_reports_each_pass_that_changed_something_and_each_failed_read() {
+        #[derive(Debug, PartialEq)]
+        struct Unreadable;
 
-            let records = logs.snapshot().records;
-            let reconciled = records
-                .iter()
-                .find(|r| r.message == "reconciled the task table")
-                .unwrap_or_else(|| panic!("no pass logged: {records:?}"));
-            assert!(
-                reconciled
-                    .fields
-                    .contains(&("table".to_string(), name.to_string())),
-                "{:?}",
-                reconciled.fields
-            );
-        }
+        let table = table();
+        let stop = CancellationToken::new();
+        let mut reads = [
+            Ok([("a", 1)]),
+            Ok([("a", 1)]),
+            Err(Unreadable),
+            Ok([("a", 2)]),
+        ]
+        .into_iter();
+        let mut reported = Vec::new();
+        table
+            .run(
+                stop.clone(),
+                || {
+                    let read = reads.next();
+                    if read.is_none() {
+                        stop.cancel();
+                    }
+                    async { read.unwrap_or(Err(Unreadable)) }
+                },
+                idle,
+                |pass| reported.push(pass),
+            )
+            .await;
+
+        let counts = |started, restarted| Reconciled {
+            started,
+            stopped: 0,
+            restarted,
+        };
+        assert_eq!(
+            reported,
+            [Ok(counts(1, 0)), Err(Unreadable), Ok(counts(0, 1))],
+            "the second pass changed nothing"
+        );
     }
 }

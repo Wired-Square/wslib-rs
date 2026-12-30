@@ -147,6 +147,7 @@ async fn every_open_restricts_the_file_and_its_wal_and_shm_to_their_owner() {
 
     let db = Database::open(&path, &app).await.expect("open");
     owner_only();
+    assert!(db.unrestricted().is_empty(), "{:?}", db.unrestricted());
     db.close().await;
 
     #[cfg(unix)]
@@ -254,20 +255,22 @@ async fn closing_waits_for_a_connection_still_checked_out() {
     while db.pool().num_idle() == 0 {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    tokio::join!(db.close(), async {
+    let (open, ()) = tokio::join!(db.close(), async {
         tokio::time::sleep(Duration::from_millis(50)).await;
         drop(out);
     });
+    assert_eq!(open, 0);
     assert!(!wal(&path).exists());
 }
 
 #[tokio::test]
-async fn closing_gives_up_on_a_connection_never_returned() {
+async fn closing_gives_up_on_a_connection_never_returned_and_counts_it() {
     let dir = tempfile::tempdir().unwrap();
     let (db, held) = every_connection_held(&dir.path().join("app.db")).await;
-    tokio::time::timeout(Duration::from_secs(10), db.close())
+    let open = tokio::time::timeout(Duration::from_secs(10), db.close())
         .await
         .expect("close waits five seconds, not for ever");
+    assert_eq!(open, held.len());
     drop(held);
 }
 

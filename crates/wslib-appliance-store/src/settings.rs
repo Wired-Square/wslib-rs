@@ -30,7 +30,7 @@ use sqlx::{Sqlite, Transaction};
 
 use wslib_secret::Secret;
 
-use crate::{Store, StoreError};
+use crate::{Document, Store, StoreError};
 
 pub(crate) const BOX_PREFIX: &str = "box.";
 
@@ -40,17 +40,19 @@ impl Store {
         Ok(self.settings.exportable().await?)
     }
 
-    /// Replace every exportable setting with `rows`, inside `tx`; call
-    /// [`Store::settings_replaced`] once it commits.
+    /// Replace every exportable setting with `rows`, inside `tx`, and return the
+    /// carried keys it skipped; call [`Store::settings_replaced`] once it
+    /// commits.
     ///
     /// Secrets and box state are neither deleted nor written: a carried
-    /// reserved key is skipped with a warning. Carried settings replace rather
-    /// than merge, so a key removed at the source is removed here.
+    /// reserved key is skipped. The returned keys are whatever the import's
+    /// file held, at any length. Carried settings replace rather than merge,
+    /// so a key removed at the source is removed here.
     pub async fn replace_exportable_settings(
         &self,
         tx: &mut Transaction<'_, Sqlite>,
         rows: &BTreeMap<String, String>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Vec<String>, StoreError> {
         Ok(self.settings.replace_exportable(tx, rows).await?)
     }
 
@@ -59,11 +61,11 @@ impl Store {
     }
 
     /// A setting as a JSON document; absent or unparseable is `T::default()`,
-    /// the second with a warning naming the key.
+    /// the second with its error in [`Document::unparseable`].
     pub async fn setting_doc<T: DeserializeOwned + Default>(
         &self,
         key: &str,
-    ) -> Result<T, StoreError> {
+    ) -> Result<Document<T>, StoreError> {
         Ok(self.settings.setting_doc(key).await?)
     }
 
@@ -77,7 +79,7 @@ impl Store {
     pub async fn box_state_doc<T: DeserializeOwned + Default>(
         &self,
         name: &str,
-    ) -> Result<T, StoreError> {
+    ) -> Result<Document<T>, StoreError> {
         Ok(self.settings.local_doc(name).await?)
     }
 
@@ -188,10 +190,8 @@ mod tests {
     async fn a_box_state_document_round_trips_and_is_refused_as_a_setting() {
         let store = store().await;
         store.set_box_state_doc("x", &[1, 2]).await.expect("write");
-        assert_eq!(
-            store.box_state_doc::<Vec<u32>>("x").await.expect("read"),
-            [1, 2]
-        );
+        let stored = store.box_state_doc::<Vec<u32>>("x").await.expect("read");
+        assert_eq!(stored.value, [1, 2]);
         assert!(matches!(
             store.setting_doc::<Vec<u32>>("box.x").await,
             Err(StoreError::Reserved(_))
@@ -247,7 +247,7 @@ mod tests {
         assert_eq!(exported.keys().collect::<Vec<_>>(), ["branding.app_name"]);
 
         let mut tx = store.begin().await.expect("begin");
-        store
+        let skipped = store
             .replace_exportable_settings(
                 &mut tx,
                 &BTreeMap::from([
@@ -261,6 +261,7 @@ mod tests {
             .await
             .expect("restore");
         tx.commit().await.expect("commit");
+        assert_eq!(skipped, ["box.host.pending_rollback"]);
 
         assert_eq!(
             store.box_state("host.pending_rollback").await.unwrap(),

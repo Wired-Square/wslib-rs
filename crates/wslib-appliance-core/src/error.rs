@@ -3,6 +3,8 @@
 //! fire before a handler and stay `text/plain`. [`ApiError::Internal`] renders only what
 //! was being attempted; its cause goes to the journal through [`redact::foreign`].
 
+use std::error::Error as _;
+
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -144,7 +146,17 @@ impl ApiError {
     }
 }
 
-/// The one place an internal failure is logged, so it is logged exactly once.
+/// Logs the cause of a `wslib_http_error::ApiError` that a mounted route answered, and
+/// takes it out of the response, so that an outer recorder does not log it again.
+pub(crate) async fn record_cause(mut response: Response) -> Response {
+    let failure: Option<wslib_http_error::ApiError> = response.extensions_mut().remove();
+    if let Some((context, cause)) = failure.as_ref().and_then(|e| e.what().zip(e.source())) {
+        tracing::error!(context, because = redact::foreign(cause), "request failed");
+    }
+    response
+}
+
+/// The one place an [`ApiError`]'s failure is logged, so it is logged exactly once.
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         if let Self::Internal { context, because } | Self::Unavailable { context, because } = &self
@@ -337,6 +349,10 @@ mod tests {
     use axum::{Json, Router};
 
     use super::*;
+    use wslib_appliance_types::Role;
+
+    use crate::AboveAdmin;
+    use crate::probe::Probe;
     use crate::testing::{Req, body_json, body_text, varies};
 
     #[tokio::test]
@@ -398,6 +414,62 @@ mod tests {
             !body["error"].as_str().unwrap().contains("sekrit_value"),
             "{body}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_mounted_routes_cause_is_logged_once_on_each_listener_without_its_credentials() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("the hook was not sent")]
+        struct Unsent(#[source] std::io::Error);
+
+        let failing = async || -> Result<(), wslib_http_error::ApiError> {
+            let refused =
+                std::io::Error::other("no route to https://hook:s3cr3t@example.invalid/x");
+            Err(wslib_http_error::ApiError::internal(
+                "notify",
+                Unsent(refused),
+            ))
+        };
+        let product = Router::new().route("/product/hook", get(failing));
+        let probe = Probe::hosting(AboveAdmin::Present, Vec::new(), |chassis| {
+            chassis.api(product)
+        })
+        .await;
+
+        let logs = crate::logs(&[]);
+        let _logging = tracing::subscriber::set_default(logs.ring().subscriber());
+        let mut responses = vec![probe.https("/api/product/hook", None).await];
+        responses.extend(probe.local(Role::Admin, "/api/product/hook").await);
+        let page = Req::new(probe.https.clone(), "GET", "/api/product/hook")
+            .header("accept", "text/html")
+            .send()
+            .await;
+        assert!(body_text(page).await.contains("<p>could not notify</p>"));
+
+        let records = logs.ring().snapshot().records;
+        assert_eq!(records.len(), responses.len() + 1, "{records:?}");
+        for record in records {
+            assert_eq!(record.message, "request failed");
+            let record = format!("{record:?}");
+            assert!(record.contains("notify"), "{record}");
+            assert!(
+                record.contains(
+                    "the hook was not sent: no route to https://redacted@example.invalid/x"
+                ),
+                "{record}"
+            );
+        }
+        for response in responses {
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(
+                response
+                    .extensions()
+                    .get::<wslib_http_error::ApiError>()
+                    .is_none()
+            );
+            let body = body_json(response).await;
+            assert_eq!(body, serde_json::json!({ "error": "could not notify" }));
+        }
     }
 
     #[test]

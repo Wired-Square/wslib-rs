@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0
+
+- `backend::load_or_mint` returns a `tls::Started`: the `tls` it returned
+  before, its `origin` (loaded, minted, or replaced, with why and where the
+  old files went), and an `interrupted` write set aside. All of it is logged
+  too. `tls::Origin` and `tls::SetAside` are wslib-tls's, re-exported.
+- The chassis logs the cause of a wslib-http-error `ApiError` that a mounted
+  route answers, on every listener, with URL credentials stripped, and takes
+  the `ApiError` out of the response's extensions. wslib-http-error logged it
+  before and no longer does. An app needs no recorder of its own round the
+  chassis.
+- These lines now come from the target `wslib_appliance_core`, since the
+  crates that wrote them no longer log: a serving pair minted, replaced or set
+  aside and a read of the OS trust store, from `wslib_tls`; a database file
+  that could not be restricted to its owner and a sweep anchor that would not
+  parse, from `wslib_db_sqlite`; and a
+  mounted route's failure, from `wslib_http_error`. A filter on the old
+  targets misses them.
+- `tls::discard_pending`'s sentence names every file it moved.
+- On wslib-tls 0.4, wslib-http-error 0.2, wslib-http-scaffold 0.2,
+  wslib-homeassistant 0.2, wslib-appliance-auth, -config and -store 0.3, and
+  wslib-appliance-types 0.2.
+
 ## 0.2.3
 
 - `tls::Outbound::judge(target)`: the `Peer` a host presents and, from the

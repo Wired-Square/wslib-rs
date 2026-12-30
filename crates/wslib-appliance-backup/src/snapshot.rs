@@ -595,9 +595,18 @@ impl Bundle {
                 })?;
         }
         if sections.settings {
-            store
+            let skipped = store
                 .replace_exportable_settings(tx, &self.body.settings)
                 .await?;
+            for key in &skipped {
+                // Out of somebody else's file, and by characters: a byte slice
+                // panics inside a multi-byte one.
+                let key: String = key.chars().take(64).collect();
+                tracing::warn!(
+                    key,
+                    "an import carried a key in a reserved namespace; it was not applied"
+                );
+            }
         }
         if sections.trusted_certs {
             Store::replace_trusted_certs(tx, &self.body.trusted_certs).await?;
@@ -759,6 +768,36 @@ mod tests {
             .expect("restore");
         tx.commit().await.expect("commit");
         target
+    }
+
+    #[tokio::test]
+    async fn a_carried_reserved_key_is_logged_cut_by_characters_and_never_its_value() {
+        let crafted = format!("secret.{}é{}", "x".repeat(56), "y".repeat(10));
+        assert!(!crafted.is_char_boundary(64), "the plant must straddle one");
+        let store = furnished().await;
+        let mut bundle = Bundle::open(&sealed(&store).await, &passphrase(), 1).expect("open");
+        bundle
+            .body
+            .settings
+            .insert(crafted.clone(), "d0not1eak".to_string());
+        let logs = wslib_appliance_core::logs(&[]);
+        let ring = wslib_appliance_core::backend::ring(&logs);
+        let _logging = tracing::subscriber::set_default(ring.subscriber());
+
+        let mut tx = store.begin().await.expect("begin");
+        bundle
+            .restore_platform(&store, &mut tx, &everything())
+            .await
+            .expect("restore");
+        tx.commit().await.expect("commit");
+        let records = ring.snapshot().records;
+        let skipped = records
+            .iter()
+            .find(|r| r.message.contains("reserved namespace"))
+            .unwrap_or_else(|| panic!("nothing logged: {records:?}"));
+        let cut = crafted.chars().take(64).collect::<String>();
+        assert_eq!(skipped.fields, [("key".to_string(), cut)]);
+        assert!(!format!("{records:?}").contains("d0not1eak"));
     }
 
     #[tokio::test]

@@ -4,14 +4,29 @@ use std::time::Duration;
 
 use rustls::RootCertStore;
 use rustls_native_certs::CertificateResult;
+use tokio::sync::watch;
 
 pub(crate) type ReadOs = Arc<dyn Fn() -> CertificateResult + Send + Sync>;
+
+/// What one read of the OS trust store found.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct OsRead {
+    /// The roots now trusted.
+    pub added: usize,
+    /// Certificates that would not parse as roots.
+    pub skipped: usize,
+    /// What could not be read; any, or no roots, and the store is read again
+    /// at the next [`Outbound::set_trust`](crate::Outbound::set_trust).
+    pub errors: Arc<[rustls_native_certs::Error]>,
+}
 
 /// The operating system's roots, read in the background.
 pub(crate) struct OsRoots {
     read: ReadOs,
     state: Mutex<State>,
     landed: Condvar,
+    reads: watch::Sender<Option<OsRead>>,
 }
 
 #[derive(Default)]
@@ -27,7 +42,12 @@ impl OsRoots {
             read,
             state: Mutex::default(),
             landed: Condvar::new(),
+            reads: watch::Sender::new(None),
         })
+    }
+
+    pub(crate) fn reads(&self) -> watch::Receiver<Option<OsRead>> {
+        self.reads.subscribe()
     }
 
     /// Starts a read, unless one is running or a whole one is kept.
@@ -44,9 +64,11 @@ impl OsRoots {
             .name("os-trust-store".to_string())
             .spawn(move || {
                 // A panic must still land something, or every unpinned dial waits it out.
-                let (roots, kept) =
+                let (roots, read) =
                     std::panic::catch_unwind(AssertUnwindSafe(|| read_roots(&os.read)))
-                        .unwrap_or_else(|_| (RootCertStore::empty(), false));
+                        .unwrap_or_else(|_| (RootCertStore::empty(), OsRead::default()));
+                let kept = read.errors.is_empty() && read.added > 0;
+                os.reads.send_replace(Some(read));
                 let mut state = os.lock();
                 state.roots = Some(Arc::new(roots));
                 state.kept = kept;
@@ -87,19 +109,19 @@ impl OsRoots {
     }
 }
 
-/// The roots read, and whether to keep them: no error and at least one root.
-fn read_roots(read: &ReadOs) -> (RootCertStore, bool) {
+fn read_roots(read: &ReadOs) -> (RootCertStore, OsRead) {
     let native = read();
-    for e in &native.errors {
-        tracing::warn!(
-            error = e as &dyn std::error::Error,
-            "reading the OS trust store"
-        );
-    }
     let mut roots = RootCertStore::empty();
     let (added, skipped) = roots.add_parsable_certificates(native.certs);
-    tracing::debug!(added, skipped, "OS trust store read");
-    (roots, native.errors.is_empty() && added > 0)
+    let errors = native.errors.into();
+    (
+        roots,
+        OsRead {
+            added,
+            skipped,
+            errors,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -110,7 +132,7 @@ mod tests {
     use crate::testing::Authority;
 
     #[test]
-    fn an_empty_or_failed_read_is_read_again_and_a_whole_one_kept() {
+    fn an_empty_or_failed_read_is_read_again_and_a_whole_one_kept_and_each_is_reported() {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let root = Authority::new(provider, "Widget Root").certificate;
         let reads = Arc::new(AtomicUsize::new(0));
@@ -139,10 +161,20 @@ mod tests {
             }
             os.landed().expect("landed").len()
         };
+        let reported = os.reads();
+        let found = || {
+            let read = reported.borrow().clone().expect("a read finished");
+            let errors: Vec<_> = read.errors.iter().map(|e| e.context).collect();
+            (read.added, errors)
+        };
 
+        assert!(reported.borrow().is_none(), "none asked for yet");
         assert_eq!(settle(), 0, "empty");
+        assert_eq!(found(), (0, vec![]));
         assert_eq!(settle(), 1, "failed, but what it found is used");
+        assert_eq!(found(), (1, vec!["the keychain was busy"]));
         assert_eq!(settle(), 1, "whole");
+        assert_eq!(found(), (1, vec![]));
         assert_eq!(settle(), 1, "kept");
         assert_eq!(reads.load(Ordering::SeqCst), 3);
     }

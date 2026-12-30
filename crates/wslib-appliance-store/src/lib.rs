@@ -56,6 +56,7 @@ pub use users::Account;
 /// UTC, which sorts as text.
 pub use wslib_db_sqlite::stamp::format as stamp;
 pub use wslib_db_sqlite::stamp::now;
+pub use wslib_db_sqlite::{Document, Unrestricted};
 
 /// The whole of sqlx; `migrate!` still needs `sqlx` in the product's own
 /// manifest, at this crate's version.
@@ -264,11 +265,17 @@ impl Store {
         }
     }
 
-    /// Close every connection, for a process that exits after its last query;
-    /// it leaves no `-wal` or `-shm` once no connection, in this process or
-    /// another, has the database open.
-    pub async fn close(&self) {
-        self.db.close().await;
+    /// The database files the open could not restrict to their owner.
+    pub fn unrestricted(&self) -> &[Unrestricted] {
+        self.db.unrestricted()
+    }
+
+    /// Close every connection, for a process that exits after its last query,
+    /// and return how many of this store's were still open; it leaves no `-wal`
+    /// or `-shm` once no connection, in this process or another, has the
+    /// database open.
+    pub async fn close(&self) -> usize {
+        self.db.close().await
     }
 
     /// This store, whose account writes leave a host admin's account untouched

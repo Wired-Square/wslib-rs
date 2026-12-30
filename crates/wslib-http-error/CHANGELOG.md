@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.0
+
+- The crate no longer logs, and `tracing` and wslib-telemetry are gone. An app
+  that relied on the `request failed` line for the cause of a 500 or 503 now
+  records it itself, or nothing does: the README has the layer. An app on
+  wslib-appliance-core 0.3.0 has it recorded there.
+- `ApiError::internal` and `unavailable` take the cause as `impl Into<Box<dyn
+  Error + Send + Sync>>` in place of `impl Display`: an owned error, a
+  `&'static str` or a `String`. **A call that passed wslib-error's
+  `Chain::new(&e)` passes `e` itself.** An error comes back typed through
+  `source()`.
+- An `ApiError` response carries the `ApiError` in its extensions, beside its
+  `ApiErrorBody`, for a middleware to read its `status()`, `what()` (new) and
+  `source()`. The cause is as it was given: URL credentials, which the log
+  line had stripped, are the app's to strip, with
+  `wslib_telemetry::foreign_error` over wslib-error's `Chain`.
+- `ApiError::bad_gateway`: a 502 for an upstream service's failure, worded as
+  `internal` is and keeping its cause the same way.
+- `ApiError`'s `Debug` says that there is a cause and withholds it, as a
+  database error's `Debug` can hold the row. Record a cause by its `Display`,
+  never with `{:?}`.
+
 ## 0.1.3
 
 - Docs: `ApiError::internal` and `unavailable` log `cause` by its `Display`,

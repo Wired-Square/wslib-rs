@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0
+
+- **`standard_layers` no longer logs requests.** An app that wants them logged
+  adds tower-http's request logger itself, with tower-http's `trace` feature:
+
+  ```rust
+  standard_layers(app).layer(tower_http::trace::TraceLayer::new_for_http())
+  ```
+
+  The order matters to an app that strips a token from the URL before it is
+  logged. A layer added later runs earlier, so the one that strips the token
+  is added after `TraceLayer`.
+- What a panic said is no longer logged under `wslib_http_error`. It is the
+  `source()` of the `ApiError` in the response's extensions, which
+  wslib-http-error's recording middleware, outside `standard_layers`, reads.
+- On wslib-http-error 0.2.
+
 ## 0.1.4
 
 - Dependency floor raised to match the crates it shares a graph with:

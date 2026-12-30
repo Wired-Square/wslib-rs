@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0
+
+- On wslib-http-error 0.2, whose `ApiError` the extractors and `caller`
+  return, and wslib-http-scaffold 0.2. No other change to the API.
+
 ## 0.1.2
 
 - `ingress::gate_unless`: `gate` while the app's closure says false and

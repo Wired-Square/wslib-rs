@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- Pins `wslib-appliance-core`, `-https`, `-server`, `-service`, `-store`,
+  `-auth` and `-config` at 0.3.0, `-backup` at 0.4.0 and `-types` at 0.2.0.
+
 ## 0.2.4
 
 - Pins `wslib-appliance-backup` at 0.3.4.

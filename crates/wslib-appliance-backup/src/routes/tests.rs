@@ -1242,7 +1242,7 @@ async fn a_restored_schedule_with_no_passphrase_to_seal_with_is_switched_off_and
         "{report}"
     );
     assert_sentences(warnings(&report));
-    let schedule: BackupSchedule = app.store().setting_doc(SCHEDULE_SETTING).await.unwrap();
+    let schedule = stored_schedule(app.store()).await.unwrap();
     assert!(!schedule.enabled);
     assert_eq!(
         schedule.every_hours, 12,
@@ -1280,8 +1280,31 @@ async fn a_restored_schedule_on_a_box_that_does_not_run_one_is_switched_off_and_
         "{report}"
     );
     assert_sentences(warnings(&report));
-    let schedule: BackupSchedule = app.store().setting_doc(SCHEDULE_SETTING).await.unwrap();
+    let schedule = stored_schedule(app.store()).await.unwrap();
     assert!(!schedule.enabled);
+}
+
+#[tokio::test]
+async fn an_unreadable_schedule_or_state_is_its_default_and_logged_by_key() {
+    let store = Store::open_in_memory(None).await.unwrap();
+    store.set_setting(SCHEDULE_SETTING, "{").await.unwrap();
+    store.set_box_state(STATE_KEY, "{").await.unwrap();
+    let logs = wslib_appliance_core::logs(&[]);
+    let _logging = tracing::subscriber::set_default(backend::ring(&logs).subscriber());
+
+    assert!(!stored_schedule(&store).await.unwrap().enabled);
+    assert!(stored_state(&store).await.unwrap().last_run_at.is_none());
+    let records = backend::ring(&logs).snapshot().records;
+    let logged: Vec<_> = records
+        .iter()
+        .filter(|r| r.message == "a stored document will not parse; using its default")
+        .map(|r| {
+            let field = |name| r.fields.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+            assert!(field("error").is_some(), "{r:?}");
+            field("key").expect("a key").as_str()
+        })
+        .collect();
+    assert_eq!(logged, [SCHEDULE_SETTING, STATE_KEY]);
 }
 
 #[tokio::test]
@@ -1381,7 +1404,7 @@ async fn a_schedule_that_cannot_seal_records_the_error_and_still_anchors_the_run
         .unwrap();
 
     backups.check(app.state()).await.expect("check");
-    let state: BackupState = app.state().store.box_state_doc(STATE_KEY).await.unwrap();
+    let state = stored_state(&app.state().store).await.unwrap();
     assert!(
         state.last_run_at.is_some(),
         "stamped whether or not it worked"

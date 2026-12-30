@@ -18,7 +18,7 @@ use wslib_appliance_store::{Store, StoreError};
 use wslib_appliance_types::trust::Peer;
 use wslib_appliance_types::{TrustedCa, TrustedCert};
 use wslib_crypto::Fingerprint;
-use wslib_tls::{Presented, ProbeError, Trust, Verdict};
+use wslib_tls::{OsRead, Presented, ProbeError, Trust, Verdict};
 
 pub(crate) use wslib_tls::normalise_host;
 
@@ -46,6 +46,7 @@ impl Outbound {
             .await
             .map_err(|e| ServeError::Trust(Box::new(e)))?;
         let trusting = os(super::provider()?, trust).map_err(|e| ServeError::Trust(Box::new(e)))?;
+        tokio::spawn(log_os_reads(trusting.os_reads()));
         Ok(Self {
             trusting: Arc::new(trusting),
             reloading: tokio::sync::Mutex::new(()),
@@ -116,6 +117,25 @@ impl Outbound {
             peer: described(judged.presented)?,
             verdict: judged.verdict,
         })
+    }
+}
+
+/// Until the [`Outbound`] is dropped.
+async fn log_os_reads(mut reads: watch::Receiver<Option<OsRead>>) {
+    loop {
+        if let Some(read) = &*reads.borrow_and_update() {
+            for e in read.errors.iter() {
+                tracing::warn!(
+                    error = e as &dyn std::error::Error,
+                    "reading the OS trust store"
+                );
+            }
+            let (added, skipped) = (read.added, read.skipped);
+            tracing::debug!(added, skipped, "OS trust store read");
+        }
+        if reads.changed().await.is_err() {
+            return;
+        }
     }
 }
 
@@ -358,6 +378,28 @@ mod tests {
             ),
             pem::encode(PRIVATE_KEY, key.secret_pkcs8_der()),
         )
+    }
+
+    #[tokio::test]
+    async fn a_read_of_the_os_trust_store_is_logged() {
+        let logs = crate::logs(&[]);
+        let _logging = tracing::subscriber::set_default(logs.ring().subscriber());
+        let _outbound = Outbound::load(&store().await, |provider, trust| {
+            wslib_tls::testing::outbound_with_os_roots(provider, trust, Vec::new())
+        })
+        .await
+        .expect("loads");
+        let logged = || {
+            let records = logs.ring().snapshot().records;
+            records.iter().any(|r| r.message == "OS trust store read")
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !logged() {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the read is logged");
     }
 
     #[test]

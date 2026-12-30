@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0
+
+- On wslib-http-error 0.2, whose `ApiErrorBody` it re-exports. No other change
+  to the API or the wire.
+
 ## 0.1.7
 
 - `Chosen::items`: the items chosen within a section in `app`; a chosen

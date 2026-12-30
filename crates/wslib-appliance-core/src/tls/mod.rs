@@ -30,7 +30,7 @@ use crate::control::ServeError;
 
 pub(crate) use inspect::{normalise_pem, read_authority};
 pub use outbound::{Judged, Outbound};
-pub use wslib_tls::{Cause, Rejection, Verdict};
+pub use wslib_tls::{Cause, Origin, Rejection, SetAside, Verdict};
 
 /// Covered beyond the box's own names, for a port-forwarded or local browser.
 const ALWAYS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
@@ -142,12 +142,24 @@ struct Served {
     reloading: Mutex<()>,
 }
 
+/// What `backend::load_or_mint` serves, and what it did to serve it, which is
+/// in the log already.
+#[derive(Debug)]
+#[must_use = "a replaced pair has a new key, which a client that pinned the old one refuses"]
+#[non_exhaustive]
+pub struct Started {
+    pub tls: Tls,
+    pub origin: Origin,
+    /// An earlier write of the pair that could not be finished.
+    pub interrupted: Option<SetAside>,
+}
+
 impl Tls {
     /// Load the pair, or make one.
-    pub(crate) async fn load_or_mint(
+    pub(crate) async fn start(
         settings: &wslib_appliance_config::Tls,
         alias: Option<&str>,
-    ) -> Result<Self, ServeError> {
+    ) -> Result<Started, ServeError> {
         let location = match settings.named {
             true => Location::named(&settings.cert, &settings.key),
             false => Location::managed(&settings.cert, &settings.key),
@@ -156,23 +168,30 @@ impl Tls {
         let provider = provider()?;
         let started =
             tokio::task::spawn_blocking(move || start(provider, location, alias.as_deref())).await;
-        let serving = started
+        let started = started
             .unwrap_or_else(|e| Err(unjoined(e)))
             .map_err(|source| ServeError::Tls {
                 cert: settings.cert.clone(),
                 key: settings.key.clone(),
                 named: names_at_fault(&source),
                 source: Box::new(source),
-            })?
+            })?;
+        let serving = started
+            .serving
             .with_alpn(vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
         let listener = RustlsConfig::from_config(serving.config());
-        Ok(Self {
+        let tls = Self {
             served: Some(Served {
                 renewing: wslib_http_server::Tls::from(listener.clone()),
                 listener,
                 serving,
                 reloading: Mutex::default(),
             }),
+        };
+        Ok(Started {
+            tls,
+            origin: started.origin,
+            interrupted: started.interrupted,
         })
     }
 
@@ -272,12 +291,12 @@ fn unjoined(e: tokio::task::JoinError) -> ServingError {
     }
 }
 
-/// Load or mint the pair at `location`. Blocks.
+/// Load or mint the pair at `location`, and log what that took. Blocks.
 fn start(
     provider: Arc<CryptoProvider>,
     location: Location,
     alias: Option<&str>,
-) -> Result<Serving, ServingError> {
+) -> Result<wslib_tls::Started, ServingError> {
     if !location.is_named() {
         for stale in [location.cert(), location.key()] {
             if let Err(e) = wslib_file_atomic::discard(stale, "new") {
@@ -286,12 +305,55 @@ fn start(
             }
         }
     }
-    Serving::load_or_mint(
+    let cert = location.cert().to_path_buf();
+    let mut names = Vec::new();
+    let started = Serving::load_or_mint(
         provider,
         location,
-        || sans(names_for(box_name().as_deref(), alias)),
+        || {
+            names = sans(names_for(box_name().as_deref(), alias));
+            names.clone()
+        },
         KeyAlgorithm::EcP256,
-    )
+    );
+    log_start(&started, &cert, &names);
+    started
+}
+
+fn log_start(
+    started: &Result<wslib_tls::Started, ServingError>,
+    cert: &Path,
+    names: &[SubjectAltName],
+) {
+    let cert = cert.display();
+    let log_aside = |aside: &SetAside| {
+        tracing::warn!(
+            %cert,
+            because = &aside.reason as &dyn Error,
+            kept = ?aside.paths,
+            "moved unusable files of the serving pair aside"
+        );
+    };
+    match started {
+        Ok(started) => {
+            started.interrupted.iter().for_each(log_aside);
+            match &started.origin {
+                Origin::Loaded => {}
+                Origin::Minted => tracing::info!(%cert, ?names, "minted a serving pair"),
+                Origin::Replaced(aside) => {
+                    log_aside(aside);
+                    tracing::warn!(
+                        %cert,
+                        ?names,
+                        "minted a serving pair in place of the unusable one; its key is new, so \
+                         a client that pinned the old one refuses it"
+                    );
+                }
+            }
+        }
+        Err(ServingError::Replacing { set_aside, .. }) => set_aside.iter().for_each(log_aside),
+        Err(_) => {}
+    }
 }
 
 fn box_name() -> Option<String> {
@@ -437,15 +499,32 @@ pub fn discard_pending(settings: &wslib_appliance_config::Tls) -> Result<String,
     let aside = location
         .discard_pending()
         .map_err(|e| tls_error(e, &location))?;
-    Ok(match aside {
-        Some(aside) => format!("moved {record} aside to {}", aside.display()),
-        None => format!("no interrupted write is recorded at {record}"),
-    })
+    if aside.is_empty() {
+        return Ok(format!("no interrupted write is recorded at {record}"));
+    }
+    let aside: Vec<_> = aside
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    Ok(format!(
+        "moved the interrupted write recorded at {record} aside to {}",
+        aside.join(", ")
+    ))
 }
 
 #[cfg(any(test, feature = "testing"))]
 impl Tls {
-    /// Mint into `dir` through the real [`Tls::load_or_mint`].
+    /// [`Tls::start`]'s pair alone.
+    async fn load_or_mint(
+        settings: &wslib_appliance_config::Tls,
+        alias: Option<&str>,
+    ) -> Result<Self, ServeError> {
+        Self::start(settings, alias)
+            .await
+            .map(|started| started.tls)
+    }
+
+    /// Mint into `dir` through the real [`Tls::start`].
     pub(crate) async fn minted_in(dir: impl AsRef<std::path::Path>) -> Self {
         Self::load_or_mint(&wslib_appliance_config::Tls::default_in(dir.as_ref()), None)
             .await
@@ -528,6 +607,68 @@ mod tests {
                 "and a usable pair is in place"
             );
         }
+    }
+
+    /// The message and fields of each record at `level` a start in `dir` logs.
+    fn start_logs(dir: &TempDir, level: &str) -> Vec<(String, String)> {
+        let logs = crate::logs(&[]);
+        let location = Location::managed(dir.path().join("cert.pem"), dir.path().join("key.pem"));
+        crate::testing::captured(&logs, || {
+            let _ = start(provider().unwrap(), location, None).expect("starts");
+        });
+        let records = logs.ring().snapshot().records;
+        records
+            .iter()
+            .filter(|r| r.level.as_str() == level && r.message.contains("serving pair"))
+            .map(|r| (r.message.clone(), format!("{:?}", r.fields)))
+            .collect()
+    }
+
+    #[test]
+    fn a_replaced_pair_is_logged_with_why_where_it_went_and_who_will_refuse_the_new_key() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cert.pem"), "theirs").expect("write");
+
+        let logged = start_logs(&dir, "WARN");
+        let [(_, aside), (replaced, _)] = &logged[..] else {
+            panic!("{logged:?}");
+        };
+        assert!(aside.contains("half-supplied pair"), "{aside}");
+        assert!(aside.contains("cert.pem.unusable"), "{aside}");
+        assert!(replaced.contains("pinned the old one"), "{replaced}");
+        assert_eq!(start_logs(&dir, "WARN"), [], "it loads the next time");
+    }
+
+    #[test]
+    fn a_first_pair_is_logged_with_its_names_and_an_interrupted_write_with_its_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let logged = start_logs(&dir, "INFO");
+        let [(minted, names)] = &logged[..] else {
+            panic!("{logged:?}");
+        };
+        assert_eq!(minted, "minted a serving pair");
+        assert!(names.contains("localhost"), "{names}");
+
+        a_record(&dir, "neither pending nor committed\n");
+        let logged = start_logs(&dir, "WARN");
+        let [(_, aside)] = &logged[..] else {
+            panic!("{logged:?}");
+        };
+        assert!(aside.contains("interrupted write"), "{aside}");
+        assert!(aside.contains("key.pem.txn.unusable"), "{aside}");
+    }
+
+    #[tokio::test]
+    async fn a_start_hands_its_caller_what_it_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cert.pem"), "theirs").expect("write");
+        let settings = wslib_appliance_config::Tls::default_in(dir.path());
+        let started = Tls::start(&settings, None).await.expect("starts");
+        assert!(
+            matches!(&started.origin, Origin::Replaced(aside)
+                if aside.paths == [dir.path().join("cert.pem.unusable")]),
+            "{started:?}"
+        );
     }
 
     #[tokio::test]
@@ -895,7 +1036,7 @@ mod tests {
         assert_eq!(
             discard_pending(&named).unwrap(),
             format!(
-                "moved {} aside to {}.unusable",
+                "moved the interrupted write recorded at {} aside to {}.unusable",
                 record.display(),
                 record.display()
             )

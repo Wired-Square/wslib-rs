@@ -33,7 +33,7 @@ pub mod settings;
 pub mod stamp;
 
 pub use migrate::Chain;
-pub use settings::Settings;
+pub use settings::{Document, Settings};
 
 /// The whole of sqlx, so an app's own queries need no sqlx of their own.
 ///
@@ -169,12 +169,23 @@ impl Error {
     }
 }
 
+/// A database file an open could not restrict to its owner, so other accounts
+/// may be able to read it.
+#[derive(Debug, thiserror::Error)]
+#[error("could not restrict {} to its owner", path.display())]
+#[non_exhaustive]
+pub struct Unrestricted {
+    pub path: PathBuf,
+    pub source: std::io::Error,
+}
+
 /// An app's database: a pool, and the migration chains it was opened with.
 #[derive(Debug, Clone)]
 pub struct Database {
     pool: SqlitePool,
     writer: SqlitePool,
     chain_versions: Arc<BTreeMap<String, i64>>,
+    unrestricted: Arc<[Unrestricted]>,
 }
 
 /// Settings an app may add to the crate's own, for [`Database::open_with`]
@@ -250,6 +261,9 @@ enum Schema {
 impl Database {
     /// Open (creating if absent), apply every pending migration of `chains`,
     /// and restrict the file to its owner.
+    ///
+    /// A file that can't be restricted does not fail the open: it is in
+    /// [`unrestricted`](Self::unrestricted).
     pub async fn open(path: impl AsRef<Path>, chains: &[Chain]) -> Result<Self, Error> {
         Self::open_with(path, chains, Tuning::default()).await
     }
@@ -335,8 +349,8 @@ impl Database {
         } else {
             pool.clone()
         };
-        let db = Self::pooled(pool, writer, chains, schema).await?;
-        restrict_to_owner(path);
+        let mut db = Self::pooled(pool, writer, chains, schema).await?;
+        db.unrestricted = restrict_to_owner(path).into();
         Ok(db)
     }
 
@@ -365,7 +379,14 @@ impl Database {
             pool,
             writer,
             chain_versions: Arc::new(chain_versions),
+            unrestricted: Arc::default(),
         })
+    }
+
+    /// The files the open could not restrict to their owner; empty when it
+    /// restricted them all.
+    pub fn unrestricted(&self) -> &[Unrestricted] {
+        &self.unrestricted
     }
 
     /// The newest version in the chain named `name`, as opened; `None` for a
@@ -407,19 +428,20 @@ impl Database {
     }
 
     /// Close every connection and wait for it, for a process that exits after
-    /// its last query, so no `-wal` or `-shm` is left beside the database.
+    /// its last query, so no `-wal` or `-shm` is left beside the database, and
+    /// return how many were still open.
     ///
     /// A connection still checked out is waited for up to five seconds, then
-    /// left open with a warning. Then one connection is opened and closed alone,
+    /// left open and counted. Then one connection is opened and closed alone,
     /// since SQLite removes the two files only when the last connection closes
     /// and the pool can close two at once. On Windows it then waits up to a
     /// second for them to go.
-    pub async fn close(&self) {
+    pub async fn close(&self) -> usize {
         use sqlx::ConnectOptions;
 
-        close_once_returned(&self.pool).await;
+        let mut open = close_once_returned(&self.pool).await;
         if !self.writer.is_closed() {
-            close_once_returned(&self.writer).await;
+            open += close_once_returned(&self.writer).await;
         }
         let alone = self
             .pool
@@ -437,6 +459,7 @@ impl Database {
             #[cfg(windows)]
             wait_for_removal(alone.get_filename()).await;
         }
+        open
     }
 }
 
@@ -481,7 +504,8 @@ async fn enter_wal(opts: &SqliteConnectOptions) -> Result<(), Error> {
     Ok(())
 }
 
-async fn close_once_returned(pool: &SqlitePool) {
+/// Closes `pool`, returning how many connections were left open.
+async fn close_once_returned(pool: &SqlitePool) -> usize {
     // Shuts out `acquire` at the call; awaited, it waits on checked-out
     // connections without limit, so it is awaited only once every one is idle.
     let close_idle = pool.close();
@@ -494,29 +518,24 @@ async fn close_once_returned(pool: &SqlitePool) {
         .await
         .is_err()
     {
-        tracing::warn!(
-            open = pool.size(),
-            "closing the database with connections open"
-        );
-        return;
+        return pool.size() as usize;
     }
     close_idle.await;
+    0
 }
 
 /// Run once WAL is entered and again once the pool is up, so `-wal` and `-shm`
 /// exist to be restricted; on Windows they inherit the directory's ACL, so the
 /// directory must itself be private.
-fn restrict_to_owner(path: &Path) {
-    for file in ["", "-wal", "-shm"].map(|suffix| sibling(path, suffix)) {
-        match wslib_file_atomic::owner_only(&file) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => tracing::warn!(
-                error = &e as &dyn std::error::Error, path = %file.display(),
-                "could not restrict the database to its owner"
-            ),
-        }
-    }
+fn restrict_to_owner(path: &Path) -> Vec<Unrestricted> {
+    ["", "-wal", "-shm"]
+        .into_iter()
+        .filter_map(|suffix| {
+            let path = sibling(path, suffix);
+            let source = wslib_file_atomic::owner_only(&path).err()?;
+            (source.kind() != std::io::ErrorKind::NotFound).then_some(Unrestricted { path, source })
+        })
+        .collect()
 }
 
 fn sibling(db: &Path, suffix: &str) -> PathBuf {
@@ -550,5 +569,27 @@ mod tests {
             ),
             "{source:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_restricted_is_named_with_its_error_and_an_absent_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.db");
+        std::fs::write(&db, "").unwrap();
+        let wal = sibling(&db, "-wal");
+        std::os::unix::fs::symlink(&wal, &wal).unwrap();
+
+        let unrestricted = restrict_to_owner(&db);
+        let [only] = &unrestricted[..] else {
+            panic!("{unrestricted:?}");
+        };
+        assert_eq!(only.path, wal);
+        assert_eq!(
+            only.to_string(),
+            format!("could not restrict {} to its owner", wal.display())
+        );
+        let source = std::error::Error::source(only).expect("the refusal");
+        assert!(source.is::<std::io::Error>(), "{source:?}");
     }
 }

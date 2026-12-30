@@ -20,7 +20,12 @@ this crate supplies what its routes are written against.
   `ApplianceState`, with any rows they add to Settings › About.
 - **`ApiError`**, rendered as `wslib-http-error`'s body, and `audit!`, which
   writes a row to the audit log for a change a route made. A name of the
-  product's that reaches an audit row goes through `clean_name` first.
+  product's that reaches an audit row goes through `clean_name` first. A
+  mounted route may answer wslib-http-error's `ApiError` instead: the chassis
+  logs its cause, URL credentials stripped, and takes it out of the response.
+  So a product adds no recorder of its own round the chassis, and one of its
+  own inside a mount takes the `ApiError` out too, or the cause is logged
+  twice.
 - **`Logs`**: the ring the Logs screen reads and audit events leave through,
   capturing this family's crates and the product's own by target. Name every
   crate of the product's that emits an `audit` event: one from any other

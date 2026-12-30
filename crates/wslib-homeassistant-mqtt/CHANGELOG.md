@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0
+
+- On wslib-tls 0.4, whose `Outbound` a session takes. No other change to the
+  API.
+
 ## 0.1.0
 
 - `Device` and `Entity`: lights commanded on and off, binary sensors,

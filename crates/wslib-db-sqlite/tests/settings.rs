@@ -128,7 +128,7 @@ async fn local_state_and_secrets_never_export_and_a_replace_leaves_them_alone() 
     assert!(!format!("{exported:?}").contains("d0not1eak"));
 
     let mut tx = db.begin().await.unwrap();
-    settings
+    let skipped = settings
         .replace_exportable(
             &mut tx,
             &map(&[
@@ -140,6 +140,7 @@ async fn local_state_and_secrets_never_export_and_a_replace_leaves_them_alone() 
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    assert_eq!(skipped, ["local.pending_rollback", "secret.sample"]);
 
     assert_eq!(
         settings.local("pending_rollback").await.unwrap().as_deref(),
@@ -197,24 +198,22 @@ async fn a_document_round_trips_in_both_namespaces_and_an_unreadable_one_is_its_
     };
     let (_db, settings) = settings().await;
 
-    assert_eq!(
-        settings
-            .setting_doc::<Doc>("backup.schedule")
-            .await
-            .unwrap(),
-        Doc::default()
-    );
+    let absent = settings
+        .setting_doc::<Doc>("backup.schedule")
+        .await
+        .unwrap();
+    assert_eq!(absent.value, Doc::default());
+    assert!(absent.unparseable.is_none(), "{absent:?}");
     settings
         .set_setting_doc("backup.schedule", &doc)
         .await
         .unwrap();
-    assert_eq!(
-        settings
-            .setting_doc::<Doc>("backup.schedule")
-            .await
-            .unwrap(),
-        doc
-    );
+    let stored = settings
+        .setting_doc::<Doc>("backup.schedule")
+        .await
+        .unwrap();
+    assert_eq!(stored.value, doc);
+    assert!(stored.unparseable.is_none(), "{stored:?}");
     assert!(
         settings
             .exportable()
@@ -224,10 +223,8 @@ async fn a_document_round_trips_in_both_namespaces_and_an_unreadable_one_is_its_
     );
 
     settings.set_local_doc("backup.state", &doc).await.unwrap();
-    assert_eq!(
-        settings.local_doc::<Doc>("backup.state").await.unwrap(),
-        doc
-    );
+    let local = settings.local_doc::<Doc>("backup.state").await.unwrap();
+    assert_eq!(local.value, doc);
     assert!(matches!(
         settings.setting_doc::<Doc>("local.backup.state").await,
         Err(Error::Reserved(_))
@@ -237,10 +234,10 @@ async fn a_document_round_trips_in_both_namespaces_and_an_unreadable_one_is_its_
         .set_local("backup.state", "not json")
         .await
         .unwrap();
-    assert_eq!(
-        settings.local_doc::<Doc>("backup.state").await.unwrap(),
-        Doc::default()
-    );
+    let unreadable = settings.local_doc::<Doc>("backup.state").await.unwrap();
+    assert_eq!(unreadable.value, Doc::default());
+    let why = unreadable.unparseable.expect("the parse error");
+    assert!(why.is_syntax(), "{why}");
 }
 
 #[tokio::test]

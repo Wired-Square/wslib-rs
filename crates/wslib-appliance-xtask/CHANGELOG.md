@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.13
+
+- Renders for wslib-appliance-config, wslib-appliance-store and
+  wslib-appliance-server 0.3.0.
+
 ## 0.2.12
 
 - Renders for wslib-appliance-server 0.2.3.

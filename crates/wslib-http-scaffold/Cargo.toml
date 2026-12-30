@@ -1,6 +1,6 @@
 [package]
 name = "wslib-http-scaffold"
-version = "0.1.4"
+version = "0.2.0"
 description = "The HTTP scaffold under an axum app: its SPA, health and version routes, and the standard layers."
 readme = "README.md"
 edition.workspace = true
@@ -28,7 +28,7 @@ embed = ["server", "dep:rust-embed"]
 
 [dependencies]
 serde = { version = "1.0.228", features = ["derive"] }
-wslib-http-error = { path = "../wslib-http-error", version = "0.1", registry = "wired-square", optional = true }
+wslib-http-error = { path = "../wslib-http-error", version = "0.2", registry = "wired-square", optional = true }
 axum = { version = "0.8.7", default-features = false, optional = true }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"], optional = true }
 http-body = { version = "1.0", optional = true }
@@ -36,7 +36,7 @@ percent-encoding = { version = "2.3", optional = true }
 serde_json = { version = "1.0.120", optional = true }
 tokio = { version = "1.53.3", default-features = false, features = ["sync"], optional = true }
 tower = { version = "0.5.2", features = ["util"], optional = true }
-tower-http = { version = "0.6", features = ["fs", "trace", "compression-gzip", "catch-panic"], optional = true }
+tower-http = { version = "0.6", features = ["fs", "compression-gzip", "catch-panic"], optional = true }
 rust-embed = { version = "8.5", features = ["mime-guess"], optional = true }
 
 [dev-dependencies]

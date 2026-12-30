@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0
+
+On wslib-db-sqlite 0.4, which returns what it used to log under the target
+`wslib_db_sqlite`:
+
+- `Store::unrestricted` lists each database file the open could not restrict
+  to its owner. wslib-appliance-core's `Chassis::new` logs them; a process
+  that opens a store without one must look.
+- `Store::close` returns how many of its connections were still open.
+- `Store::replace_exportable_settings` returns the reserved keys it skipped,
+  uncut.
+- `Store::setting_doc` and `box_state_doc` return a `Document`: the `value`,
+  and in `unparseable` the error of a stored document that would not parse.
+- On wslib-appliance-types 0.2.
+
 ## 0.2.0
 
 - `StoreError::Unreadable` holds the error that made the row unreadable as

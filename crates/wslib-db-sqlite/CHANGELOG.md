@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0
+
+The crate no longer logs, and `tracing` is gone. What it warned of is returned,
+and an app that wants the line writes it:
+
+- `Database::unrestricted` lists each file an open could not restrict to its
+  owner, with the error ("could not restrict the database to its owner").
+- `Database::close` returns how many connections were still open ("closing the
+  database with connections open").
+- `Settings::replace_exportable` returns the reserved keys it skipped ("an
+  import carried a key in a reserved namespace"). They are uncut, where the
+  log line stopped at 64 characters.
+- `Settings::setting_doc` and `local_doc` return a `Document`: the `value`, and
+  in `unparseable` the error of a stored document that would not parse ("a
+  stored document will not parse; using its default").
+
 ## 0.3.0
 
 - `Error::Unreadable` holds the error that made the value unreadable as

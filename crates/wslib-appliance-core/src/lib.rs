@@ -104,9 +104,10 @@ pub mod backend {
     pub use crate::state::Listening;
 
     use axum_server::tls_rustls::RustlsConfig;
+    use wslib_appliance_store::Document;
     use wslib_appliance_types::User;
 
-    use crate::tls::Tls;
+    use crate::tls::{Started, Tls};
     use crate::{ApiError, ApplianceState, Identity, Logs, ServeError};
 
     /// For routes that must never reach a backend whose callers are accounts:
@@ -208,11 +209,23 @@ pub mod backend {
         join_tasks(tasks, deadline).await;
     }
 
+    /// `document`'s value, logging why it is the default where the stored one would not parse.
+    pub fn value_or_logged_default<T>(key: &str, document: Document<T>) -> T {
+        if let Some(e) = &document.unparseable {
+            tracing::warn!(
+                key,
+                error = e as &dyn std::error::Error,
+                "a stored document will not parse; using its default"
+            );
+        }
+        document.value
+    }
+
     pub async fn load_or_mint(
         settings: &wslib_appliance_config::Tls,
         alias: Option<&str>,
-    ) -> Result<Tls, ServeError> {
-        Tls::load_or_mint(settings, alias).await
+    ) -> Result<Started, ServeError> {
+        Tls::start(settings, alias).await
     }
 
     pub fn no_tls() -> Tls {
@@ -413,6 +426,13 @@ pub struct Built {
 
 impl Chassis {
     pub fn new(store: Store, branding: Branding, version: &str, logs: Logs) -> Self {
+        for file in store.unrestricted() {
+            tracing::warn!(
+                path = %file.path.display(),
+                error = &file.source as &dyn std::error::Error,
+                "could not restrict the database to its owner"
+            );
+        }
         Self {
             store,
             logs,
@@ -682,8 +702,13 @@ impl Chassis {
             .collect();
         Ok(Built {
             https: spa::under(self.base_path.prefix(), https.with_state(state.clone()))
-                .layer(axum::middleware::from_fn(error::as_page)),
-            control: ControlRouter::new(local.with_state(state.clone())),
+                .layer(axum::middleware::from_fn(error::as_page))
+                .layer(axum::middleware::map_response(error::record_cause)),
+            control: ControlRouter::new(
+                local
+                    .with_state(state.clone())
+                    .layer(axum::middleware::map_response(error::record_cause)),
+            ),
             state,
             stop,
             tasks,

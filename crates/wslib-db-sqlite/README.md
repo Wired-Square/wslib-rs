@@ -42,7 +42,9 @@ own manifest, pinned to the same version as this crate's.
   `query_only` on, as a future dropped at the wrong await leaves one, is
   closed rather than handed out again. The
   file, `-wal` and `-shm` are made owner-only on every open; on Windows they
-  inherit the directory's ACL, so keep the directory private.
+  inherit the directory's ACL, so keep the directory private. One that can't
+  be does not fail the open: `unrestricted()` lists it with its error, so
+  check that and tell the operator.
 - `open_with` and `open_existing_with` also apply a `Tuning` to every
   connection: `cache_kib(n)` for the page cache, `temp_store_in_memory()`
   and `wal_limit_kib(n)` for `journal_size_limit`. `own_writer()` adds a
@@ -55,7 +57,8 @@ own manifest, pinned to the same version as this crate's.
   a foreign-key violation, `ON DELETE RESTRICT` included, fails the commit
   rather than the statement.
 - `close` waits up to five seconds for checked-out connections, then closes
-  one connection alone so `-wal` and `-shm` are removed.
+  one connection alone so `-wal` and `-shm` are removed. It returns how many
+  connections were still open, which keep those two files.
 - `open_in_memory` is one connection, for tests: a pool query while a
   `begin` is held waits for it.
 - `chain_version(name)` is the newest version of a chain, for stamping a
@@ -139,8 +142,9 @@ CREATE TABLE settings (
 ```
 
 - `setting`, `set_setting` and their `_doc` (JSON) forms for configuration.
-  A document absent or unparseable reads as `T::default()`, the second with
-  a warning.
+  `setting_doc` returns a `Document`, whose `value` is `T::default()` when the
+  document is absent or won't parse, the second with the parse error in
+  `unparseable`.
 - `secret`, `set_secret`, `clear_secret`, `init_secret` (one writer wins and
   every caller gets its value), `secret_names(prefix)`, and `secret_in`,
   `set_secret_in`, `clear_secret_in` on a transaction, by the bare name;
@@ -149,7 +153,8 @@ CREATE TABLE settings (
 - The plain calls refuse a `secret.` or local key with `Reserved`.
 - `exportable()` is every other setting. `replace_exportable(tx, rows)`
   replaces exactly those: secrets and local state are neither deleted nor
-  written, and a carried reserved key is skipped with a warning.
+  written, and a carried reserved key is skipped and returned. Such a key is
+  whatever the import's file held, so cut it before showing or logging it.
 - `changed()` sees each plain write through this `Settings` or a clone, and
   each `replaced()`; a secret or local write is not a change. Make one
   `Settings` and clone it.

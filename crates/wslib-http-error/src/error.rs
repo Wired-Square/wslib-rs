@@ -1,4 +1,6 @@
+use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
@@ -8,14 +10,42 @@ use crate::ApiErrorBody;
 
 /// A refused request: its status, its [`ApiErrorBody`] and any headers it
 /// answers with.
-#[derive(Debug, Clone)]
+///
+/// The cause of an [`internal`](Self::internal),
+/// [`unavailable`](Self::unavailable) or [`bad_gateway`](Self::bad_gateway)
+/// failure is its `source()`, as it was given, credentials in a URL included.
+/// Record it by its `Display`, through `wslib_error::Chain`, and never by its
+/// `Debug`, which for a database error can hold the row. This type's own
+/// `Debug` says only that there is one.
+#[derive(Clone)]
 pub struct ApiError(Box<Parts>);
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Parts {
     status: StatusCode,
     body: ApiErrorBody,
     headers: HeaderMap,
+    failure: Option<Failure>,
+}
+
+#[derive(Clone)]
+struct Failure {
+    what: &'static str,
+    cause: Arc<dyn Error + Send + Sync>,
+}
+
+impl fmt::Debug for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = f.debug_struct("ApiError");
+        debug
+            .field("status", &self.0.status)
+            .field("body", &self.0.body)
+            .field("headers", &self.0.headers);
+        if self.0.failure.is_some() {
+            debug.field("source", &format_args!("(withheld)"));
+        }
+        debug.finish()
+    }
 }
 
 impl ApiError {
@@ -24,6 +54,7 @@ impl ApiError {
             status,
             body: ApiErrorBody::new(sentence),
             headers: HeaderMap::new(),
+            failure: None,
         }))
     }
 
@@ -70,22 +101,28 @@ impl ApiError {
             .with_header(header::RETRY_AFTER, HeaderValue::from(seconds))
     }
 
-    /// A 500 answering "could not {what}"; `cause` goes to the log, with URL
-    /// credentials stripped, never to the client. It is logged by its
-    /// `Display`: for an error with causes, pass `wslib_error::Chain`.
-    pub fn internal(what: &'static str, cause: impl fmt::Display) -> Self {
-        Self::failed(StatusCode::INTERNAL_SERVER_ERROR, what, cause)
+    /// A 500 answering "could not {what}". `cause` is the error's `source()`
+    /// and never reaches the client; nothing records it unless the app does.
+    pub fn internal(what: &'static str, cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
+        Self::failed(StatusCode::INTERNAL_SERVER_ERROR, what, cause.into())
     }
 
-    /// A 503 phrased and logged as [`internal`](Self::internal) is.
-    pub fn unavailable(what: &'static str, cause: impl fmt::Display) -> Self {
-        Self::failed(StatusCode::SERVICE_UNAVAILABLE, what, cause)
+    /// A 503 phrased as [`internal`](Self::internal) is, keeping its cause the same way.
+    pub fn unavailable(what: &'static str, cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
+        Self::failed(StatusCode::SERVICE_UNAVAILABLE, what, cause.into())
     }
 
-    fn failed(status: StatusCode, what: &'static str, cause: impl fmt::Display) -> Self {
-        let cause = wslib_telemetry::foreign_error(&cause);
-        tracing::error!(status = status.as_u16(), what, %cause, "request failed");
-        Self::new(status, format!("could not {what}"))
+    /// A 502 for an upstream service's failure, phrased as
+    /// [`internal`](Self::internal) is and keeping its cause the same way.
+    pub fn bad_gateway(what: &'static str, cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
+        Self::failed(StatusCode::BAD_GATEWAY, what, cause.into())
+    }
+
+    fn failed(status: StatusCode, what: &'static str, cause: Box<dyn Error + Send + Sync>) -> Self {
+        let mut error = Self::new(status, format!("could not {what}"));
+        let cause = cause.into();
+        error.0.failure = Some(Failure { what, cause });
+        error
     }
 
     /// The app's own `snake_case` code for this refusal.
@@ -103,6 +140,11 @@ impl ApiError {
     pub fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
         self.0.headers.insert(name, value);
         self
+    }
+
+    /// What a failure's constructor was told could not be done; `None` for a refusal.
+    pub fn what(&self) -> Option<&'static str> {
+        self.0.failure.as_ref().map(|failure| failure.what)
     }
 
     pub fn status(&self) -> StatusCode {
@@ -124,20 +166,23 @@ impl fmt::Display for ApiError {
     }
 }
 
-impl std::error::Error for ApiError {}
+impl Error for ApiError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.0.failure.as_ref().map(|failure| &*failure.cause as _)
+    }
+}
 
-/// The response carries a clone of its [`ApiErrorBody`] in its extensions, so an
-/// outer layer can recognise an `ApiError` answer and re-render it.
+/// The response carries the `ApiError` in its extensions, for an outer layer to
+/// record its cause, and a clone of its [`ApiErrorBody`], for one to recognise
+/// the answer and re-render it.
 #[cfg(feature = "axum")]
 impl axum::response::IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
-        let Parts {
-            status,
-            body,
-            headers,
-        } = *self.0;
-        let mut response = (status, headers, axum::Json(body.clone())).into_response();
+        let body = self.0.body.clone();
+        let mut response =
+            (self.0.status, self.0.headers.clone(), axum::Json(&body)).into_response();
         response.extensions_mut().insert(body);
+        response.extensions_mut().insert(self);
         response
     }
 }
@@ -178,6 +223,7 @@ mod tests {
                 ApiError::internal("x", "y"),
                 StatusCode::INTERNAL_SERVER_ERROR,
             ),
+            (ApiError::bad_gateway("x", "y"), StatusCode::BAD_GATEWAY),
             (
                 ApiError::unavailable("x", "y"),
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -192,6 +238,58 @@ mod tests {
         let error = ApiError::internal("read the audit log", "no such column: sekrit in /var/x.db");
         assert_eq!(error.to_string(), "could not read the audit log");
         assert!(error.body().extra.is_empty());
+    }
+
+    #[test]
+    fn a_failure_keeps_its_cause_typed_through_a_clone_and_a_refusal_has_none() {
+        let refused = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let error = ApiError::unavailable("open the port", refused).clone();
+        let cause = error
+            .source()
+            .and_then(|e| e.downcast_ref::<std::io::Error>());
+        assert_eq!(
+            cause.map(std::io::Error::kind),
+            Some(std::io::ErrorKind::PermissionDenied)
+        );
+        assert!(ApiError::conflict("taken").source().is_none());
+    }
+
+    #[test]
+    fn a_cause_may_be_plain_text() {
+        for error in [
+            ApiError::internal("save", "the disk is full"),
+            ApiError::internal("save", "the disk is full".to_string()),
+        ] {
+            let cause = error.source().map(ToString::to_string);
+            assert_eq!(cause.as_deref(), Some("the disk is full"));
+            assert_eq!(error.to_string(), "could not save");
+            assert_eq!(error.what(), Some("save"));
+        }
+        assert_eq!(ApiError::conflict("taken").what(), None);
+    }
+
+    #[test]
+    fn debug_shows_neither_the_debug_nor_the_text_of_a_cause() {
+        #[derive(Debug)]
+        #[allow(dead_code)]
+        struct CheckFailed {
+            detail: &'static str,
+        }
+        impl fmt::Display for CheckFailed {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("the row violates a check")
+            }
+        }
+        impl Error for CheckFailed {}
+
+        let detail = "Failing row contains (Jo, 4 Example St)";
+        let error = ApiError::internal("save the address", CheckFailed { detail });
+        for debug in [format!("{error:?}"), format!("{error:#?}")] {
+            assert!(!debug.contains("Example St"), "{debug}");
+            assert!(!debug.contains("violates a check"), "{debug}");
+            assert!(debug.contains("could not save the address"), "{debug}");
+            assert!(debug.contains("withheld"), "{debug}");
+        }
     }
 
     #[test]

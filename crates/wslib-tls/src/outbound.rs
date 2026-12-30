@@ -13,7 +13,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use tokio::sync::watch;
 use wslib_crypto::Fingerprint;
 
-use crate::os::{OsRoots, ReadOs};
+use crate::os::{OsRead, OsRoots, ReadOs};
 use crate::trust::Pin;
 use crate::{Cause, KeyFingerprint, Rejection, Trust, Verdict, cause, normalise_host};
 
@@ -85,6 +85,15 @@ impl Outbound {
     /// Changes whenever [`set_trust`](Self::set_trust) is called; the value is a generation.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
+    }
+
+    /// The last read of the OS trust store, its errors included; `None` until
+    /// one finishes, and for good when no trust asked for the OS's roots.
+    ///
+    /// A read that failed leaves hosts the OS would vouch for refused, and
+    /// nothing else says why.
+    pub fn os_reads(&self) -> watch::Receiver<Option<OsRead>> {
+        self.os.reads()
     }
 
     /// A client configuration verifying as the crate doc says, with resumption

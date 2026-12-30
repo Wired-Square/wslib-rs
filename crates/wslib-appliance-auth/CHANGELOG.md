@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- On wslib-appliance-store 0.3 and wslib-appliance-types 0.2. No other change
+  to the API.
+
 ## 0.2.0
 
 - `AuthError::Hash` holds the hasher's error, boxed, as its `source()`, in

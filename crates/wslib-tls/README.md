@@ -51,6 +51,10 @@ let view = wslib_crypto_x509::inspect(&presented.end_entity)?;
   `rustls-native-certs`, and read again on each `set_trust` until a read
   comes back whole and non-empty, then kept. `SSL_CERT_FILE` and
   `SSL_CERT_DIR` replace it.
+- **`os_reads()`**: a `watch` of the last read of the OS store, an `OsRead`
+  with the roots `added` and `skipped` and the typed `errors`. The crate logs
+  nothing, so an app that trusts the OS's roots records the errors from here;
+  without them a failed read shows only as hosts refused.
 - **The verifier**: a pinned host is trusted for exactly that certificate,
   or any over its pinned key, its name and expiry unchecked; any other host is checked by webpki
   against the OS roots and the anchors with the provider's algorithms. An
@@ -92,14 +96,23 @@ The certificate and key an app serves, as an `Arc<ServerConfig>` on the
 app's provider with the ALPN it asks for, none by default.
 
 ```rust
-use wslib_tls::{Location, Serving};
+use wslib_tls::{Location, Origin, Serving};
 
 let location = Location::managed(state.join("cert.pem"), state.join("key.pem"));
 let names = || Vec::from(["widget-01", "widget-01.local", "127.0.0.1"].map(|n| n.parse().unwrap()));
-let serving = tokio::task::spawn_blocking(move || {
+let started = tokio::task::spawn_blocking(move || {
     Serving::load_or_mint(provider, location, names, KeyAlgorithm::EcP256)
 })
 .await??;
+if let Origin::Replaced(aside) = &started.origin {
+    // A new key: every client that pinned the old one refuses it.
+    tracing::warn!(
+        because = &aside.reason as &dyn std::error::Error,
+        kept = ?aside.paths,
+        "the serving pair was unusable and has been replaced"
+    );
+}
+let serving = started.serving;
 let tls = wslib_http_server::Tls::new(serving.config()); // adds h2 and http/1.1
 
 // An operator's pair: refused before a file is touched, or written and handed back.
@@ -122,6 +135,14 @@ for warning in &installed.report.warnings { /* expired, host not covered, ... */
   staged files, and is an error inside `ServingError::Named` at a named
   one. Blocks: it
   reads and writes files, and RSA generation takes seconds.
+- **`Started`**: the `serving`, and what the start did, which nothing logs.
+  `origin` is `Loaded`, `Minted`, or `Replaced` with a `SetAside`: the typed
+  `reason` the old pair could not be used and the `paths` its files went to.
+  **Record a `Replaced`: the key is new, so a client that pinned the old one
+  refuses the app.** `interrupted` is the `SetAside` of a write that could not
+  be finished. A start that fails while moving files aside or after is
+  `ServingError::Replacing`, with the same `SetAside`s; record those too, as
+  the next start may find no pair and say only `Minted`.
 - **Writing the pair** goes through a `wslib_file_atomic::Transaction`
   recorded beside the key as `<key file>.txn` (`Location::record()`): both
   files land or neither,
@@ -134,8 +155,8 @@ for warning in &installed.report.warnings { /* expired, host not covered, ... */
   and one that cannot be finished `ServingError::Recover`, each naming the
   record for an operator to check and move aside, by hand or with
   `Location::discard_pending()`, which renames the record and its staged
-  files to the first free `.unusable` name without following what it names
-  and is never run on its own. A `Serving`
+  files to the first free `.unusable` name without following what it names,
+  returns where each went and is never run on its own. A `Serving`
   finishes the record its own failed commit left while it is still that
   file, whatever its directory.
 - **A failed write says where it stopped**: `ServingError::Write { path }`

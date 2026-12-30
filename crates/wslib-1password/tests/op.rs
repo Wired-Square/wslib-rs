@@ -331,6 +331,19 @@ fn a_refused_create_redacts_a_value_op_echoes() {
 }
 
 #[test]
+fn a_refused_edit_redacts_a_value_op_echoes() {
+    let fake = FakeRunner::new();
+    fake.respond(Output::fail("[ERROR] invalid value hunter2"));
+    let edit = [Assignment::set("pw", FieldType::Password, "hunter2")];
+    let error = vault(&fake)
+        .edit_item(&ItemRef::title("CA"), &edit)
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Cli { message, .. } if message == "[ERROR] invalid value <redacted>")
+    );
+}
+
+#[test]
 fn a_create_cannot_delete_a_field() {
     let fake = FakeRunner::new();
     let error = vault(&fake)

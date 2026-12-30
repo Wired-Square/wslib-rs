@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- On wslib-http-scaffold 0.2, whose `BasePath` it re-exports. No other change
+  to the API.
+
 ## 0.2.0
 
 - `ConfigError::Read` and `ConfigError::Parse` hold the `io::Error` and the

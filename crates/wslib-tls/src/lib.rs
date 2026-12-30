@@ -18,7 +18,8 @@
 //! [`Outbound::set_trust`] until a read comes back whole and non-empty, then
 //! kept for the life of the [`Outbound`]. An unpinned handshake waits up to
 //! 30 s for the first read. `SSL_CERT_FILE` and `SSL_CERT_DIR` replace the OS
-//! store rather than add to it.
+//! store rather than add to it. What each read found, and what it could not
+//! read, is in [`Outbound::os_reads`].
 //!
 //! **An authority's own dates are not checked**: a trust anchor is a name and a
 //! key.
@@ -27,7 +28,8 @@
 //! loaded or minted at startup and replaced by an operator's PEM or a fresh
 //! mint, as a `ServerConfig` on the caller's provider. A pair that cannot be
 //! used is moved aside to `*.unusable` and replaced at the app's own location,
-//! and refused at one an operator named.
+//! and refused at one an operator named. A replaced pair has a new key, which a
+//! client that pinned the old one refuses, so [`Started::origin`] says when.
 
 mod os;
 mod outbound;
@@ -38,8 +40,11 @@ mod serving;
 pub mod testing;
 mod trust;
 
+pub use os::OsRead;
 pub use outbound::Outbound;
 pub use probe::{Judged, Presented, ProbeError, Verdict};
 pub use rejection::{Cause, Rejection, cause};
-pub use serving::{Installed, Location, Serving, ServingError, ServingPair};
+pub use serving::{
+    Installed, Location, Origin, Serving, ServingError, ServingPair, SetAside, Started,
+};
 pub use trust::{AnchorError, KeyFingerprint, Trust, normalise_host};

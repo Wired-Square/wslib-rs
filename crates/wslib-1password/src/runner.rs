@@ -107,7 +107,9 @@ impl Output {
     }
 }
 
-/// How `op` is run: [`ShellRunner`], or a fake in tests.
+/// How `op` is run: [`ShellRunner`], a wrapper that times or logs each call, or
+/// a fake in tests. An [`Output`] here can still echo a secret; the [`Error`] a
+/// client's method returns has it redacted.
 pub trait Runner {
     /// Runs `op` with `call`: [`Error::CliNotFound`] when there is no `op`,
     /// [`Error::TimedOut`] when it did not answer in time, and [`Error::Io`]

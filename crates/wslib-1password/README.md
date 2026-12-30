@@ -67,9 +67,9 @@ let db = vault.document(&ItemRef::title("Database"))?; // SecretBytes, as stored
 - **Bytes and secrets**: `document` and `read` answer `SecretBytes`, exactly
   what `op` printed (`read` passes `--no-newline`); documents are written
   from a temporary file, which `op` reads whole. Field values, `item_json`
-  and `inject` are `wslib_secret::Secret`s. No `Debug`, log line or error
-  shows a value: `Call` and `Assignment` print `<redacted>`, an echoed value
-  is cut from `op`'s message, and a parse error gives only a line and column.
+  and `inject` are `wslib_secret::Secret`s. `Call` and `Assignment` print
+  `<redacted>` for a value, an `Error` has an echoed one cut from `op`'s
+  message, and a parse error gives only a line and column.
 - **`Error`**, read from `op`'s stderr (stdout when that is empty):
   `Ambiguous`, `NotSignedIn`, `NoAccountsConfigured` (also what an app that can't reach
   the desktop integration hears), `NotApproved` (a prompt nobody answered),
@@ -81,9 +81,10 @@ let db = vault.document(&ItemRef::title("Database"))?; // SecretBytes, as stored
 - **`ShellRunner`**: drains stdout and stderr on their own threads, kills
   `op` after 30 s (`with_timeout`), and closes its stdin unless it is
   `interactive`, for a terminal tool where `op` may ask to unlock.
-  `cli_path` finds `op` on `PATH`. `Runner` is the seam. Each call logs
-  its redacted command line through `tracing`: at `debug`, or at `warn`
-  with `op`'s stderr when it fails.
+  `cli_path` finds `op` on `PATH`. `Runner` is the seam. The crate
+  logs nothing: to log or time each call, wrap the runner and print the
+  `Call`, which is redacted. Leave out the `Output`, whose stderr can still
+  echo a secret; the returned `Error` has it redacted.
 - **`op://` values**: `is_reference`, and `resolve`, which passes a plain
   value through and reads a reference through a `ReadReference`: an `Op`, or
   a closure in tests.

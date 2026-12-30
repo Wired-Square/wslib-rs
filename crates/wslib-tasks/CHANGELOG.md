@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+- The crate no longer logs, and `tracing` is gone. `run` takes a fourth
+  argument, `report: impl FnMut(Result<Reconciled, E>)`, called where it
+  logged: with the counts of each pass that changed something, and with the
+  error of each failed read, typed as `desired` gave it, which need no longer
+  be `Display`.
+- `TaskTable::named` is gone, as the name was only for the log lines. Use
+  `TaskTable::default()`.
+
 ## 0.1.1
 
 - Fix: a pass waits for every task it stops before it starts any. It started

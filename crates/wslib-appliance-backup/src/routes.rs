@@ -816,13 +816,23 @@ pub(crate) async fn to_completion<T: Send + 'static>(
         .map_err(|e| unjoined("run the restore", e))?
 }
 
+pub(crate) async fn stored_schedule(store: &Store) -> Result<BackupSchedule, StoreError> {
+    let schedule = store.setting_doc(SCHEDULE_SETTING).await?;
+    Ok(backend::value_or_logged_default(SCHEDULE_SETTING, schedule))
+}
+
+pub(crate) async fn stored_state(store: &Store) -> Result<BackupState, StoreError> {
+    let state = store.box_state_doc(STATE_KEY).await?;
+    Ok(backend::value_or_logged_default(STATE_KEY, state))
+}
+
 /// A restored schedule the schedule route would refuse, such as one whose
 /// passphrase did not travel, is switched off and the reason handed back.
 async fn switch_off_an_unusable_schedule(
     store: &Store,
     schedule_runs: bool,
 ) -> Result<Option<String>, StoreError> {
-    let schedule: BackupSchedule = store.setting_doc(SCHEDULE_SETTING).await?;
+    let schedule = stored_schedule(store).await?;
     let has_passphrase = store.secret(PASSPHRASE_SECRET).await?.is_some();
     let why = match schedule::validate(&schedule, has_passphrase) {
         _ if schedule.enabled && !schedule_runs => NOT_RUN.to_string(),
@@ -1170,10 +1180,9 @@ async fn schedule_forget<S: Sections, H: HostHalf, R: Caller>(
     State(app): State<ApplianceState>,
 ) -> Result<Json<ScheduleView>, ApiError> {
     if app.store.secret(PASSPHRASE_SECRET).await?.is_some() {
-        let stored: BackupSchedule = app.store.setting_doc(SCHEDULE_SETTING).await?;
         let off = BackupSchedule {
             enabled: false,
-            ..stored
+            ..stored_schedule(&app.store).await?
         };
         // Off first, so a tick between the writes finds nothing to do.
         app.store.set_setting_doc(SCHEDULE_SETTING, &off).await?;
@@ -1228,13 +1237,10 @@ async fn view<S, H>(
     app: &ApplianceState,
 ) -> Result<ScheduleView, ApiError> {
     Ok(ScheduleView {
-        schedule: app
-            .store
-            .setting_doc::<BackupSchedule>(SCHEDULE_SETTING)
-            .await?,
+        schedule: stored_schedule(&app.store).await?,
         passphrase_set: app.store.secret(PASSPHRASE_SECRET).await?.is_some(),
         runs: backups.schedule_runs(),
-        state: app.store.box_state_doc::<BackupState>(STATE_KEY).await?,
+        state: stored_state(&app.store).await?,
         files: schedule::list(&backups.dir, &backups.name)
             .map_err(|e| ApiError::internal("read the backup directory", &e))?,
     })

@@ -7,15 +7,24 @@ one, restarted when a row's value changes or its task has ended.
 ```rust
 use wslib_tasks::TaskTable;
 
-let links = Arc::new(TaskTable::<DeviceId, LinkConfig>::named("device links"));
+let links = Arc::new(TaskTable::<DeviceId, LinkConfig>::default());
 
 tokio::spawn({
     let links = links.clone();
     async move {
         links
-            .run(stop, || db.enabled_links(), |id, config, cancel| {
-                Some(run_link(id.clone(), config.clone(), cancel))
-            })
+            .run(
+                stop,
+                || db.enabled_links(),
+                |id, config, cancel| Some(run_link(id.clone(), config.clone(), cancel)),
+                |pass| match pass {
+                    Ok(counts) => tracing::info!(?counts, "reconciled the device links"),
+                    Err(e) => tracing::warn!(
+                        error = &e as &dyn std::error::Error,
+                        "could not read which device links should run"
+                    ),
+                },
+            )
             .await
     }
 });
@@ -26,12 +35,15 @@ links.notify();
 
 ## What's here
 
-- **`run(stop, desired, start)`** reads the whole desired set and reconciles
-  against it now, on each `notify()`, and 60 s after the last pass when
-  nothing notifies, for writes it wasn't told of (another process's, say).
-  When `stop` fires it stops every task and waits for each. A failed read is
-  logged and leaves the running tasks alone. Dropping `run` stops every task
+- **`run(stop, desired, start, report)`** reads the whole desired set and
+  reconciles against it now, on each `notify()`, and 60 s after the last pass
+  when nothing notifies, for writes it wasn't told of (another process's,
+  say). When `stop` fires it stops every task and waits for each. A failed
+  read leaves the running tasks alone. Dropping `run` stops every task
   without waiting.
+- **`report`** is called with `Ok(Reconciled)` after a pass that changed
+  something and with `Err`, the error `desired` gave, after a failed read. The
+  crate logs nothing, so a read that keeps failing shows only there.
 - **`notify()`** asks for a pass soon. The caller says only that something
   changed, never what.
 - **`reconcile(desired, start)`** is one pass, returning `Reconciled`:
@@ -44,6 +56,3 @@ links.notify();
   tasks never hold one resource, even when two rows swap it in one pass. A
   pass waits for every task it stops, so a task must end promptly once its
   token is cancelled.
-- **`named(name)`** puts `name` in the `table` field of its log lines;
-  `Default` names it `unnamed`. It logs under the target `wslib_tasks`: add
-  it to a filter or a log ring that captures by target.

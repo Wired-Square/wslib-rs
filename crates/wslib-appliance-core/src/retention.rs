@@ -16,6 +16,8 @@ use tokio_util::sync::CancellationToken;
 use wslib_appliance_store::{Store, parse_stamp, stamp};
 use wslib_appliance_types::host::{ClockView, Ntp};
 
+use crate::backend::value_or_logged_default;
+
 const LAST_SWEEP: &str = "retention.last_sweep";
 const ANCHOR: &str = "retention.anchor";
 
@@ -120,7 +122,7 @@ where
                 ticks.reset();
             }
             let anchor = match store.box_state_doc(ANCHOR).await {
-                Ok(anchor) => anchor,
+                Ok(anchor) => value_or_logged_default(ANCHOR, anchor),
                 Err(e) => {
                     tracing::warn!(
                         error = &e as &dyn std::error::Error,
@@ -745,7 +747,8 @@ mod tests {
     }
 
     async fn stored(store: &Store) -> Option<Anchor> {
-        store.box_state_doc(ANCHOR).await.expect("read")
+        let anchor = store.box_state_doc(ANCHOR).await.expect("read");
+        value_or_logged_default(ANCHOR, anchor)
     }
 
     async fn store() -> Store {
@@ -872,9 +875,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_anchor_this_build_cannot_read_is_none() {
+    async fn an_anchor_this_build_cannot_read_is_none_and_logged() {
         let store = store().await;
         store.set_box_state(ANCHOR, "not an anchor").await.unwrap();
+        let logs = crate::logs(&[]);
+        let _logging = tracing::subscriber::set_default(logs.ring().subscriber());
         assert_eq!(stored(&store).await, None);
+        let records = logs.ring().snapshot().records;
+        assert!(
+            records.iter().any(|r| r.message.contains("will not parse")
+                && r.fields.contains(&("key".to_string(), ANCHOR.to_string()))),
+            "{records:?}"
+        );
     }
 }

@@ -34,7 +34,8 @@ sqlx = { version = "0.8.5", default-features = false, features = ["macros", "mig
 `open` opens in WAL, owner-only, and migrates; `open_existing` neither creates
 nor migrates. `begin` is `BEGIN IMMEDIATE` with foreign keys checked at the
 commit, and `close` leaves no `-wal` or `-shm` once no connection, in this
-process or another, has the database open.
+process or another, has the database open; it returns how many of the store's
+own were. `unrestricted()` lists the files an open could not make owner-only.
 
 The platform's migrations are numbered below `APP_FLOOR` (1000) and a
 product's from it; a product migration numbered below it is refused at open.

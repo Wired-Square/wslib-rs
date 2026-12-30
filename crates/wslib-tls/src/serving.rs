@@ -78,10 +78,12 @@ impl Location {
 
     /// Moves an interrupted write's record aside, with the files it staged,
     /// without following or acting on what it names: the operator's step past
-    /// [`ServingError::RecordRefused`]. Where the record went; `None` when
-    /// there was none.
-    pub fn discard_pending(&self) -> Result<Option<PathBuf>, ServingError> {
-        set_aside_interrupted(self)
+    /// [`ServingError::RecordRefused`]. Where each went, the record last;
+    /// empty when there was nothing to move.
+    pub fn discard_pending(&self) -> Result<Vec<PathBuf>, ServingError> {
+        let mut moved = Vec::new();
+        set_aside_interrupted(self, &mut moved)?;
+        Ok(moved)
     }
 
     /// The pair on disk, for a backup taken with nothing serving, after
@@ -138,6 +140,38 @@ pub struct Installed {
     pub report: Report,
 }
 
+/// What [`Serving::load_or_mint`] serves, and what it did to serve it.
+#[derive(Debug)]
+#[must_use = "a replaced pair has a new key, which a client that pinned the old one refuses"]
+#[non_exhaustive]
+pub struct Started {
+    pub serving: Serving,
+    pub origin: Origin,
+    /// An earlier write of the pair that could not be finished.
+    pub interrupted: Option<SetAside>,
+}
+
+/// Where the pair a start serves came from.
+#[derive(Debug)]
+pub enum Origin {
+    /// The pair on disk.
+    Loaded,
+    /// A fresh pair, where there was none.
+    Minted,
+    /// A fresh pair over a **new key**, in place of one that was there and
+    /// could not be used: a client that pinned the old one refuses this one.
+    Replaced(SetAside),
+}
+
+/// Files a start moved aside, and why.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct SetAside {
+    pub reason: ServingError,
+    /// Where each file went.
+    pub paths: Vec<PathBuf>,
+}
+
 /// The certificate and key an app serves its own listener with, on the caller's provider.
 #[derive(Debug)]
 pub struct Serving {
@@ -156,44 +190,74 @@ impl Serving {
     /// Loads the pair at `location`, or mints a self-signed one for the
     /// `names` asked for then, with a new `algorithm` key, as the crate doc says.
     ///
+    /// Tell the operator of an [`Origin::Replaced`]: its key is new, so every
+    /// client that pinned the old one now refuses this app. A failure once
+    /// anything was to be moved aside is [`ServingError::Replacing`].
+    ///
     /// Blocks: it reads and writes files, and RSA generation takes seconds.
     pub fn load_or_mint(
         provider: Arc<CryptoProvider>,
         location: Location,
         names: impl FnOnce() -> Vec<SubjectAltName>,
         algorithm: KeyAlgorithm,
-    ) -> Result<Self, ServingError> {
-        if let Err(failed) = recover(&location, None) {
-            if location.named {
-                return Err(named(location, failed));
+    ) -> Result<Started, ServingError> {
+        let mut set_aside = Vec::new();
+        Self::start(provider, location, names, algorithm, &mut set_aside).map_err(|failed| {
+            if set_aside.is_empty() {
+                return failed;
             }
-            tracing::warn!(
-                key = %location.key.display(),
-                because = &failed as &dyn std::error::Error,
-                "setting an interrupted write of the serving pair aside"
-            );
-            set_aside_interrupted(&location)?;
+            ServingError::Replacing {
+                set_aside,
+                source: Box::new(failed),
+            }
+        })
+    }
+
+    /// Leaves in `set_aside` what it moved, or was moving, when it failed.
+    fn start(
+        provider: Arc<CryptoProvider>,
+        location: Location,
+        names: impl FnOnce() -> Vec<SubjectAltName>,
+        algorithm: KeyAlgorithm,
+        set_aside: &mut Vec<SetAside>,
+    ) -> Result<Started, ServingError> {
+        if let Err(reason) = recover(&location, None) {
+            if location.named {
+                return Err(named(location, reason));
+            }
+            set_aside_interrupted(&location, moving(set_aside, reason))?;
         }
 
         let unusable = match present(&location)? {
             Present::Both => match load(&provider, &location) {
-                Ok(served) => return Ok(Self::new(provider, location, served)),
-                Err(unusable) => unusable,
+                Ok(served) => {
+                    return Ok(Started {
+                        serving: Self::new(provider, location, served),
+                        origin: Origin::Loaded,
+                        interrupted: set_aside.pop(),
+                    });
+                }
+                Err(unusable) => Some(unusable),
             },
-            Present::Neither => return Self::mint(provider, location, &names(), algorithm),
-            Present::Half(half) => half,
+            Present::Neither => None,
+            Present::Half(half) => Some(half),
         };
-        if location.named {
-            return Err(named(location, unusable));
+        let replacing = unusable.is_some();
+        if let Some(reason) = unusable {
+            if location.named {
+                return Err(named(location, reason));
+            }
+            let moved = moving(set_aside, reason);
+            displace(&location.cert, moved)?;
+            displace(&location.key, moved)?;
         }
-        tracing::warn!(
-            cert = %location.cert.display(),
-            because = &unusable as &dyn std::error::Error,
-            "moving the serving pair aside and minting a fresh one"
-        );
-        displace(&location.cert)?;
-        displace(&location.key)?;
-        Self::mint(provider, location, &names(), algorithm)
+        let serving = Self::mint(provider, location, &names(), algorithm)?;
+        let replaced = if replacing { set_aside.pop() } else { None };
+        Ok(Started {
+            serving,
+            origin: replaced.map_or(Origin::Minted, Origin::Replaced),
+            interrupted: set_aside.pop(),
+        })
     }
 
     fn new(provider: Arc<CryptoProvider>, location: Location, served: Served) -> Self {
@@ -217,7 +281,6 @@ impl Serving {
         names: &[SubjectAltName],
         algorithm: KeyAlgorithm,
     ) -> Result<Self, ServingError> {
-        tracing::info!(cert = %location.cert.display(), ?names, "minting a serving pair");
         let (pair, served) = mint_pair(&provider, names, algorithm)?;
         commit_pair(&location, &pair).map_err(|(error, _)| error)?;
         Ok(Self::new(provider, location, served))
@@ -462,6 +525,12 @@ impl ClientCertVerifier for PinnedClient {
     }
 }
 
+/// Where to put the paths moved aside for `reason`.
+fn moving(set_aside: &mut Vec<SetAside>, reason: ServingError) -> &mut Vec<PathBuf> {
+    let paths = Vec::new();
+    &mut set_aside.push_mut(SetAside { reason, paths }).paths
+}
+
 fn named(location: Location, source: ServingError) -> ServingError {
     ServingError::Named {
         cert: location.cert,
@@ -502,6 +571,13 @@ pub enum ServingError {
     Displace {
         path: PathBuf,
         source: io::Error,
+    },
+    /// A start that failed while moving files aside or after. The next one may
+    /// find no pair and report only [`Origin::Minted`], so `set_aside` is the
+    /// one record of what was replaced, and why.
+    Replacing {
+        set_aside: Vec<SetAside>,
+        source: Box<ServingError>,
     },
     Recover {
         record: PathBuf,
@@ -564,6 +640,14 @@ impl std::fmt::Display for ServingError {
                 key.display()
             ),
             Self::Displace { path, .. } => write!(f, "moving {} aside failed", path.display()),
+            Self::Replacing { set_aside, .. } => {
+                f.write_str("replacing an unusable serving pair failed")?;
+                for (n, path) in set_aside.iter().flat_map(|s| &s.paths).enumerate() {
+                    f.write_str(if n == 0 { "; moved aside: " } else { ", " })?;
+                    write!(f, "{}", path.display())?;
+                }
+                Ok(())
+            }
             Self::Recover { record, .. } => write!(
                 f,
                 "an interrupted write cannot be finished; check {}, then move it aside by hand",
@@ -611,7 +695,7 @@ impl std::error::Error for ServingError {
             Self::Certificate(source) | Self::Key(source) | Self::Mint(source) => Some(source),
             Self::KeyRefused(source) | Self::Generate(source) => Some(source),
             Self::Refused(source) => Some(source),
-            Self::Named { source, .. } => Some(&**source),
+            Self::Named { source, .. } | Self::Replacing { source, .. } => Some(&**source),
             Self::RecordRefused { source, .. } => Some(source),
             Self::Unfinished { source, .. } => Some(source),
             Self::HalfPair { .. }
@@ -635,6 +719,7 @@ impl ServingError {
                 "check {}, then move it aside by hand or with `Location::discard_pending`",
                 record.display()
             )),
+            Self::Replacing { source, .. } => source.next_step(),
             _ => None,
         }
     }
@@ -838,11 +923,14 @@ fn named_record_acted_on(location: &Location) -> Result<(), ServingError> {
 
 /// The staged files go aside before the record, as a record lost first would
 /// strand a staged key with nothing naming it.
-fn set_aside_interrupted(location: &Location) -> Result<Option<PathBuf>, ServingError> {
+fn set_aside_interrupted(
+    location: &Location,
+    moved: &mut Vec<PathBuf>,
+) -> Result<(), ServingError> {
     let suffix = format!("{}.txn", transaction(location).1);
-    displace(&wslib_file_atomic::beside(&location.cert, &suffix))?;
-    displace(&wslib_file_atomic::beside(&location.key, &suffix))?;
-    displace(&location.record())
+    displace(&wslib_file_atomic::beside(&location.cert, &suffix), moved)?;
+    displace(&wslib_file_atomic::beside(&location.key, &suffix), moved)?;
+    displace(&location.record(), moved)
 }
 
 /// Both or neither, across a crash, once [`recover`] has run; the key is
@@ -899,7 +987,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// Into the first free `.unusable`, `.unusable.1`, …, so an earlier incident's file is kept.
-fn displace(path: &Path) -> Result<Option<PathBuf>, ServingError> {
+fn displace(path: &Path, moved: &mut Vec<PathBuf>) -> Result<(), ServingError> {
     for n in 0u32.. {
         let suffix = match n {
             0 => DISPLACED.to_string(),
@@ -908,7 +996,7 @@ fn displace(path: &Path) -> Result<Option<PathBuf>, ServingError> {
         let aside = wslib_file_atomic::beside(path, &suffix);
         match rename_no_replace(path, &aside) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(source) => {
                 return Err(ServingError::Displace {
                     path: path.to_path_buf(),
@@ -916,8 +1004,8 @@ fn displace(path: &Path) -> Result<Option<PathBuf>, ServingError> {
                 });
             }
             Ok(()) => {
-                tracing::warn!(from = %path.display(), to = %aside.display(), "kept the unusable file");
-                return Ok(Some(aside));
+                moved.push(aside);
+                return Ok(());
             }
         }
     }
@@ -1112,6 +1200,13 @@ mod tests {
     }
 
     fn start(provider: &Arc<CryptoProvider>, location: Location) -> Result<Serving, ServingError> {
+        started(provider, location).map(|started| started.serving)
+    }
+
+    fn started(
+        provider: &Arc<CryptoProvider>,
+        location: Location,
+    ) -> Result<Started, ServingError> {
         start_naming(provider, location, || {
             Vec::from(["widget-01", "127.0.0.1"].map(|name| name.parse().unwrap()))
         })
@@ -1121,7 +1216,7 @@ mod tests {
         provider: &Arc<CryptoProvider>,
         location: Location,
         names: impl FnOnce() -> Vec<SubjectAltName>,
-    ) -> Result<Serving, ServingError> {
+    ) -> Result<Started, ServingError> {
         Serving::load_or_mint(provider.clone(), location, names, KeyAlgorithm::EcP256)
     }
 
@@ -1168,7 +1263,10 @@ mod tests {
     async fn a_first_start_mints_a_private_pair_and_a_second_start_serves_it() {
         for (name, provider) in providers() {
             let dir = Scratch::new(&format!("first-{name}"));
-            let first = start(&provider, dir.managed()).expect(name);
+            let first = started(&provider, dir.managed()).expect(name);
+            assert!(matches!(first.origin, Origin::Minted), "{name}: {first:?}");
+            assert!(first.interrupted.is_none(), "{name}: {first:?}");
+            let first = first.serving;
             assert_eq!(dir.listing(), ["cert.pem", "key.pem"], "{name}");
             #[cfg(unix)]
             assert_eq!(
@@ -1179,7 +1277,12 @@ mod tests {
             let minted = on_disk(&dir.join("cert.pem"));
             assert_eq!(served(&provider, first.config()).await, minted, "{name}");
 
-            let second = start(&provider, dir.managed()).expect(name);
+            let second = started(&provider, dir.managed()).expect(name);
+            assert!(
+                matches!(second.origin, Origin::Loaded),
+                "{name}: {second:?}"
+            );
+            let second = second.serving;
             assert_eq!(on_disk(&dir.join("cert.pem")), minted, "{name}");
             assert_eq!(served(&provider, second.config()).await, minted, "{name}");
             assert!(second.replaceable().is_ok(), "{name}");
@@ -1220,19 +1323,36 @@ mod tests {
     }
 
     #[test]
-    fn an_unusable_pair_at_the_managed_location_is_kept_aside_and_replaced() {
+    fn an_unusable_pair_at_the_managed_location_is_kept_aside_and_replaced_and_says_so() {
+        type Why = fn(&ServingError) -> bool;
         for (name, provider) in providers() {
             let (cert, key) = another_pair(&provider);
             let (_, other_key) = another_pair(&provider);
             let half = vec![("cert.pem", cert.clone())];
             let garbage = vec![("cert.pem", "not PEM".into()), ("key.pem", key.clone())];
             let mismatched = vec![("cert.pem", cert.clone()), ("key.pem", other_key)];
-            for files in [half, garbage, mismatched] {
+            let cases: [(_, Why); 3] = [
+                (half, |why| matches!(why, ServingError::HalfPair { .. })),
+                (garbage, |why| {
+                    matches!(why, ServingError::NoCertificate { .. })
+                }),
+                (mismatched, |why| matches!(why, ServingError::Mismatched)),
+            ];
+            for (files, expected) in cases {
                 let dir = Scratch::new(&format!("managed-{name}"));
                 for (file, contents) in &files {
                     write(&dir.join(file), contents);
                 }
-                start(&provider, dir.managed()).expect(name);
+                let started = started(&provider, dir.managed()).expect(name);
+                let Origin::Replaced(aside) = &started.origin else {
+                    panic!("{name}: {started:?}");
+                };
+                assert!(expected(&aside.reason), "{name}: {}", aside.reason);
+                let moved = files
+                    .iter()
+                    .map(|(file, _)| dir.join(&format!("{file}.unusable")));
+                assert_eq!(aside.paths, moved.collect::<Vec<_>>(), "{name}");
+                assert!(started.interrupted.is_none(), "{name}: {started:?}");
 
                 for (file, contents) in &files {
                     let aside = fs::read_to_string(dir.join(&format!("{file}.unusable")));
@@ -1724,7 +1844,13 @@ mod tests {
         );
 
         let aside = dir.named().discard_pending().unwrap();
-        assert_eq!(aside, Some(dir.join("key.pem.txn.unusable")));
+        assert_eq!(
+            aside,
+            [
+                dir.join("key.pem.key.pem.txn.unusable"),
+                dir.join("key.pem.txn.unusable")
+            ]
+        );
         let started = start(provider, dir.named()).expect("no write is in flight");
         assert_eq!(started.key_fingerprint(), served);
         assert_eq!(
@@ -1751,12 +1877,12 @@ mod tests {
 
         assert_eq!(
             dir.named().discard_pending().unwrap(),
-            Some(dir.join("key.pem.txn.unusable"))
+            [dir.join("key.pem.txn.unusable")]
         );
         fs::rename(dir.join("dangling"), &record).unwrap();
         assert_eq!(
             dir.named().discard_pending().unwrap(),
-            Some(dir.join("key.pem.txn.unusable.1"))
+            [dir.join("key.pem.txn.unusable.1")]
         );
         for aside in ["key.pem.txn.unusable", "key.pem.txn.unusable.1"] {
             let link = fs::symlink_metadata(dir.join(aside)).unwrap();
@@ -1771,7 +1897,7 @@ mod tests {
         let (_, provider) = &providers()[0];
         let dir = Scratch::new("discard-nothing");
         start(provider, dir.named()).unwrap();
-        assert_eq!(dir.named().discard_pending().unwrap(), None);
+        assert!(dir.named().discard_pending().unwrap().is_empty());
         assert_eq!(dir.listing(), ["cert.pem", "key.pem"]);
     }
 
@@ -1797,7 +1923,26 @@ mod tests {
         start(provider, dir.managed()).unwrap();
         wedged(&dir);
 
-        start(provider, dir.managed()).unwrap();
+        let started = started(provider, dir.managed()).unwrap();
+        let interrupted = started.interrupted.as_ref().expect("a write was set aside");
+        assert!(
+            matches!(interrupted.reason, ServingError::Recover { .. }),
+            "{interrupted:?}"
+        );
+        assert_eq!(
+            interrupted.paths,
+            [
+                dir.join("cert.pem.key.pem.txn.unusable"),
+                dir.join("key.pem.txn.unusable")
+            ]
+        );
+        let Origin::Replaced(replaced) = &started.origin else {
+            panic!("{started:?}");
+        };
+        assert_eq!(
+            replaced.paths,
+            [dir.join("cert.pem.unusable"), dir.join("key.pem.unusable")]
+        );
         assert_eq!(
             dir.listing(),
             [
@@ -1810,6 +1955,34 @@ mod tests {
             ]
         );
         start(provider, dir.managed()).expect("the fresh pair loads");
+    }
+
+    #[test]
+    fn a_start_that_fails_after_moving_the_pair_aside_still_says_what_it_moved_and_why() {
+        let (_, provider) = &providers()[0];
+        let dir = Scratch::new("replacing-fails");
+        write(&dir.join("cert.pem"), "not PEM");
+        write(&dir.join("key.pem"), "not PEM either");
+
+        let failed = start_naming(provider, dir.managed(), Vec::new).unwrap_err();
+        let ServingError::Replacing { set_aside, source } = &failed else {
+            panic!("{failed:?}");
+        };
+        assert!(matches!(**source, ServingError::Mint(_)), "{source:?}");
+        let [aside] = &set_aside[..] else {
+            panic!("{set_aside:?}");
+        };
+        assert!(
+            matches!(aside.reason, ServingError::NoCertificate { .. }),
+            "{aside:?}"
+        );
+        let moved = [dir.join("cert.pem.unusable"), dir.join("key.pem.unusable")];
+        assert_eq!(aside.paths, moved);
+        for path in moved {
+            assert!(failed.to_string().contains(path.to_str().unwrap()));
+        }
+        let next = started(provider, dir.managed()).unwrap();
+        assert!(matches!(next.origin, Origin::Minted), "{next:?}");
     }
 
     #[test]
@@ -1888,8 +2061,8 @@ mod tests {
             asked.set(asked.get() + 1);
             vec!["widget-01".parse().unwrap()]
         };
-        start_naming(provider, dir.managed(), names).unwrap();
-        start_naming(provider, dir.managed(), names).unwrap();
+        let _ = start_naming(provider, dir.managed(), names).unwrap();
+        let _ = start_naming(provider, dir.managed(), names).unwrap();
         assert_eq!(asked.get(), 1);
     }
 
@@ -2266,8 +2439,9 @@ mod tests {
         occupy(&dir.join("cert.pem.unusable"));
 
         NO_REPLACE_UNSUPPORTED.set(true);
-        let displaced =
-            displace(&dir.join("key.pem")).and_then(|_| displace(&dir.join("cert.pem")));
+        let moved = &mut Vec::new();
+        let displaced = displace(&dir.join("key.pem"), moved)
+            .and_then(|()| displace(&dir.join("cert.pem"), moved));
         NO_REPLACE_UNSUPPORTED.set(false);
         displaced.unwrap();
         let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
@@ -2372,6 +2546,10 @@ mod tests {
         says_only_its_own_part(ServingError::Mismatched, |source| ServingError::Named {
             cert: path(),
             key: path(),
+            source: Box::new(source),
+        });
+        says_only_its_own_part(ServingError::Mismatched, |source| ServingError::Replacing {
+            set_aside: Vec::new(),
             source: Box::new(source),
         });
     }

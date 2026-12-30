@@ -50,6 +50,16 @@ use crate::{Database, Error, is_plain_name, stamp};
 
 const SECRET_PREFIX: &str = "secret.";
 
+/// A stored JSON document as it was read.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Document<T> {
+    /// What was stored, or `T::default()` when nothing was or it would not parse.
+    pub value: T,
+    /// Why the stored document would not parse; `value` is then its default.
+    pub unparseable: Option<serde_json::Error>,
+}
+
 /// The settings table of a [`Database`].
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -121,17 +131,18 @@ impl Settings {
             .collect())
     }
 
-    /// Replace every exportable setting with `rows`, inside `tx`; call
-    /// [`Settings::replaced`] once it commits.
+    /// Replace every exportable setting with `rows`, inside `tx`, and return the
+    /// carried keys it skipped; call [`Settings::replaced`] once it commits.
     ///
     /// Secrets and local state are neither deleted nor written: a carried
-    /// reserved key is skipped with a warning. Carried settings replace rather
-    /// than merge, so a key removed at the source is removed here.
+    /// reserved key is skipped. The returned keys are whatever the import's
+    /// file held, at any length. Carried settings replace rather than merge,
+    /// so a key removed at the source is removed here.
     pub async fn replace_exportable(
         &self,
         tx: &mut Transaction<'_, Sqlite>,
         rows: &BTreeMap<String, String>,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<String>, Error> {
         // Read then delete, so one `is_reserved` decides what goes and what may come back.
         let existing: Vec<String> = sqlx::query_scalar(&format!("SELECT key FROM {}", self.table))
             .fetch_all(&mut **tx)
@@ -142,17 +153,15 @@ impl Settings {
                 .execute(&mut **tx)
                 .await?;
         }
+        let mut skipped = Vec::new();
         for (key, value) in rows {
             if self.is_reserved(key) {
-                tracing::warn!(
-                    key = for_the_log(key),
-                    "an import carried a key in a reserved namespace; it was not applied"
-                );
+                skipped.push(key.clone());
                 continue;
             }
             self.write(&mut **tx, key, value).await?;
         }
-        Ok(())
+        Ok(skipped)
     }
 
     pub async fn setting(&self, key: &str) -> Result<Option<String>, Error> {
@@ -161,8 +170,11 @@ impl Settings {
     }
 
     /// A setting as a JSON document; absent or unparseable is `T::default()`,
-    /// the second with a warning naming the key.
-    pub async fn setting_doc<T: DeserializeOwned + Default>(&self, key: &str) -> Result<T, Error> {
+    /// the second with its error in [`Document::unparseable`].
+    pub async fn setting_doc<T: DeserializeOwned + Default>(
+        &self,
+        key: &str,
+    ) -> Result<Document<T>, Error> {
         self.reject_reserved(key)?;
         self.read_doc(key).await
     }
@@ -201,7 +213,10 @@ impl Settings {
     }
 
     /// [`Settings::local`] as a JSON document, with [`Settings::setting_doc`]'s answers.
-    pub async fn local_doc<T: DeserializeOwned + Default>(&self, name: &str) -> Result<T, Error> {
+    pub async fn local_doc<T: DeserializeOwned + Default>(
+        &self,
+        name: &str,
+    ) -> Result<Document<T>, Error> {
         self.read_doc(&self.local_key(name)).await
     }
 
@@ -297,18 +312,17 @@ impl Settings {
         Ok(Secret::new(landed))
     }
 
-    async fn read_doc<T: DeserializeOwned + Default>(&self, key: &str) -> Result<T, Error> {
-        let Some(raw) = self.read(&self.pool, key).await? else {
-            return Ok(T::default());
+    async fn read_doc<T: DeserializeOwned + Default>(
+        &self,
+        key: &str,
+    ) -> Result<Document<T>, Error> {
+        let raw = self.read(&self.pool, key).await?;
+        let (value, unparseable) = match raw.map(|raw| serde_json::from_str(&raw)) {
+            None => (T::default(), None),
+            Some(Ok(value)) => (value, None),
+            Some(Err(e)) => (T::default(), Some(e)),
         };
-        Ok(serde_json::from_str(&raw).unwrap_or_else(|e| {
-            tracing::warn!(
-                key,
-                error = &e as &dyn std::error::Error,
-                "a stored document will not parse; using its default"
-            );
-            T::default()
-        }))
+        Ok(Document { value, unparseable })
     }
 
     async fn write_doc<T: Serialize>(&self, key: &str, value: &T) -> Result<(), Error> {
@@ -365,26 +379,9 @@ fn secret_key(name: &str) -> String {
     format!("{SECRET_PREFIX}{name}")
 }
 
-/// A key out of someone else's file, cut to log by characters: a byte slice
-/// panics inside a multi-byte character, and a field expression in `tracing`
-/// is only evaluated when a subscriber is installed, which no test does.
-fn for_the_log(key: &str) -> String {
-    key.chars().take(64).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_carried_key_is_cut_for_the_log_by_characters_not_bytes() {
-        let crafted = format!("{SECRET_PREFIX}{}é{}", "x".repeat(56), "y".repeat(10));
-        assert!(!crafted.is_char_boundary(64), "the plant must straddle one");
-
-        let logged = for_the_log(&crafted);
-        assert_eq!(logged.chars().count(), 64);
-        assert!(crafted.starts_with(&logged));
-    }
 
     #[tokio::test]
     async fn a_document_that_will_not_serialise_names_its_key_and_keeps_serdes_error() {

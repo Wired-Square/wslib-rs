@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.0
+
+The crate no longer logs, and `tracing` is gone. What it logged is returned,
+and an app that wants the line writes it:
+
+- `Serving::load_or_mint` returns a `Started`: the `serving`, and its `origin`,
+  which is `Loaded`, `Minted` or `Replaced`. **A replaced pair has a new key,
+  which a client that pinned the old one refuses**, so tell the operator:
+  `Replaced` carries a `SetAside`, with the typed `reason` and where each file
+  went. `interrupted` is the same for an earlier write that could not be
+  finished.
+- A start that fails once it was moving files aside is the new
+  `ServingError::Replacing`, with what it moved and why; its source is the
+  error it was before.
+- `Location::discard_pending` returns every path it moved, the record last, in
+  place of the record's alone.
+- `Outbound::os_reads` watches the reads of the OS trust store: the roots
+  `added` and `skipped`, and the `errors`, which were log lines.
+
 ## 0.3.2
 
 - Floors raised to what a graph with wslib-backoff and rumqttc needs: tokio

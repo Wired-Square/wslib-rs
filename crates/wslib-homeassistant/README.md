@@ -4,7 +4,7 @@ An app running as a Home Assistant add-on. `ingress` checks that a request
 came through the ingress proxy, and reads the user and base path the proxy
 names. Requests as the proxy sends them come with the `testing` feature.
 
-Needs `wslib-http-scaffold` 0.1.1 or later, for `BasePath` and
+Needs `wslib-http-scaffold` 0.2, for `BasePath` and
 `Spa::base_from`.
 
 ```rust

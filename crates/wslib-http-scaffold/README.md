@@ -50,8 +50,12 @@ let app = standard_layers(app);
   `{"version", "build"}`; `build` is wslib-build-id's `WSLIB_BUILD_ID`.
 - **`attachment(content_type, filename, body)`**: a response a browser saves
   as `filename` rather than renders, marked `no-store`.
-- **`standard_layers`**: tracing, gzip compression, and a panic answered as a
-  500 error body. Call it last; it wraps only what the router already holds.
+- **`standard_layers`**: gzip compression, and a panic answered as a 500 error
+  body. Call it last; it wraps only what the router already holds. It logs
+  nothing. What a panic said is the `source()` of the `ApiError` in the
+  response's extensions, so wslib-http-error's recording middleware goes
+  outside it, as does an app's own `tower_http::trace::TraceLayer`:
+  `standard_layers(app).layer(map_response(record))`.
 - **`EncoderCap`**: at most 64 gzip encoders (~235 KB each) live at once, in
   `standard_layers` already. A request that finds none free is served
   uncompressed, not queued. A hand-built stack puts `EncoderCap::new(n)`

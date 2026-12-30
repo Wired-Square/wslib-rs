@@ -1,5 +1,8 @@
 mod arbitrary;
+mod clients;
 mod fixtures;
+mod growth;
+mod reports;
 
 use self::fixtures::*;
 use crate::{
@@ -60,6 +63,39 @@ fn input_without_a_header_is_not_a_message() {
 }
 
 #[test]
+fn an_mbox_from_line_does_not_hide_the_headers() {
+    let message =
+        parse("From ann@example.com  Mon Dec  1 10:02:03 2025\nFrom: ann@example.com\n\n");
+    assert_eq!(message.from(), [mailbox(None, "ann@example.com")]);
+}
+
+#[test]
+fn a_long_folded_references_header_is_read_whole_and_in_order() {
+    let ids: Vec<_> = (0..200).map(|n| format!("{n}@example.org")).collect();
+    let raw = format!("References: <{}>\r\n\r\n", ids.join(">\r\n <"));
+    assert_eq!(parse(&raw).references(), ids);
+}
+
+#[test]
+fn words_commas_and_missing_brackets_around_ids_are_tolerated() {
+    for (value, ids) in [
+        (
+            "Your message of Monday <a@example.org>",
+            &["a@example.org"][..],
+        ),
+        ("<a@example.org> (Bob)", &["a@example.org"]),
+        ("a@example.org", &["a@example.org"]),
+        (
+            "<a@example.org>, <b@example.org>",
+            &["a@example.org", "b@example.org"],
+        ),
+    ] {
+        let raw = format!("In-Reply-To: {value}\r\n\r\n");
+        assert_eq!(parse(&raw).in_reply_to(), ids, "{value}");
+    }
+}
+
+#[test]
 fn headers_are_decoded_and_groups_flattened() {
     let message = parse(PLAIN);
     assert_eq!(
@@ -114,6 +150,48 @@ fn a_date_is_unix_seconds_and_its_offset() {
 #[test]
 fn the_text_part_is_preferred_and_its_charset_converted() {
     assert_eq!(parse(ALTERNATIVE).text(), Some(plain("Café at noon.")));
+}
+
+#[test]
+fn text_is_decoded_from_its_encoding_and_charset() {
+    for (charset, encoding, body, text) in [
+        ("utf-8", "8bit", "Café, 日本語 🌧", "Café, 日本語 🌧"),
+        (
+            "utf-8",
+            "quoted-printable",
+            "Caf=C3=A9 at =\r\nnoon",
+            "Café at noon",
+        ),
+        ("windows-1252", "quoted-printable", "It=92s 5=80", "It’s 5€"),
+        (
+            "utf-8",
+            "base64",
+            "Q2Fmw6kgYXQg\r\nbm9vbi4=",
+            "Café at noon.",
+        ),
+        (
+            "no-such-charset",
+            "quoted-printable",
+            "Caf=E9",
+            "Caf\u{fffd}",
+        ),
+    ] {
+        let raw = format!(
+            "Content-Type: text/plain; charset={charset}\r\n\
+             Content-Transfer-Encoding: {encoding}\r\n\r\n{body}"
+        );
+        assert_eq!(
+            parse(&raw).text(),
+            Some(plain(text)),
+            "{charset}, {encoding}"
+        );
+    }
+}
+
+#[test]
+fn a_nul_byte_is_kept_in_the_text() {
+    let text = parse("Subject: x\r\n\r\nbefore\0after").text();
+    assert_eq!(text, Some(plain("before\0after")));
 }
 
 #[test]
@@ -265,11 +343,43 @@ fn a_heading_above_the_signature_is_the_senders() {
 }
 
 #[test]
-fn prose_shaped_like_a_heading_just_above_a_marker_is_lost() {
-    assert_eq!(
-        above_mark("Yes.\nOn 3 May the committee wrote:\n", TextSource::Plain),
-        "Yes."
-    );
+fn only_prose_shaped_like_a_whole_heading_just_above_a_marker_is_lost() {
+    for (ending, lost) in [
+        ("On 3 May the committee wrote:", true),
+        ("From: Bob\nSent: Monday\nSubject: Tea", true),
+        ("On reflection, she wrote:", false),
+        ("From: the shed\nSubject: rain", false),
+        ("On 3 May 2026", false),
+    ] {
+        let own = format!("Yes.\n\n{ending}");
+        let kept = if lost { "Yes." } else { &own };
+        assert_eq!(above_mark(&format!("{own}\n\n"), TextSource::Plain), kept);
+    }
+}
+
+#[test]
+fn a_senders_quoted_last_line_is_lost_only_when_the_heading_is_quoted_too() {
+    let own = "This is wrong:\n> Saturday at 9";
+    let heading = "On 1 Dec 2025, at 10:02, Bob wrote:";
+    for (above, kept) in [
+        (format!("{own}\n\n{heading}\n\n> "), own),
+        (format!("{own}\n\n> {heading}\n> \n> "), "This is wrong:"),
+    ] {
+        assert_eq!(above_mark(&above, TextSource::Plain), kept, "{above}");
+    }
+}
+
+#[test]
+fn above_a_marker_a_signature_takes_ten_lines_and_an_attribution_four() {
+    let signed = |lines| format!("Yes.\n\n-- \n{}", "Ann\n".repeat(lines));
+    let attributed = |name| format!("Yes.\n\nOn 1 Dec 2025,\n{name}\n<bob@example.org>\nwrote:\n");
+    for (within, beyond) in [
+        (signed(9), signed(10)),
+        (attributed("Bob"), attributed("Bob\nExample")),
+    ] {
+        assert_eq!(above_mark(&within, TextSource::Plain), "Yes.");
+        assert_eq!(above_mark(&beyond, TextSource::Plain), beyond.trim_end());
+    }
 }
 
 #[test]
@@ -461,11 +571,14 @@ fn each_automation_header_counts_alone() {
         ("Auto-Submitted: no", false),
         ("Auto-Submitted: auto-generated", true),
         ("Auto-Submitted: something-new", true),
+        ("Auto-Submitted: auto-replied (vacation)", true),
+        ("Precedence: bulk", true),
         ("Precedence: junk", true),
         ("Precedence: first-class", false),
         ("List-Id: <pumps.example.net>", true),
         ("X-Auto-Response-Suppress: All", true),
-        ("X-Auto-Response-Suppress: DR, RN", false),
+        ("X-Auto-Response-Suppress: DR, OOF", true),
+        ("X-Auto-Response-Suppress: DR, RN, NRN", false),
         ("Subject: Hello", false),
     ] {
         let raw = format!("{header}\r\n\r\n");
@@ -542,42 +655,134 @@ fn an_unknown_result_is_kept_as_written() {
 
 #[test]
 fn dmarc_proves_only_the_one_from_address() {
-    let pass = "Authentication-Results: mx.example.org; dmarc=pass header.from=example.com";
-    let fail = "Authentication-Results: mx.example.org; dmarc=fail header.from=example.com";
     for (headers, passes) in [
-        (format!("{pass}\r\nFrom: Ann <ann@EXAMPLE.com>"), true),
-        (format!("{pass}\r\nFrom: ann@sub.example.com"), false),
-        (
-            format!("{pass}\r\nFrom: ann@example.com, bob@example.com"),
-            false,
-        ),
-        (
-            format!("{pass}\r\nFrom: ann@example.com\r\nFrom: bob@example.net"),
-            false,
-        ),
-        (format!("{pass}\r\nFrom: ann@example.com\r\nFrom:"), false),
-        (
-            format!("{pass}\r\nFrom: <ceo@bank.example> <ann@example.com>"),
-            false,
-        ),
-        (
-            format!("{pass}\r\nFrom: \"ceo@bank.example\" <ann@example.com>"),
-            true,
-        ),
-        (format!("{pass}\r\nFrom: Ann"), false),
-        (pass.to_owned(), false),
-        (format!("{fail}\r\nFrom: ann@example.com"), false),
-        (format!("{fail}\r\n{pass}\r\nFrom: ann@example.com"), false),
-        (
-            "Authentication-Results: mx.example.org; dmarc=pass\r\nFrom: ann@example.com".into(),
-            false,
-        ),
+        (format!("{PASS}\r\nFrom: Ann <ann@EXAMPLE.com>"), true),
+        (format!("{PASS}\r\nFrom: ann@sub.example.com"), false),
+        (format!("{PASS}\r\nFrom: Ann"), false),
+        (PASS.to_owned(), false),
+        ("From: ann@example.com".to_owned(), false),
     ] {
         let raw = format!("{headers}\r\n\r\n");
         let message = parse(&raw);
         let sender = message.dmarc_sender("mx.example.org");
         assert_eq!(sender, passes.then(|| message.from().remove(0)), "{raw}");
     }
+}
+
+const PASS: &str = "Authentication-Results: mx.example.org; dmarc=pass header.from=example.com";
+
+fn proven(headers: &str) -> Option<String> {
+    let raw = format!("{headers}\n\nHello.\n");
+    let sender = parse(&raw).dmarc_sender("mx.example.org");
+    sender.map(|sender| sender.address)
+}
+
+#[test]
+fn only_an_exact_dmarc_pass_counts() {
+    for results in [
+        "dmarc=fail header.from=example.com",
+        "dmarc=none header.from=example.com",
+        "dmarc=bestguesspass header.from=example.com",
+        "dmarc=pass header.from=example.net",
+        "dmarc=pass",
+        "dkim=pass header.d=example.com; spf=pass smtp.mailfrom=example.com",
+    ] {
+        let headers =
+            format!("Authentication-Results: mx.example.org; {results}\nFrom: ann@example.com");
+        assert_eq!(proven(&headers), None, "{results}");
+    }
+}
+
+#[test]
+fn one_servers_dmarc_verdicts_must_all_pass_and_anothers_do_not_count() {
+    let fail = &PASS.replace("dmarc=pass", "dmarc=fail");
+    let other_pass = &PASS.replace("mx.example.org", "mx.example.net");
+    let other_fail = &fail.replace("mx.example.org", "mx.example.net");
+    for (verdicts, passes) in [
+        ([PASS, PASS], true),
+        ([PASS, other_fail], true),
+        ([PASS, fail], false),
+        ([fail, PASS], false),
+        ([fail, other_pass], false),
+        ([other_pass, other_pass], false),
+    ] {
+        let headers = format!("{}\nFrom: ann@example.com", verdicts.join("\n"));
+        assert_eq!(proven(&headers).is_some(), passes, "{headers}");
+    }
+}
+
+#[test]
+fn several_from_addresses_prove_none_of_them() {
+    for domain in ["example.com", "attacker.example"] {
+        let pass = PASS.replace("example.com", domain);
+        for from in [
+            "From: ann@example.com, eve@attacker.example",
+            "From: team: ann@example.com, eve@attacker.example;",
+            "From: <ann@example.com> <eve@attacker.example>",
+            "From: <@attacker.example:ann@example.com>",
+            "From: ann@example.com\nFrom: eve@attacker.example",
+            "From : ann@example.com\nFrom: eve@attacker.example",
+            "FROM: eve@attacker.example\nfrom: ann@example.com",
+            "From: ann@example.com\nFrom:",
+            "From: eve@attacker.example\nFrom:",
+        ] {
+            assert_eq!(proven(&format!("{pass}\n{from}")), None, "{domain}: {from}");
+        }
+    }
+}
+
+#[test]
+fn an_address_in_the_display_name_is_never_the_sender() {
+    let pass = PASS.replace("example.com", "attacker.example");
+    for name in [
+        "\"ann@example.com\"",
+        "ann@example.com",
+        "=?utf-8?q?ann=40example.com?=",
+        "=?utf-8?q?ann=40example.com_=3C?=",
+        "Ann (ann@example.com)",
+        "\"ann@example.com\\\" <ann@example.com>\"",
+    ] {
+        let from = format!("From: {name} <eve@attacker.example>");
+        let sender = proven(&format!("{pass}\n{from}"));
+        assert_eq!(sender.as_deref(), Some("eve@attacker.example"), "{name}");
+        assert_eq!(proven(&format!("{PASS}\n{from}")), None, "{name}");
+    }
+}
+
+#[test]
+fn a_verdict_inside_another_header_is_not_read() {
+    for line_break in ["\r", "\n ", "\r\n\t"] {
+        let headers = format!("X-Note: hello{line_break}{PASS}\nFrom: ann@example.com");
+        assert_eq!(proven(&headers), None, "{line_break:?}");
+    }
+}
+
+#[test]
+fn a_space_before_the_colon_does_not_hide_a_verdict() {
+    let spaced = |header: &str| header.replacen(':', " :", 1);
+    let fail = PASS.replace("dmarc=pass", "dmarc=fail");
+    let from = "From: ann@example.com";
+    assert!(proven(&format!("{}\n{from}", spaced(PASS))).is_some());
+    assert_eq!(proven(&format!("{PASS}\n{}\n{from}", spaced(&fail))), None);
+}
+
+#[test]
+fn a_unicode_from_domain_is_not_proven_by_its_punycode_verdict() {
+    let pass = PASS.replace("example.com", "xn--bcher-kva.example");
+    assert_eq!(proven(&format!("{pass}\nFrom: ann@bücher.example")), None);
+    assert!(proven(&format!("{pass}\nFrom: ann@xn--bcher-kva.example")).is_some());
+}
+
+#[test]
+fn headers_past_the_parsers_limit_leave_the_sender_unproven() {
+    let padded = |padding| {
+        let padding = "a".repeat(padding);
+        proven(&format!(
+            "{PASS}\nFrom: ann@example.com\nX-Pad: {padding}\nX-Last: 1"
+        ))
+    };
+    assert!(padded(1000).is_some());
+    assert_eq!(padded(1024 * 1024), None);
 }
 
 fn report(raw: &str) -> BounceReport {

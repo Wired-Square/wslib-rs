@@ -74,8 +74,8 @@ so a route that must refuse it takes `SessionAdmin`.
 A passkey ceremony runs only when the browser's address names the port the
 listener serves: every TLS listener puts a `ServingPort` on each request, or
 its ceremonies are refused. A console that signs its own callers in nests
-`second_factor_routes` over its `HostSessions` and hands its password step
-to `password_proved`.
+`second_factor_routes` over its `HostSessions` and hands what
+`authenticate` returned to `password_proved`.
 
 ## Dialling out
 

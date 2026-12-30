@@ -62,6 +62,14 @@
   `WARN`.
 - `backend::prove_password` takes the `ApplianceState` in place of the
   `Store`.
+- What wslib-appliance-auth logged is a `Notice` too: a passkey refused and
+  why, a passkey counter that did not move, a stored password hash or TOTP key
+  that cannot be read, a password over the length limit, a weak hash left as
+  it was, and a session refused because its account's sessions were ended.
+  Every answer is as before.
+- **Breaking:** `password_proved` takes the `Authenticated` that
+  `authenticate` returns, in place of its `Account`.
+- On wslib-appliance-config 0.4, whose `Severity` is this crate's.
 
 ## 0.4.0
 

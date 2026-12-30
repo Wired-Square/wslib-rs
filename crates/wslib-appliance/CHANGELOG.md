@@ -3,9 +3,11 @@
 ## 0.5.0
 
 - Pins `wslib-appliance-core`, `-https`, `-server` and `-service` at 0.5.0,
-  `-auth` at 0.4.0 and `-backup` at 0.6.0. A product with a sign-in route of
-  its own changes it, and every app passes `Server::new` and `daemon` a
-  callback for what the family logged: see wslib-appliance-core 0.5.0.
+  `-auth` and `-config` at 0.4.0 and `-backup` at 0.6.0. A product with a
+  sign-in route of its own changes it, and every app passes `Server::new` and
+  `daemon` a callback for what the family logged: see wslib-appliance-core
+  0.5.0. `Resolver::resolve` returns its warnings, and the backup schedule
+  takes a callback too.
 
 ## 0.4.0
 

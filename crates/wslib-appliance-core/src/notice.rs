@@ -6,8 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::task::JoinError;
+use wslib_appliance_auth::{Ceremony, NotRehashed, PasskeyRefusal, UnreadableHash};
+/// Re-exported, because [`Notice::severity`] answers with one.
+pub use wslib_appliance_config::Severity;
 use wslib_appliance_store::StoreError;
-use wslib_appliance_types::AuditRecord;
+use wslib_appliance_types::{AuditRecord, User};
 use wslib_crypto_x509::SubjectAltName;
 use wslib_http_server::AcceptError;
 use wslib_service::Fault;
@@ -196,22 +199,84 @@ pub enum Notice {
     )]
     PasskeyOnWrongPort { port: u16, serving: Option<u16> },
 
+    /// Whoever tried was told only that it was not accepted.
+    #[error(
+        "refused a passkey at {}",
+        match ceremony {
+            Ceremony::Registration => "its registration",
+            Ceremony::SignIn => "a sign-in",
+            Ceremony::Reauthentication => "a re-authentication",
+        }
+    )]
+    PasskeyRefused {
+        ceremony: Ceremony,
+        source: PasskeyRefusal,
+    },
+
+    /// Its signature verified. Whoever tried was told only that it was not
+    /// accepted.
+    #[error(
+        "refused the passkey {passkey_id} of account {user_id}: its counter did not move, so it \
+         may have been cloned"
+    )]
+    PasskeyCounterDidNotMove {
+        ceremony: Ceremony,
+        user_id: String,
+        passkey_id: String,
+    },
+
+    /// No password is accepted for the account until one is set; whoever tried
+    /// was told only that theirs was wrong.
+    #[error("the password hash stored for account {user_id} is unreadable")]
+    PasswordHashUnreadable {
+        user_id: String,
+        source: UnreadableHash,
+    },
+
+    /// Whoever tried it was told only that it was wrong.
+    #[error("a password over the maximum length was tried for account {user_id}")]
+    PasswordOverLong { user_id: String },
+
+    /// The sign-in stands.
+    #[error("the weak password hash stored for account {user_id} was not re-made")]
+    PasswordNotRehashed {
+        user_id: String,
+        source: NotRehashed,
+    },
+
+    /// No code is accepted for the account; whoever tried was told only that
+    /// theirs was wrong.
+    #[error("the TOTP key stored for account {user_id} is unreadable")]
+    TotpKeyUnreadable { user_id: String },
+
+    #[error(
+        "refused a session of {:?}: it was proved before the account's sessions were ended",
+        user.username
+    )]
+    EndedSessionRefused { user: User },
+
+    /// An earlier release's Settings moved the port, which only the
+    /// configuration does now. Told before anything is served.
+    #[error(
+        "serving HTTPS on the configured port {configured}, not {moved}, which it was moved to \
+         from Settings; to keep {moved}, set https_port = {moved} in config.toml"
+    )]
+    HttpsPortNotMoved { moved: u16, configured: u16 },
+
+    /// The key is cut to 64 characters.
+    #[error("a restore left out the setting {key:?}, whose name is reserved")]
+    ReservedSettingLeftOut { key: String },
+
+    /// The restore stands, and its report says to look at the schedule.
+    #[error("could not check the restored backup schedule")]
+    RestoredScheduleUnchecked(#[source] StoreError),
+
     /// The subscriber goes on to the next event.
     #[error("could not serialise an event of the {feed:?} feed")]
     EventUnserialisable {
         feed: &'static str,
         source: axum::Error,
     },
-}
-
-/// How serious a [`Notice`] or a [`SweepEvent`](crate::SweepEvent) is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Severity {
-    /// Something asked for was not done.
-    Error,
-    /// The appliance went on without something it should have had.
-    Warning,
-    Info,
 }
 
 impl Notice {
@@ -223,10 +288,21 @@ impl Notice {
             | Self::Accept(_)
             | Self::Service(Fault::Signal { .. })
             | Self::TaskPanicked(_)
-            | Self::LogoType { .. } => Severity::Error,
+            | Self::LogoType { .. }
+            | Self::PasskeyRefused {
+                source: PasskeyRefusal::UnreadableKey { .. },
+                ..
+            }
+            | Self::PasswordHashUnreadable { .. }
+            | Self::TotpKeyUnreadable { .. } => Severity::Error,
             #[cfg(windows)]
             Self::PipeInstance { .. } => Severity::Error,
-            Self::PairMinted { .. } => Severity::Info,
+            Self::PairMinted { .. }
+            | Self::PasswordNotRehashed {
+                source: NotRehashed::PasswordChanged,
+                ..
+            }
+            | Self::EndedSessionRefused { .. } => Severity::Info,
             _ => Severity::Warning,
         }
     }

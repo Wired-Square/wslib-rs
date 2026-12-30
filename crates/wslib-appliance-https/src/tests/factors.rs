@@ -6,7 +6,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::{Value, json};
-use wslib_appliance_core::backend;
 use wslib_appliance_types::passkey::{CreationOptions, RequestOptions};
 use wslib_appliance_types::{AuditRecord, Role};
 
@@ -133,7 +132,7 @@ pub(super) fn at_box(request: Req) -> Req {
     request.header("host", HOST)
 }
 
-async fn registration_options(app: &Harness, token: &str, proof: Value) -> Response {
+pub(super) async fn registration_options(app: &Harness, token: &str, proof: Value) -> Response {
     at_box(app.post("/api/session/passkeys/options"))
         .cookie(token)
         .json(proof)
@@ -181,7 +180,7 @@ pub(super) async fn sign_in_options(app: &Harness) -> RequestOptions {
     serde_json::from_value(body_json(options).await).unwrap()
 }
 
-async fn reauthentication_options(app: &Harness, token: &str) -> RequestOptions {
+pub(super) async fn reauthentication_options(app: &Harness, token: &str) -> RequestOptions {
     let options = at_box(app.post("/api/session/reauthentication/options"))
         .cookie(token)
         .send()
@@ -878,18 +877,13 @@ async fn a_ceremony_begun_on_one_name_does_not_finish_on_another() {
         .send()
         .await;
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
-    let journal = backend::ring(backend::logs(app.state())).snapshot();
-    let reason = (
-        "reason".to_string(),
-        "the challenge is unknown, spent, expired or someone else's".to_string(),
-    );
-    assert!(
-        journal
-            .records
-            .iter()
-            .any(|record| record.message == "passkey refused" && record.fields.contains(&reason)),
-        "the challenge was the other name's: {:?}",
-        journal.records
+    let told = app.notices();
+    let why = told.last().and_then(std::error::Error::source);
+    let check = why.and_then(std::error::Error::source).expect("the check");
+    assert_eq!(
+        check.to_string(),
+        "passkey refused: the challenge is unknown, spent, expired or someone else's",
+        "the challenge was the other name's: {told:?}"
     );
 }
 

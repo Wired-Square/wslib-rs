@@ -243,6 +243,7 @@ impl Harness {
             (std::net::Ipv4Addr::LOCALHOST, 0).into(),
             self.https.clone(),
             backend::serving_tls(&self.state.tls),
+            backend::notices(&self.state).clone(),
             self.stop.token().clone(),
         ));
         let port = *serving

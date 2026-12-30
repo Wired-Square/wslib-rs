@@ -15,9 +15,14 @@
 //! An unknown username, a wrong password and a disabled account are one
 //! [`SignInError::Refused`] to whoever is trying. The [`Refusal`] it carries
 //! says which, for the caller to write to its audit log.
+//!
+//! Nothing here logs. What a refusal does not tell whoever is trying, such as
+//! a stored hash or key that cannot be read, is in the error's variant or its
+//! `source()`.
 
 use std::time::Duration;
 
+use wslib_appliance_types::User;
 use wslib_appliance_types::totp::ClockSkew;
 
 mod attempts;
@@ -30,14 +35,17 @@ mod totp;
 mod webauthn;
 
 pub use attempts::CodeAttempts;
-pub use password::{authenticate, hash_password, is_reserved_username, verify_password};
+pub use password::{
+    Authenticated, Mismatch, NotRehashed, UnreadableHash, authenticate, hash_password,
+    is_reserved_username, verify_password,
+};
 pub use pending::{Awaiting, Begun, Pending, PendingSignIns};
 pub use recovery::{issue_recovery_codes, use_recovery_code};
 pub use refusal::{Refusal, SignInError};
 pub use session::Sessions;
 pub use totp::{confirm_totp, enrol_totp, verify_totp};
 pub use webauthn::{
-    Ceremony, PasskeySignIn, Passkeys, RelyingParty, claimed_user_id, passkey_name,
+    Ceremony, PasskeyRefusal, PasskeySignIn, Passkeys, RelyingParty, claimed_user_id, passkey_name,
 };
 pub use wslib_auth::{Proof, SessionToken};
 
@@ -50,10 +58,11 @@ pub enum AuthError {
     #[error("the username or password is incorrect")]
     Refused,
 
-    /// No usable session: absent, expired, unknown, or proved before the
+    /// No usable session: absent, expired or unknown, its account gone or
+    /// disabled, or, where `ended` names the account, proved before that
     /// account's sessions were ended.
     #[error("not signed in")]
-    NoSession,
+    NoSession { ended: Option<User> },
 
     #[error("password must be at least {0} characters")]
     PasswordTooShort(usize),
@@ -64,6 +73,12 @@ pub enum AuthError {
     /// A TOTP code that is wrong, or a recovery code that is wrong or spent.
     #[error("the code is incorrect")]
     CodeRefused,
+
+    /// The account's stored TOTP key is no key, so no code is accepted for it.
+    /// It reads as [`CodeRefused`](Self::CodeRefused) does, for whoever is
+    /// trying, and does not count against the limit.
+    #[error("the code is incorrect")]
+    UnreadableTotpKey,
 
     /// A TOTP code matching a step within the window no later than the last one
     /// spent.
@@ -87,14 +102,19 @@ pub enum AuthError {
     #[error("TOTP is not set up for this account")]
     TotpNotEnrolled,
 
-    /// A passkey's response that did not verify; the journal names the check.
+    /// A passkey's response that did not verify; `source()` names the check,
+    /// for the app and never for whoever is trying.
     #[error("the passkey was not accepted")]
-    PasskeyRefused(Ceremony),
+    PasskeyRefused(Ceremony, #[source] PasskeyRefusal),
 
     /// A passkey whose signature verified with a counter that did not move
     /// past the stored one: possibly a cloned authenticator.
     #[error("the passkey was not accepted")]
-    PasskeyCounterDidNotMove(Ceremony),
+    PasskeyCounterDidNotMove {
+        ceremony: Ceremony,
+        user_id: String,
+        passkey_id: String,
+    },
 
     #[error(
         "passkeys don't work at an IP address: open this box by its name, with a certificate \

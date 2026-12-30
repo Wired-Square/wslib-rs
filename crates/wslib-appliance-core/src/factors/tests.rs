@@ -792,7 +792,7 @@ mod platform_sessions {
                     role: user.role,
                     reauthenticated_at: Some(at),
                 })),
-                Err(AuthError::NoSession) => Ok(None),
+                Err(AuthError::NoSession { .. }) => Ok(None),
                 Err(e) => Err(e.into()),
             }
         }

@@ -8,7 +8,7 @@ use axum::response::Response;
 use chrono::DateTime;
 use serde_json::{Value, json};
 use wslib_appliance_store::{SESSIONS_TABLE, Store, sqlx};
-use wslib_appliance_types::{AuditRecord, Role};
+use wslib_appliance_types::{AuditRecord, MAX_PASSWORD_BYTES, Role};
 
 use super::factors::{
     ORIGIN, at_box, code_at, code_step, harness, now, pending, recovery_step, registered,
@@ -447,12 +447,18 @@ async fn every_refused_password_answers_byte_for_byte_alike() {
         app.create("member", Role::Viewer).await;
         let disabled = app.create("disabled", Role::Viewer).await;
         app.store().set_enabled(&disabled, false).await.unwrap();
+        let corrupt = app.create("corrupt", Role::Viewer).await;
+        let garbage = "not a phc string";
+        app.store().set_password(&corrupt, garbage).await.unwrap();
         disable_at_issue(&app).await;
+        let over_long = "x".repeat(MAX_PASSWORD_BYTES + 1);
 
         let mut answers = Vec::new();
         for (username, password) in [
             ("nobody", Harness::PASSWORD),
             ("member", "not it"),
+            ("member", &over_long),
+            ("corrupt", Harness::PASSWORD),
             ("disabled", Harness::PASSWORD),
             ("member", Harness::PASSWORD),
         ] {

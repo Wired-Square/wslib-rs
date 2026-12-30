@@ -19,7 +19,7 @@ tempfile = { version = "3.10.1", optional = true }
 tokio = { version = "1.53.3", default-features = false, features = ["net", "rt", "time"] }
 tokio-util = { version = "0.7.19", default-features = false }
 tracing = "0.1.41"
-wslib-appliance-config = { path = "../wslib-appliance-config", version = "0.3", registry = "wired-square" }
+wslib-appliance-config = { path = "../wslib-appliance-config", version = "0.4", registry = "wired-square" }
 wslib-appliance-core = { path = "../wslib-appliance-core", version = "=0.5.0", registry = "wired-square" }
 wslib-appliance-store = { path = "../wslib-appliance-store", version = "0.3", registry = "wired-square" }
 wslib-appliance-types = { path = "../wslib-appliance-types", version = "0.2", registry = "wired-square" }

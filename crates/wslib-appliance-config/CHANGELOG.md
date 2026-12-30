@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0
+
+- **Breaking:** the crate logs nothing. `Resolver::resolve` returns
+  `(Result<Bootstrap, ConfigError>, Vec<ConfigWarning>)`, so what was found
+  before a refusal comes back with it. Log the warnings, then use `?` on the
+  result. They are what was logged: no browser bundle at the default location,
+  one there that cannot be served from, a setting ignored because another
+  source answered it, and a configuration file every account can read.
+  `Display` says what was found, `source()` is the typed cause and
+  `severity()` how serious it is.
+- `Severity`, which wslib-appliance-core re-exports.
+
 ## 0.3.0
 
 - On wslib-http-scaffold 0.2, whose `BasePath` it re-exports. No other change

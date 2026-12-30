@@ -35,7 +35,7 @@ zeroize = { version = "1.8.2", default-features = false, features = ["alloc"] }
 [dev-dependencies]
 rustls = { version = "0.23.27", default-features = false, features = ["ring"] }
 tempfile = "3.10.1"
-tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread", "test-util"] }
 wslib-appliance-auth = { path = "../wslib-appliance-auth", version = "0.4", registry = "wired-square" }
 wslib-appliance-core = { path = "../wslib-appliance-core", version = "=0.5.0", registry = "wired-square", features = ["testing"] }
 wslib-appliance-https = { path = "../wslib-appliance-https", version = "0.5", registry = "wired-square", features = ["testing"] }

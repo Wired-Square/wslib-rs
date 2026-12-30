@@ -30,6 +30,7 @@ async fn serving_with_no_crypto_provider_is_refused_and_fires_the_handle() {
             socket: Some(run.join("control.sock")),
             ..Default::default()
         })
+        .0
         .expect("resolves");
     let store = Store::open_in_memory(None).await.expect("store");
     let server = Server::new(store, Branding::unbranded(), "0.0.0", logs(&[]), drop);

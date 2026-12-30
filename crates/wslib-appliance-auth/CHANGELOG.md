@@ -9,6 +9,22 @@
   wslib-appliance-core's `sign_in_failed` does both. Every other error is
   `SignInError::Failed`, with the `AuthError` as its `source()`.
 - `AuthError::Refused` comes from `Sessions::reauthenticated` alone.
+- **Breaking:** the crate logs nothing. What it logged comes back in what each
+  call returns. wslib-appliance-core turns each of these into a `Notice`, so a
+  product on its routes changes nothing for them:
+  - `authenticate` returns an `Authenticated`: the `account` it returned
+    before, and `not_rehashed`, why a hash at weaker parameters was left as
+    it was. The sign-in stands either way.
+  - `verify_password` returns `Result<(), Mismatch>` in place of a `bool`:
+    `Wrong`, `OverLong`, or `UnreadableHash` with the hasher's error as its
+    `source()`. `Refusal::WrongPassword` carries it. All three cost the same.
+  - `AuthError::NoSession { ended }` names the account when the session was
+    proved before that account's sessions were ended. A match on `NoSession`
+    becomes `NoSession { .. }`.
+  - `AuthError::UnreadableTotpKey` is a stored TOTP key that will not decode,
+    which was `CodeRefused`. Answer it the same way.
+  - `AuthError::PasskeyRefused` carries a `PasskeyRefusal` as its `source()`,
+    and `PasskeyCounterDidNotMove` the account and the passkey.
 
 ## 0.3.0
 

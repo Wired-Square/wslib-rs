@@ -26,8 +26,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use wslib_appliance_core::backend::{self, HookCaller, is_app_name as is_item_name, serves_tls};
 use wslib_appliance_core::tls::TlsError;
 use wslib_appliance_core::{
-    Actor, Admin, ApiError, ApplianceState, Identity, Mount, Reached, SessionAdmin, Unclaimed,
-    audit, prove_caller,
+    Actor, Admin, ApiError, ApplianceState, Identity, Mount, Notice, Reached, SessionAdmin,
+    Unclaimed, audit, prove_caller,
 };
 use wslib_appliance_store::{Store, StoreError};
 use wslib_appliance_types::backup::{
@@ -506,9 +506,12 @@ impl<S: Sections, H: HostHalf> Engine<S, H> {
         {
             refuse_a_host_admin_change(&mut tx, who, &bundle).await?;
         }
-        bundle
+        let reserved = bundle
             .restore_platform(&app.store, &mut tx, &applied)
             .await?;
+        for key in reserved {
+            backend::notices(app).tell(Notice::ReservedSettingLeftOut { key });
+        }
         warnings.extend(self.sections.restore(&mut tx, &bundle, &applied).await?);
         tx.commit().await.map_err(StoreError::from)?;
         if applied.settings {
@@ -522,10 +525,7 @@ impl<S: Sections, H: HostHalf> Engine<S, H> {
             let said = switch_off_an_unusable_schedule(app, self.schedule_runs())
                 .await
                 .unwrap_or_else(|e| {
-                    tracing::warn!(
-                        error = &e as &dyn std::error::Error,
-                        "could not check the restored backup schedule"
-                    );
+                    backend::notices(app).tell(Notice::RestoredScheduleUnchecked(e));
                     Some(
                         "The backup schedule this file carried could not be checked; look at \
                          it under Backup."

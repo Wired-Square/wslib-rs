@@ -18,11 +18,15 @@ struct Cli {
 }
 
 let cli = Cli::parse();
-let boot = Resolver::new("widget", "WIDGET")
+let (boot, warnings) = Resolver::new("widget", "WIDGET")
     .serving(&cli.serving)
-    .resolve(&cli.appliance)?;
-let db = open(&boot.db);
+    .resolve(&cli.appliance);
+warnings.iter().for_each(log_warning);
+let db = open(&boot?.db);
 ```
+
+Nothing here logs. The warnings come back whether or not the settings
+resolved, each with a `severity()` and any cause behind `source()`.
 
 ## How a setting is settled
 
@@ -31,7 +35,7 @@ let db = open(&boot.db);
   `WIDGET_CONFIG`, else `$CONFIGURATION_DIRECTORY/config.toml`). The package's
   file is `WIDGET_PACKAGE_CONFIG`, environment-only and absolute; it takes the
   same keys but not `[app]`.
-- **Every source that answered and lost is warned about**, naming both
+- **Every source that answered and lost is a `ConfigWarning`**, naming both
   spellings; a package value that loses is not.
 - **An unrecognised key in either file refuses to start**, naming every one.
   `[app]` is carried verbatim as `Bootstrap::app` and never checked.

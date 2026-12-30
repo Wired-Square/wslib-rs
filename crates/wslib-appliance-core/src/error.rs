@@ -295,14 +295,14 @@ impl From<AuthError> for ApiError {
     fn from(e: AuthError) -> Self {
         match e {
             AuthError::Refused => Self::Refused,
-            AuthError::NoSession => Self::Unauthenticated,
+            AuthError::NoSession { .. } => Self::Unauthenticated,
             AuthError::PasswordTooShort(n) => {
                 Self::BadRequest(format!("the password must be at least {n} characters"))
             }
             AuthError::PasswordTooLong(n) => {
                 Self::BadRequest(format!("the password must be at most {n} bytes"))
             }
-            AuthError::CodeRefused => Self::WrongCode,
+            AuthError::CodeRefused | AuthError::UnreadableTotpKey => Self::WrongCode,
             AuthError::ClockSkew(skew) => Self::ClockSkew(skew),
             AuthError::TooManyCodes(retry_after) => Self::TooManyRequests {
                 message: e.to_string(),
@@ -311,15 +311,13 @@ impl From<AuthError> for ApiError {
             AuthError::TotpAlreadyOn
             | AuthError::TotpNotEnrolled
             | AuthError::NoPasskeysHere(_) => Self::Conflict(e.to_string()),
-            AuthError::PasskeyRefused(Ceremony::SignIn)
-            | AuthError::PasskeyCounterDidNotMove(Ceremony::SignIn) => Self::PasskeyRefused,
-            AuthError::PasskeyRefused(Ceremony::Registration)
-            | AuthError::PasskeyCounterDidNotMove(Ceremony::Registration) => {
-                Self::Forbidden(e.to_string())
-            }
-            AuthError::CodeUsed
-            | AuthError::PasskeyRefused(_)
-            | AuthError::PasskeyCounterDidNotMove(_) => Self::ProofRefused(e.to_string()),
+            AuthError::PasskeyRefused(ceremony, _)
+            | AuthError::PasskeyCounterDidNotMove { ceremony, .. } => match ceremony {
+                Ceremony::SignIn => Self::PasskeyRefused,
+                Ceremony::Registration => Self::Forbidden(e.to_string()),
+                Ceremony::Reauthentication => Self::ProofRefused(e.to_string()),
+            },
+            AuthError::CodeUsed => Self::ProofRefused(e.to_string()),
             AuthError::NotOnAnIpAddress | AuthError::BadHost | AuthError::PasskeyName => {
                 Self::BadRequest(e.to_string())
             }
@@ -600,7 +598,7 @@ mod tests {
         assert_eq!(e.to_string(), "the username or password is incorrect");
         assert_eq!(e.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
-            ApiError::from(AuthError::NoSession).status(),
+            ApiError::from(AuthError::NoSession { ended: None }).status(),
             StatusCode::UNAUTHORIZED,
             "and a missing session is indistinguishable from a bad password"
         );
@@ -608,9 +606,18 @@ mod tests {
 
     #[test]
     fn a_second_factor_refusal_answers_its_own_status_and_sentence() {
+        use wslib_appliance_auth::PasskeyRefusal;
         use wslib_appliance_types::totp::ClockSkew;
+        let refused =
+            |ceremony| AuthError::PasskeyRefused(ceremony, PasskeyRefusal::AccountDisabled);
+        let cloned = |ceremony| AuthError::PasskeyCounterDidNotMove {
+            ceremony,
+            user_id: "u1".into(),
+            passkey_id: "p1".into(),
+        };
         for (error, status) in [
             (AuthError::CodeRefused, StatusCode::FORBIDDEN),
+            (AuthError::UnreadableTotpKey, StatusCode::FORBIDDEN),
             (AuthError::CodeUsed, StatusCode::FORBIDDEN),
             (
                 AuthError::ClockSkew(ClockSkew { minutes: -7 }),
@@ -622,26 +629,11 @@ mod tests {
                 AuthError::TooManyCodes(std::time::Duration::from_secs(90)),
                 StatusCode::TOO_MANY_REQUESTS,
             ),
-            (
-                AuthError::PasskeyRefused(Ceremony::SignIn),
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                AuthError::PasskeyCounterDidNotMove(Ceremony::SignIn),
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                AuthError::PasskeyRefused(Ceremony::Reauthentication),
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                AuthError::PasskeyCounterDidNotMove(Ceremony::Reauthentication),
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                AuthError::PasskeyRefused(Ceremony::Registration),
-                StatusCode::FORBIDDEN,
-            ),
+            (refused(Ceremony::SignIn), StatusCode::UNAUTHORIZED),
+            (cloned(Ceremony::SignIn), StatusCode::UNAUTHORIZED),
+            (refused(Ceremony::Reauthentication), StatusCode::FORBIDDEN),
+            (cloned(Ceremony::Reauthentication), StatusCode::FORBIDDEN),
+            (refused(Ceremony::Registration), StatusCode::FORBIDDEN),
             (AuthError::NotOnAnIpAddress, StatusCode::BAD_REQUEST),
             (AuthError::BadHost, StatusCode::BAD_REQUEST),
             (AuthError::PasskeyName, StatusCode::BAD_REQUEST),

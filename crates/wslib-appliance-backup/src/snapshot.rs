@@ -316,6 +316,11 @@ impl Snapshot {
         self.body.app_roles = rows;
     }
 
+    #[cfg(test)]
+    pub(crate) fn put_setting(&mut self, key: &str, value: &str) {
+        self.body.settings.insert(key.into(), value.into());
+    }
+
     /// The application half, unsealed, for a console to seal.
     pub(crate) fn for_console(self, product: &str, version: &str, schema: u32) -> AppSections {
         let Body {
@@ -557,13 +562,16 @@ impl Bundle {
 
     /// Write the chosen platform sections into `tx`, in the transaction a
     /// product's [`Sections::restore`] writes into. Each chosen section
-    /// replaces the box's; restoring the accounts signs everybody out.
+    /// replaces the box's; restoring the accounts signs everybody out. Answers
+    /// the carried settings left out for being reserved, each cut to 64
+    /// characters.
     pub(crate) async fn restore_platform(
         &self,
         store: &Store,
         tx: &mut Transaction<'_, Sqlite>,
         sections: &Chosen,
-    ) -> Result<(), BackupError> {
+    ) -> Result<Vec<String>, BackupError> {
+        let mut reserved = Vec::new();
         if sections.accounts {
             let accounts: Vec<Account> = self
                 .body
@@ -598,15 +606,8 @@ impl Bundle {
             let skipped = store
                 .replace_exportable_settings(tx, &self.body.settings)
                 .await?;
-            for key in &skipped {
-                // Out of somebody else's file, and by characters: a byte slice
-                // panics inside a multi-byte one.
-                let key: String = key.chars().take(64).collect();
-                tracing::warn!(
-                    key,
-                    "an import carried a key in a reserved namespace; it was not applied"
-                );
-            }
+            // By characters: a byte slice panics inside a multi-byte one.
+            reserved.extend(skipped.iter().map(|key| key.chars().take(64).collect()));
         }
         if sections.trusted_certs {
             Store::replace_trusted_certs(tx, &self.body.trusted_certs).await?;
@@ -614,7 +615,7 @@ impl Bundle {
         if sections.trusted_cas {
             Store::replace_trusted_cas(tx, &self.body.trusted_cas).await?;
         }
-        Ok(())
+        Ok(reserved)
     }
 }
 
@@ -771,7 +772,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_carried_reserved_key_is_logged_cut_by_characters_and_never_its_value() {
+    async fn a_carried_reserved_key_is_answered_cut_by_characters() {
         let crafted = format!("secret.{}é{}", "x".repeat(56), "y".repeat(10));
         assert!(!crafted.is_char_boundary(64), "the plant must straddle one");
         let store = furnished().await;
@@ -780,24 +781,13 @@ mod tests {
             .body
             .settings
             .insert(crafted.clone(), "d0not1eak".to_string());
-        let logs = wslib_appliance_core::logs(&[]);
-        let ring = wslib_appliance_core::backend::ring(&logs);
-        let _logging = tracing::subscriber::set_default(ring.subscriber());
-
         let mut tx = store.begin().await.expect("begin");
-        bundle
+        let reserved = bundle
             .restore_platform(&store, &mut tx, &everything())
             .await
             .expect("restore");
-        tx.commit().await.expect("commit");
-        let records = ring.snapshot().records;
-        let skipped = records
-            .iter()
-            .find(|r| r.message.contains("reserved namespace"))
-            .unwrap_or_else(|| panic!("nothing logged: {records:?}"));
         let cut = crafted.chars().take(64).collect::<String>();
-        assert_eq!(skipped.fields, [("key".to_string(), cut)]);
-        assert!(!format!("{records:?}").contains("d0not1eak"));
+        assert_eq!(reserved, [cut]);
     }
 
     #[tokio::test]

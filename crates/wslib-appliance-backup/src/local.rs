@@ -8,8 +8,8 @@ use axum::Router;
 use wslib_appliance_core::backend::local_mount;
 use wslib_appliance_core::{ApplianceState, BackupHooks, CancellationToken, LocalMount, Mount};
 
-use crate::Sections;
 use crate::routes::Engine;
+use crate::{ScheduleEvent, Sections};
 
 /// The backup routes and the schedule on a backend with no accounts, and the
 /// hooks and the proxied routes behind a console, over a product's [`Sections`].
@@ -56,9 +56,15 @@ impl<S: Sections> LocalBackups<S> {
     }
 
     /// Take a scheduled backup whenever one is due, until `stop` fires; until
-    /// it has started, the schedule stays off.
-    pub async fn run_schedule(self, app: ApplianceState, stop: CancellationToken) {
-        self.0.run_schedule(app, stop).await;
+    /// it has started, the schedule stays off. `report` is called between its
+    /// own steps, so it must not block.
+    pub async fn run_schedule(
+        self,
+        app: ApplianceState,
+        stop: CancellationToken,
+        report: impl FnMut(ScheduleEvent) + Send + 'static,
+    ) {
+        self.0.run_schedule(app, stop, report).await;
     }
 }
 
@@ -124,7 +130,7 @@ mod tests {
         let schedule = backups.clone();
         Chassis::new(store, Branding::unbranded(), "0.0.0", logs.clone(), drop)
             .local_api(backups.routes())
-            .task(move |state, stop| schedule.run_schedule(state, stop))
+            .task(move |state, stop| schedule.run_schedule(state, stop, drop))
             .build(Backend {
                 callers,
                 logs: LogsRung::Admin,
@@ -455,7 +461,12 @@ mod tests {
             .await;
         assert_eq!(switched.status(), StatusCode::OK);
 
-        local.backups.0.check(&local.state).await.expect("check");
+        local
+            .backups
+            .0
+            .check(&local.state, &mut drop)
+            .await
+            .expect("check");
         let written: Vec<_> = std::fs::read_dir(local.dir.path().join("backups"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())

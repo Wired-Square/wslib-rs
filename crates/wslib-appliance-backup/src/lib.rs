@@ -26,6 +26,7 @@ pub use local::LocalBackups;
 pub use sections::Sections;
 pub use session::SessionBackups;
 pub use snapshot::{Bundle, Snapshot};
+pub use tick::{ScheduleError, ScheduleEvent};
 
 /// What an appliance's own backups are built from, and a product never names.
 #[doc(hidden)]

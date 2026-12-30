@@ -93,7 +93,8 @@ impl Sessions {
     /// not a route of its own. The session keeps its newest 16.
     pub async fn bind(&self, store: &Store, token: &SessionToken) -> Result<Secret, AuthError> {
         self.current(store, token).await?;
-        let secret = self.0.bind(token).await?.ok_or(AuthError::NoSession)?;
+        let secret = self.0.bind(token).await?;
+        let secret = secret.ok_or(AuthError::NoSession { ended: None })?;
         Ok(Secret::new(secret.expose()))
     }
 
@@ -129,7 +130,7 @@ impl Sessions {
             return Err(AuthError::Refused);
         }
         if !self.0.reauthenticated(token, proof).await? {
-            return Err(AuthError::NoSession);
+            return Err(AuthError::NoSession { ended: None });
         }
         Ok(())
     }
@@ -146,19 +147,15 @@ impl Sessions {
         store: &Store,
         session: Option<Session<String>>,
     ) -> Result<(Account, Session<String>), AuthError> {
-        let session = session.ok_or(AuthError::NoSession)?;
+        let session = session.ok_or(AuthError::NoSession { ended: None })?;
         let account = store
             .user_by_id(&session.user_id)
             .await?
             .filter(|account| account.user.enabled)
-            .ok_or(AuthError::NoSession)?;
+            .ok_or(AuthError::NoSession { ended: None })?;
         if !session.proved_since(account.sessions_valid_from) {
-            tracing::info!(
-                username = %account.user.username,
-                user_id = %account.user.id,
-                "session refused: it was proved before this account's sessions were ended"
-            );
-            return Err(AuthError::NoSession);
+            let ended = Some(account.user);
+            return Err(AuthError::NoSession { ended });
         }
         Ok((account, session))
     }
@@ -204,7 +201,7 @@ mod tests {
     }
 
     fn refused(resolved: Result<User, AuthError>) -> bool {
-        matches!(resolved, Err(AuthError::NoSession))
+        matches!(resolved, Err(AuthError::NoSession { .. }))
     }
 
     fn refused_as_revoked<T>(issued: &Result<T, SignInError>) -> bool {
@@ -343,7 +340,11 @@ mod tests {
 
         let later = proof.at() + chrono::TimeDelta::microseconds(1);
         set_valid_from(&store, &created.id, later).await;
-        assert!(refused(sessions.resolve(&store, &token).await));
+        let refused = sessions.resolve(&store, &token).await;
+        assert!(
+            matches!(&refused, Err(AuthError::NoSession { ended: Some(user) }) if *user == created),
+            "{refused:?}"
+        );
 
         set_valid_from(&store, &created.id, proof.at()).await;
         assert!(sessions.resolve(&store, &token).await.is_ok());
@@ -379,7 +380,7 @@ mod tests {
 
         let proof = Proof::begin();
         let account = crate::authenticate(&store, "admin", PASSWORD).await;
-        let account = account.expect("sign in");
+        let account = account.expect("sign in").account;
         assert_ne!(account.password_hash.expose(), WEAK_HASH, "re-hashed");
         assert_eq!(valid_from(&store, &created.id).await, before);
         assert_eq!(rows(&store).await, 1);
@@ -492,7 +493,10 @@ mod tests {
         for token in [token, SessionToken::from_presented("unknown")] {
             let stamped = sessions.reauthenticated(&store, &token, Proof::begin());
             let stamped = stamped.await;
-            assert!(matches!(stamped, Err(AuthError::NoSession)), "{stamped:?}");
+            assert!(
+                matches!(stamped, Err(AuthError::NoSession { ended: None })),
+                "{stamped:?}"
+            );
         }
     }
 
@@ -524,7 +528,7 @@ mod tests {
 
             let stale = sessions.reauthenticated(&store, &before, proof).await;
             assert!(
-                matches!(stale, Err(AuthError::NoSession)),
+                matches!(stale, Err(AuthError::NoSession { .. })),
                 "{revoke}: {stale:?}"
             );
             let raced = sessions.reauthenticated(&store, &after, proof).await;
@@ -569,7 +573,10 @@ mod tests {
             Some(Secret::new(token.expose())),
         ] {
             let refused = bound(refused).await;
-            assert!(matches!(refused, Err(AuthError::NoSession)), "{refused:?}");
+            assert!(
+                matches!(refused, Err(AuthError::NoSession { ended: None })),
+                "{refused:?}"
+            );
         }
     }
 
@@ -586,7 +593,10 @@ mod tests {
 
         for token in [token, SessionToken::from_presented("unknown")] {
             let bound = sessions.bind(&store, &token).await;
-            assert!(matches!(bound, Err(AuthError::NoSession)), "{bound:?}");
+            assert!(
+                matches!(bound, Err(AuthError::NoSession { ended: None })),
+                "{bound:?}"
+            );
         }
         assert_eq!(secrets(&store).await, 0);
     }
@@ -630,7 +640,8 @@ mod tests {
         let proof = Proof::begin();
         let account = crate::authenticate(&store, "operator", PASSWORD)
             .await
-            .expect("sign in");
+            .expect("sign in")
+            .account;
         let read = account.sessions_valid_from;
         let token = sessions
             .issue(&store, &account.user, read, proof)

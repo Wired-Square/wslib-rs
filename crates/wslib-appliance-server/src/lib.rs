@@ -67,9 +67,9 @@
 //! [`audit!`] is that line, in a consuming crate as in this one:
 //! `audit!(&app, &who, "asked for a restart").await`, or
 //! `audit!(warn: &app, &who, "refused a restart").await` for a refusal. Where
-//! there is no [`ApplianceState`], the line is a `tracing` event named `audit`
-//! with an `actor` field, and an `actor_id` field only where the actor is
-//! authenticated:
+//! there is no [`ApplianceState`], the line is a `tracing` event named `audit`,
+//! from a crate named to [`logs`], with an `actor` field, and an `actor_id`
+//! field only where the actor is authenticated:
 //!
 //! ```
 //! # fn refuse(who: &wslib_appliance_server::Identity, device: &str) {

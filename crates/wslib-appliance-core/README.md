@@ -26,12 +26,13 @@ this crate supplies what its routes are written against.
   was attempted, and the cause is a `Notice` (below). A product adds no
   recorder of its own round the chassis, and one inside a mount takes the
   `ApiError` out of the response, or the failure is told twice.
-- **`Logs`**: the ring the Logs screen reads, capturing this family's crates
-  and the product's own by target. Code with no `ApplianceState` emits an
+- **`Logs`**: the ring the Logs screen reads, capturing the product's crates
+  named to `logs` and no others. Code with no `ApplianceState` emits an
   `audit` event instead of calling `audit!`, and it becomes a row. Name every
-  crate of the product's that emits an `audit` event: one from any other
-  target is dropped. A field named like a credential is captured as
-  `[redacted]`, a backstop behind `wslib_secret::Secret`.
+  crate of the product's, the one that logs each `Notice` (below) included:
+  what any other logs is not on the screen, and its `audit` events are
+  dropped. A field named like a credential is captured as `[redacted]`, a
+  backstop behind `wslib_secret::Secret`.
 - **`TaskTable`**, which is wslib-tasks's, and `spawn_sweeper`, for work that
   runs beside the routes, and `feed`/`sse` for live views. Both workers take a
   callback for what goes wrong.

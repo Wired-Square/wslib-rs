@@ -70,6 +70,15 @@
 - **Breaking:** `password_proved` takes the `Authenticated` that
   `authenticate` returns, in place of its `Account`.
 - On wslib-appliance-config 0.4, whose `Severity` is this crate's.
+- **Breaking:** `logs` captures the crates it is given and no others. The
+  family no longer logs, so its targets are gone from the list, with
+  `wslib_db_sqlite`, `wslib_http_server` and `wslib_tls`. An app that passed
+  `&[]` names the crate that logs its notices, or its Logs screen is empty.
+- axum's `tracing` feature is off. Its `axum::rejection` lines, one at `TRACE`
+  for each request a built-in extractor refuses, stop unless the app turns the
+  feature on itself. A failed accept is a notice.
+- `Logs::layer`'s bounds are the traits wslib-telemetry 0.1.12 re-exports. A
+  subscriber of the app's own takes the layer as before.
 
 ## 0.4.0
 

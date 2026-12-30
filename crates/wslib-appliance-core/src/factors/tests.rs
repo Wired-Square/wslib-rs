@@ -148,7 +148,6 @@ async fn a_name_a_console_passed_unchecked_is_stored_escaped_and_cut() {
     let cut = format!("{}… [truncated]", &long[..2048]);
     for (tried, actor) in [("mallory\nroot", "mallory\\nroot"), (&long, &cut)] {
         let probe = console().await;
-        let _logging = tracing::subscriber::set_default(probe.state.logs.ring().subscriber());
         let sign_in = json!({ "username": tried, "password": PASSWORD });
         let refused = post_json(&probe, "/api/session", None, sign_in).await;
         assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);

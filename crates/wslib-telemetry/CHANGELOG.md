@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.12
+
+- `ring` re-exports `Layer`, `LookupSpan` and `Subscriber`, the traits
+  `Logs::layer` is written with, and `test-support` re-exports `with_default`
+  and `WithSubscriber`, which install `Logs::subscriber`. A crate that wraps
+  `Logs` needs no `tracing` dependency of its own.
+
 ## 0.1.11
 
 - The ring captures an error field, `error = &e as &dyn Error`, with each of

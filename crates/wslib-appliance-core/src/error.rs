@@ -145,7 +145,7 @@ pub(crate) async fn record_cause(
 }
 
 /// An [`Internal`](ApiError::Internal) or [`Unavailable`](ApiError::Unavailable) leaves
-/// its cause in the response's extensions, for [`record_cause`].
+/// its cause in the response's extensions, where the chassis finds it for a [`Notice`].
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let sentence = self.to_string();

@@ -35,5 +35,11 @@ pub use redact::{foreign_error, strip_userinfo, truncate};
 pub use ring::{Logs, LogsBuilder, Tap};
 #[cfg(feature = "setup-core")]
 pub use setup::Telemetry;
+#[cfg(feature = "ring")]
+pub use tracing::Subscriber;
+#[cfg(feature = "test-support")]
+pub use tracing::{instrument::WithSubscriber, subscriber::with_default};
 #[cfg(feature = "setup-core")]
 pub use tracing_subscriber::util::TryInitError;
+#[cfg(feature = "ring")]
+pub use tracing_subscriber::{Layer, registry::LookupSpan};

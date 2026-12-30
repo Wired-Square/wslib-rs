@@ -12,6 +12,8 @@
 - `serve_local` waits, within its grace period, for work that outlives its
   request, such as a restore or a refusal's audit row, as the other backends
   do.
+- **Breaking:** `logs` and `install_logs` capture only the crates they are
+  given: see wslib-appliance-core 0.5.0.
 
 ## 0.4.0
 

@@ -26,7 +26,7 @@ use wslib_appliance_store::Store;
 use wslib_appliance_types::Role;
 
 use crate::serve::{self, HttpsPort};
-use crate::{About, ApplianceState, CancellationToken, Mount, Server};
+use crate::{About, ApplianceState, CancellationToken, Logs, Mount, Server};
 use tokio_util::sync::DropGuard;
 
 const LOGO: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
@@ -64,12 +64,20 @@ pub struct HarnessBuilder {
     bootstrap: wslib_appliance_config::Bootstrap,
     routes: Vec<(&'static str, Mount)>,
     users: bool,
+    logs: Logs,
 }
 
 impl HarnessBuilder {
     /// As [`Server::users_routes`].
     pub fn users_routes(mut self) -> Self {
         self.users = true;
+        self
+    }
+
+    /// Capture `crates`, as [`logs`](crate::logs) does; without this the
+    /// harness captures none, and a product's `audit` event is no row.
+    pub fn logs(mut self, crates: &[&str]) -> Self {
+        self.logs = crate::logs(crates);
         self
     }
 
@@ -156,7 +164,7 @@ impl HarnessBuilder {
             store,
             harness_branding(self.app_name),
             Harness::VERSION,
-            crate::logs(&[]),
+            self.logs,
             told.callback(),
         );
         if let Some((bytes, content_type)) = self.logo {
@@ -231,6 +239,7 @@ impl Harness {
             dir,
             routes: Vec::new(),
             users: false,
+            logs: crate::logs(&[]),
         }
     }
 
@@ -272,9 +281,10 @@ impl Harness {
         &self.state.store
     }
 
-    /// The [`Notice`](crate::Notice)s told since the last call.
+    /// The [`Notice`](crate::Notice)s told since the last call, but for
+    /// `OsTrustUnread`, which is this machine's and may land at any moment.
     pub fn notices(&self) -> Vec<crate::Notice> {
-        self.told.take()
+        self.told.take_but_os_trust()
     }
 
     /// What [`Server::shutdown`] hands a product: a child that fires when

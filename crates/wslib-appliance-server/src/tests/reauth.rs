@@ -1,7 +1,5 @@
 //! `reauthenticate`, into an assembled appliance's audit log.
 
-use tracing::instrument::WithSubscriber;
-use wslib_appliance_core::backend;
 use wslib_appliance_types::Role;
 
 use crate::testing::Harness;
@@ -16,7 +14,6 @@ async fn a_resolvers_account_without_a_recent_proof_is_refused_into_the_audit_lo
         role: Role::Admin,
         reauthenticated_at: None,
     });
-    let logs = backend::ring(backend::logs(app.state()));
     let reached = crate::Reached::default();
     reauthenticate(
         app.state(),
@@ -25,7 +22,6 @@ async fn a_resolvers_account_without_a_recent_proof_is_refused_into_the_audit_lo
         Default::default(),
         "factory reset",
     )
-    .with_subscriber(logs.subscriber())
     .await
     .expect_err("never re-authenticated");
 

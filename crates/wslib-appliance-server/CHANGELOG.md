@@ -14,6 +14,10 @@
   `testing::Harness::notices` answers those told since the last call.
 - On wslib-appliance-config 0.4, whose `Resolver::resolve` returns its
   warnings beside its result.
+- **Breaking:** `logs` captures only the crates it is given, and axum's
+  `tracing` feature is off: see wslib-appliance-core 0.5.0.
+- `testing::HarnessBuilder::logs` names the crates a harness captures, so a
+  test can read the row a product's own `audit` event becomes.
 
 ## 0.4.0
 

@@ -75,13 +75,16 @@ async fn a_failure_on_the_app_socket_or_the_hooks_socket_is_one_notice() {
 async fn server(told: &Told) -> Server {
     let store = Store::open_in_memory(None).await.expect("store");
     let branding = Branding::unbranded();
-    Server::new(
+    let server = Server::new(
         store,
         branding,
         Harness::VERSION,
         logs(&[]),
         told.callback(),
-    )
+    );
+    Server {
+        chassis: server.chassis.without_os_store(),
+    }
 }
 
 #[tokio::test]

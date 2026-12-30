@@ -209,6 +209,7 @@ step "A library emits nothing unless scripts/may-emit.txt lets it"
 emitters=$({
   jq -r '.packages[] | select(all(.targets[].kind[]; IN("bin", "test", "bench", "example", "custom-build")) | not)
     | select(any(.dependencies[]; .kind == null and ((.name | IN("tracing", "log"))
+      or (.name == "axum" and (.uses_default_features or any(.features[]; . == "tracing")))
       or (.name == "tower-http" and any(.features[]; IN("trace", "full")))))) | .name' <<<"$metadata"
   cargo clippy --workspace --lib --all-features --locked --message-format=json \
     -- -A clippy::all -W clippy::print_stdout -W clippy::print_stderr \
@@ -218,7 +219,7 @@ emitters=$({
 allowed=$(sed 's/#.*//; s/[[:space:]]//g; /^$/d' scripts/may-emit.txt | sort -u)
 refused=$(comm -23 <(echo "$emitters") <(echo "$allowed") | xargs)
 stale=$(comm -13 <(echo "$emitters") <(echo "$allowed") | xargs)
-[[ -z $refused ]] || die "a tracing or log dependency, tower-http's request logger, or a print in library code: $refused"
+[[ -z $refused ]] || die "a tracing or log dependency, axum's tracing feature, tower-http's request logger, or a print in library code: $refused"
 [[ -z $stale ]] || die "scripts/may-emit.txt lists crates that do not emit: $stale"
 
 if $all; then

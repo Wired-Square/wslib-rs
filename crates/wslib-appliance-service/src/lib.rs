@@ -72,9 +72,9 @@ pub fn daemon(name: &str, on_notice: impl Fn(Notice) + Send + Sync + 'static) ->
     wslib_appliance_core::daemon(name, on_notice).grace(backend::GRACE + Duration::from_secs(2))
 }
 
-/// A ring capturing the family's crates and `crates`, and its subscriber,
-/// filtered by `RUST_LOG` (`info` when unset), appending to the [`LogFile`] at
-/// `path`. Panics if a global subscriber or `log` logger is already installed.
+/// A ring capturing `crates`, as [`logs`] does, and its subscriber, filtered
+/// by `RUST_LOG` (`info` when unset), appending to the [`LogFile`] at `path`.
+/// Panics if a global subscriber or `log` logger is already installed.
 pub fn install_logs(path: &Path, crates: &[&str]) -> Result<Logs, LocalError> {
     let file = Arc::new(LogFile::open(path)?);
     let logs = backend::logs_writing_to(crates, path);

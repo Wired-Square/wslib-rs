@@ -1,7 +1,5 @@
 //! `reauthenticate` for a session, against accounts the harness made.
 
-use tracing::instrument::WithSubscriber;
-use wslib_appliance_core::backend;
 use wslib_appliance_types::Role;
 use wslib_appliance_types::session::Reauthentication;
 use wslib_secret::Secret;
@@ -101,9 +99,7 @@ async fn an_account_deleted_under_a_live_session_is_signed_out_rather_than_check
 async fn a_wrong_password_is_audited_under_the_signed_in_account() {
     let app = Harness::new().await;
     let who = session_of(&app, "admin", Role::Admin).await;
-    let logs = backend::ring(backend::logs(app.state()));
     prove(&app, &who, password("not it"))
-        .with_subscriber(logs.subscriber())
         .await
         .expect_err("the wrong password");
 
@@ -112,4 +108,19 @@ async fn a_wrong_password_is_audited_under_the_signed_in_account() {
         .await;
     assert_eq!(row.actor, "admin");
     assert_eq!(row.actor_id.as_deref(), who.account_id());
+}
+
+#[tokio::test]
+async fn an_audit_event_of_a_named_crates_route_is_a_row() {
+    let doors = axum::routing::post(
+        async || tracing::warn!(name: "audit", actor = "admin", "refused to open the door"),
+    );
+    let app = Harness::builder()
+        .logs(&["wslib_appliance_https"])
+        .api(axum::Router::new().route("/doors", doors))
+        .build()
+        .await;
+    app.post("/api/doors").send().await;
+    let row = app.audit_row("refused to open the door").await;
+    assert_eq!((&*row.actor, &*row.level), ("admin", "WARN"));
 }

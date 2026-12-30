@@ -21,7 +21,7 @@ sessions = []
 
 [dependencies]
 wslib-error = { path = "../wslib-error", version = "0.1", registry = "wired-square" }
-axum = { version = "0.8.7", default-features = false, features = ["http1", "json", "query", "tokio", "tracing"] }
+axum = { version = "0.8.7", default-features = false, features = ["http1", "json", "query", "tokio"] }
 axum-server = { version = "0.8", default-features = false, features = ["tls-rustls-no-provider"] }
 chrono = { version = "0.4.39", default-features = false, features = ["clock", "serde", "std"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
@@ -36,8 +36,6 @@ tokio = { version = "1.53.3", default-features = false, features = ["net", "rt",
 tokio-util = { version = "0.7.19", default-features = false }
 tower = { version = "0.5.2", default-features = false, features = ["util"] }
 tower-http = { version = "0.6", default-features = false, features = ["compression-gzip"] }
-tracing = "0.1.41"
-tracing-subscriber = { version = "0.3.20", default-features = false, features = ["registry", "std"] }
 uuid = { version = "1.1", default-features = false }
 wslib-appliance-auth = { path = "../wslib-appliance-auth", version = "0.4", registry = "wired-square" }
 wslib-appliance-config = { path = "../wslib-appliance-config", version = "0.4", registry = "wired-square" }
@@ -56,7 +54,7 @@ wslib-http-scaffold = { path = "../wslib-http-scaffold", version = "0.2", regist
 wslib-secret = { path = "../wslib-secret", version = "0.1.1", registry = "wired-square" }
 wslib-service = { path = "../wslib-service", version = "0.3", registry = "wired-square" }
 wslib-tasks = { path = "../wslib-tasks", version = "0.3", registry = "wired-square" }
-wslib-telemetry = { path = "../wslib-telemetry", version = "0.1.9", registry = "wired-square", default-features = false, features = ["journald", "ring"] }
+wslib-telemetry = { path = "../wslib-telemetry", version = "0.1.12", registry = "wired-square", default-features = false, features = ["journald", "ring"] }
 wslib-tls = { path = "../wslib-tls", version = "0.4", registry = "wired-square" }
 
 [target.'cfg(windows)'.dependencies]
@@ -78,9 +76,11 @@ rustls-native-certs = "0.8.1"
 tempfile = "3.10.1"
 tokio = { version = "1.53.3", features = ["io-util", "macros", "rt-multi-thread", "test-util"] }
 tokio-rustls = { version = "0.26", default-features = false }
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.20", default-features = false, features = ["registry", "std"] }
 wslib-auth-passkey = { path = "../wslib-auth-passkey", version = "0.1.0", registry = "wired-square", features = ["testing"] }
 wslib-auth-totp = { path = "../wslib-auth-totp", version = "0.1.1", registry = "wired-square", features = ["codes"] }
-wslib-telemetry = { path = "../wslib-telemetry", version = "0.1.9", registry = "wired-square", default-features = false, features = ["test-support"] }
+wslib-telemetry = { path = "../wslib-telemetry", version = "0.1.12", registry = "wired-square", default-features = false, features = ["test-support"] }
 wslib-tls = { path = "../wslib-tls", version = "0.4", registry = "wired-square", features = ["testing"] }
 
 [target.'cfg(unix)'.dev-dependencies]

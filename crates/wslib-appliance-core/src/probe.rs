@@ -208,6 +208,7 @@ impl Probe {
             crate::logs(&[]),
             told.callback(),
         )
+        .without_os_store()
         .api(routes);
         let built = shape(chassis)
             .build(Backend {

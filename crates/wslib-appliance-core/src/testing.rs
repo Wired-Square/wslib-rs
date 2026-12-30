@@ -26,6 +26,7 @@ use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Stream, StreamExt};
 use tower::ServiceExt;
+use wslib_telemetry::WithSubscriber;
 
 use crate::notice::Notices;
 use crate::{ApplianceState, ControlRouter, Logs, Notice, Unclaimed};
@@ -150,10 +151,7 @@ impl Req {
 
         let answered = self.router.oneshot(request);
         match self.logs {
-            Some(logs) => {
-                use tracing::instrument::WithSubscriber;
-                answered.with_subscriber(logs.ring().subscriber()).await
-            }
+            Some(logs) => answered.with_subscriber(logs.ring().subscriber()).await,
             None => answered.await,
         }
         .expect("a router is infallible")
@@ -215,6 +213,13 @@ impl Told {
         std::mem::take(&mut *self.kept())
     }
 
+    #[doc(hidden)]
+    pub fn take_but_os_trust(&self) -> Vec<Notice> {
+        let mut told = self.take();
+        told.retain(|notice| !matches!(notice, Notice::OsTrustUnread(_)));
+        told
+    }
+
     fn kept(&self) -> MutexGuard<'_, Vec<Notice>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -223,7 +228,7 @@ impl Told {
 /// Run `body` with a capture layer installed for the duration.
 #[doc(hidden)]
 pub fn captured(logs: &Logs, body: impl FnOnce()) {
-    tracing::subscriber::with_default(logs.ring().subscriber(), body);
+    wslib_telemetry::with_default(logs.ring().subscriber(), body);
 }
 
 #[doc(hidden)]

@@ -50,6 +50,9 @@ let thumbprint = key.thumbprint(); // for key authorisations
   equal when their canonical forms are. `algorithm` is the one `alg` that
   suits it, and `subject_public_key_info` its DER, to compare with a CSR's
   key (§11.1).
+- **`base64url`**: `encode` and `decode`, unpadded, for the tokens and
+  digests ACME writes outside a JWS. `decode` accepts only what `encode`
+  writes.
 
 Not here: signing, JWE, compact serialisation, JWT claims, and HS256, so an
 external account binding's MAC is the caller's.

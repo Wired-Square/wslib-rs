@@ -2,6 +2,9 @@
 
 pub(crate) mod key;
 
+use rustls_pki_types::SubjectPublicKeyInfoDer;
+use rustls_pki_types::pem::PemObject;
+
 use crate::text::{first_of_each, tag_list, unwrap, version_value_fault};
 use crate::{FaultCode, Parsed, SyntaxFault, Tag};
 
@@ -64,6 +67,54 @@ impl Parsed<DkimKeyRecord> {
     /// record invalid (§3.2, §3.6.1).
     pub fn is_usable(&self) -> bool {
         self.faults.iter().all(|fault| fault.code.is_advisory())
+    }
+}
+
+/// The TXT value that publishes an RSA or Ed25519 public key, given as SubjectPublicKeyInfo DER.
+pub fn key_record(spki: &[u8]) -> Result<String, KeyRecordError> {
+    let (key_type, key) = if key::is_rsa_spki(spki) {
+        ("rsa", spki)
+    } else {
+        // RFC 8463 §4.2 publishes the bare key, where RSA publishes the whole SPKI.
+        let key = key::ed25519_key(spki).ok_or(KeyRecordError::UnsupportedKey)?;
+        ("ed25519", key)
+    };
+    Ok(format!(
+        "v=DKIM1; k={key_type}; p={}",
+        key::encode_base64(key)
+    ))
+}
+
+/// [`key_record`] for the first `PUBLIC KEY` section of a PEM document.
+pub fn key_record_from_pem(pem: &str) -> Result<String, KeyRecordError> {
+    let spki =
+        SubjectPublicKeyInfoDer::from_pem_slice(pem.as_bytes()).map_err(KeyRecordError::Pem)?;
+    key_record(&spki)
+}
+
+/// Why no key record could be written.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum KeyRecordError {
+    Pem(rustls_pki_types::pem::Error),
+    UnsupportedKey,
+}
+
+impl std::fmt::Display for KeyRecordError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Pem(_) => "no public key could be read from the PEM",
+            Self::UnsupportedKey => "the key is not an RSA or Ed25519 SubjectPublicKeyInfo",
+        })
+    }
+}
+
+impl std::error::Error for KeyRecordError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Pem(error) => Some(error),
+            Self::UnsupportedKey => None,
+        }
     }
 }
 

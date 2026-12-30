@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- `base64url` is public: `encode`, unpadded, and `decode`, which refuses
+  padding, any other alphabet and stray trailing bits.
+
 ## 0.1.0
 
 - `FlattenedJws::parse`: an ACME request body, refusing an unprotected

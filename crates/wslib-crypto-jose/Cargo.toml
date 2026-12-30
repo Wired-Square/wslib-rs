@@ -1,6 +1,6 @@
 [package]
 name = "wslib-crypto-jose"
-version = "0.1.0"
+version = "0.1.1"
 description = "JWS in flattened JSON as an ACME server receives it: protected header rules, public JWKs with RFC 7638 thumbprints, and verification through the caller's rustls CryptoProvider."
 readme = "README.md"
 edition.workspace = true

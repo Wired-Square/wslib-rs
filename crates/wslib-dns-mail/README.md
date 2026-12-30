@@ -42,7 +42,7 @@ still point into the original text.
 | ---------- | ------------------------------------------ | ----- |
 | `spf`      | RFC 7208                                   | Typed `Mechanism`s and qualifiers, `redirect=`/`exp=`, dual CIDR, the §7 macro grammar. Unknown modifiers are kept, not faulted. |
 | `dmarc`    | RFC 7489 and DMARCbis (`np`, `psd`, `t`)   | Literal values plus `effective_*` with the RFC defaults applied. The §6.6.3 fallback to `p=none` when `rua` is valid is `policy_treated_as_none()`. |
-| `dkim`     | RFC 6376 §3.6.1, RFC 8301, RFC 8463        | Case-sensitive tags. Decodes `p=` and reports `rsa_bits`. An empty `p=` means revoked. |
+| `dkim`     | RFC 6376 §3.6.1, RFC 8301, RFC 8463        | Case-sensitive tags. Decodes `p=` and reports `rsa_bits`. An empty `p=` means revoked. `key_record` and `key_record_from_pem` write the record for an RSA or Ed25519 public key. |
 | `bimi`     | draft-brand-indicators-for-message-identification | `l=` and `a=` must be `https:` or empty; an empty `l=` means declined. |
 | `mta_sts`  | RFC 8461                                   | The TXT record, and the policy file with `mx` pattern matching. |
 | `tls_rpt`  | RFC 8460                                   | `rua=` with `mailto:` and `https:` URIs. |

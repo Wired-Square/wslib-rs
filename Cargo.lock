@@ -8286,7 +8286,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "wslib-appliance-auth",
  "wslib-appliance-backup",
@@ -8302,7 +8302,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-auth"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -8325,7 +8325,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-backup"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "argon2",
  "axum",
@@ -8380,7 +8380,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "axum",
  "axum-server",
@@ -8430,7 +8430,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-https"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "axum",
  "chrono",
@@ -8459,7 +8459,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-server"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "axum",
  "chrono",
@@ -8483,7 +8483,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-service"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "axum",
  "libc",
@@ -8538,7 +8538,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-xtask"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "chrono",
  "clap",

@@ -208,7 +208,7 @@ async fn set_password(
     reached: Reached,
     Json(body): Json<PasswordReset>,
 ) -> Result<StatusCode, ApiError> {
-    refuse_if_your_own(&who, &id)?;
+    refuse_if_your_own(&app, &who, &id).await?;
     let store = store_for(&app, &who);
     store.writable(&id).await?;
     let hash = hash(body.password).await?;
@@ -228,17 +228,19 @@ async fn set_password(
 }
 
 /// Compared by account id, and audited.
-fn refuse_if_your_own(who: &Identity, id: &str) -> Result<(), ApiError> {
+async fn refuse_if_your_own(
+    app: &ApplianceState,
+    who: &Identity,
+    id: &str,
+) -> Result<(), ApiError> {
     if who.account_id() != Some(id) {
         return Ok(());
     }
-    tracing::warn!(
-        name: "audit",
-        actor = who.actor(),
-        actor_id = id,
-        user_id = id,
-        "password reset refused: aimed at the caller's own account"
-    );
+    audit!(
+        warn: app, who, "password reset refused: aimed at the caller's own account",
+        "user_id" => id,
+    )
+    .await;
     Err(ApiError::Forbidden(format!(
         "this route resets somebody else's password and asks for no proof, so it is not \
          the way to change your own. Use PUT /api{OWN_PASSWORD_ROUTE}, which asks for your \
@@ -1021,17 +1023,22 @@ mod tests {
     }
 
     /// A resolver backend mounts no users routes, so the guard is tested alone.
-    #[test]
-    fn a_resolvers_account_with_a_store_id_cannot_reset_its_own_password() {
+    #[tokio::test]
+    async fn a_resolvers_account_with_a_store_id_cannot_reset_its_own_password() {
+        let app = Harness::new().await;
         let who = Identity::Resolved(crate::Principal {
             id: "an-id".to_string(),
             username: "console-admin".to_string(),
             role: Role::Admin,
             reauthenticated_at: None,
         });
-        let refused = refuse_if_your_own(&who, "an-id").expect_err("its own account");
+        let refused = refuse_if_your_own(app.state(), &who, "an-id")
+            .await
+            .expect_err("its own account");
         assert!(matches!(refused, ApiError::Forbidden(_)), "{refused:?}");
-        refuse_if_your_own(&who, "another-id").expect("somebody else's");
+        refuse_if_your_own(app.state(), &who, "another-id")
+            .await
+            .expect("somebody else's");
     }
 
     #[tokio::test]

@@ -15,7 +15,7 @@ use serde::Deserialize;
 pub const RENDERS_FOR: [(&str, &str); 3] = [
     ("wslib-appliance-config", "0.3.0"),
     ("wslib-appliance-store", "0.3.0"),
-    ("wslib-appliance-server", "0.4.0"),
+    ("wslib-appliance-server", "0.5.0"),
 ];
 
 const FORBIDDEN_NAMES: &str = "scripts/forbidden-names.txt";

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+
+- **Breaking:** on wslib-appliance-core 0.5.0. `audit!(warn: ..)` writes a
+  refusal of the product's own.
+- `serve_local` waits, within its grace period, for work that outlives its
+  request, such as a restore or a refusal's audit row, as the other backends
+  do.
+
 ## 0.4.0
 
 - **Breaking:** on wslib-service 0.3. `daemon` no longer logs or prints how

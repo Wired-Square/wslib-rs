@@ -62,10 +62,11 @@ async fn sign_in(
     Json(body): Json<wslib_appliance_types::session::SignIn>,
 ) -> Result<Response, ApiError> {
     let proof = Proof::begin();
-    let account =
-        wslib_appliance_auth::authenticate(&app.store, &body.username, body.password.expose())
-            .await?;
-    password_proved(&app, &sessions, account, proof).await
+    let password = body.password.expose();
+    match wslib_appliance_auth::authenticate(&app.store, &body.username, password).await {
+        Ok(account) => password_proved(&app, &sessions, account, proof).await,
+        Err(e) => Err(sign_in_failed(&app, e).await),
+    }
 }
 
 async fn console() -> Probe {
@@ -139,6 +140,22 @@ async fn a_consoles_own_sign_in_answers_a_session_or_a_second_step() {
     let signed_in = post_json(&probe, "/api/session/code", None, step).await;
     assert_eq!(signed_in.status(), StatusCode::OK);
     assert_eq!(signed_in.headers()["set-cookie"], format!("console={id}"));
+}
+
+#[tokio::test]
+async fn a_name_a_console_passed_unchecked_is_stored_escaped_and_cut() {
+    let long = "n".repeat(3000);
+    let cut = format!("{}… [truncated]", &long[..2048]);
+    for (tried, actor) in [("mallory\nroot", "mallory\\nroot"), (&long, &cut)] {
+        let probe = console().await;
+        let _logging = tracing::subscriber::set_default(probe.state.logs.ring().subscriber());
+        let sign_in = json!({ "username": tried, "password": PASSWORD });
+        let refused = post_json(&probe, "/api/session", None, sign_in).await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        let message = "sign-in refused: no such account";
+        let row = crate::testing::audit_row(probe.store(), message).await;
+        assert_eq!(row.actor, actor);
+    }
 }
 
 const AT_WEAKER_PARAMETERS: &str = "$argon2id$v=19$m=8192,t=1,p=1$+uybDU2NtBoGgAnkxKZNcw$\
@@ -567,8 +584,6 @@ async fn a_store_accounts_recent_sign_in_never_stands_in_for_its_proof() {
     let probe = console_proving().await;
     let id = account(&probe, "member").await;
     probe.store().set_role(&id, Role::Admin).await.unwrap();
-    let logs = crate::logs(&[]).ring().clone();
-    let _logging = tracing::subscriber::set_default(logs.subscriber());
     for path in ["/api/prove", "/api/prove-acting"] {
         for nothing in [json!({}), json!({ "password": "" })] {
             let refused = post_json(&probe, path, Some(&id), nothing).await;
@@ -581,9 +596,8 @@ async fn a_store_accounts_recent_sign_in_never_stands_in_for_its_proof() {
         let proved = post_json(&probe, path, Some(&id), json!({ "password": PASSWORD })).await;
         assert_eq!(proved.status(), StatusCode::OK, "{path}");
     }
-    let refusals = logs
-        .snapshot()
-        .records
+    let rows = probe.store().audit(100, None).await.unwrap().items;
+    let refusals = rows
         .iter()
         .filter(|r| r.message == "re-authentication refused: the password is wrong")
         .count();

@@ -34,13 +34,14 @@ async fn a_resolvers_account_without_a_recent_proof_is_refused_into_the_audit_lo
         .await;
     assert_eq!(row.actor, "console-admin");
     assert_eq!(row.level, "WARN");
-    let field = |name: &str| {
-        row.fields
-            .iter()
-            .find(|(field, _)| field == name)
-            .map(|(_, value)| value.as_str())
-    };
+    assert_eq!(row.target, "wslib_appliance_core::reauth");
     assert_eq!(row.actor_id.as_deref(), Some("console:7"));
-    assert_eq!(field("user_id"), Some("console:7"));
-    assert_eq!(field("what"), Some("factory reset"));
+    let field = |name: &str, value: &str| (name.to_string(), value.to_string());
+    assert_eq!(
+        row.fields,
+        [
+            field("user_id", "console:7"),
+            field("what", "factory reset")
+        ]
+    );
 }

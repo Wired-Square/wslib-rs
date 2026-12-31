@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- **Breaking:** `authenticate` and `Sessions::issue` return `SignInError`. Its
+  `Refused` reads as `AuthError::Refused` did and carries a `Refusal`: who was
+  tried, and why. Neither writes an `audit` event any more, so write that to
+  the audit log and answer the same thing whatever it says;
+  wslib-appliance-core's `sign_in_failed` does both. Every other error is
+  `SignInError::Failed`, with the `AuthError` as its `source()`.
+- `AuthError::Refused` comes from `Sessions::reauthenticated` alone.
+
 ## 0.3.0
 
 - On wslib-appliance-store 0.3 and wslib-appliance-types 0.2. No other change

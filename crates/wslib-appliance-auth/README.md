@@ -25,9 +25,11 @@ if totp_is_on {
 - **Passwords**: argon2id through `wslib-auth-password`. `authenticate` runs
   it on `spawn_blocking`, the dummy verification for an unknown name
   included; `hash_password` and `verify_password` block. An unknown name, a
-  wrong password and a disabled account are one `AuthError::Refused` at one
-  cost, each logged as an `audit` event. A hash at weaker parameters is
-  re-hashed at the next sign-in.
+  wrong password and a disabled account are one `SignInError::Refused` at one
+  cost. The `Refusal` it carries says which, and who was tried: write it to
+  the audit log and never answer it. `wslib-appliance-core`'s
+  `sign_in_failed` does both. A hash at weaker parameters is re-hashed at the
+  next sign-in.
 - **TOTP and recovery codes** through `wslib-auth-totp`. TOTP codes are
   matched one step either side of the box's clock; when the browser's clock
   is more than a minute from the box's, a confirmation is refused unchecked

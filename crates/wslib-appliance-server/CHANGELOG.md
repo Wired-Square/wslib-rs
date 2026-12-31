@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- **Breaking:** on wslib-appliance-core 0.5.0. A refused re-authentication is
+  written to the audit log directly, and no longer to the journal or the Logs
+  screen. `audit!(warn: ..)` writes a refusal of the product's own.
+
 ## 0.4.0
 
 - **Breaking:** on wslib-appliance-core 0.4.0. `main` prints the `Failure` its daemon

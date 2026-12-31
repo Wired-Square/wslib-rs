@@ -18,8 +18,9 @@ use crate::backend::{Callers, LogsRung};
 use crate::testing::Req;
 use crate::tls::Tls;
 use crate::{
-    AboveAdmin, Admin, ApiError, Backend, Chassis, ControlRouter, HostAdmin, Mount, Operator,
-    Principal, RequestBase, ResolveCaller, SessionAdmin, Unclaimed, Viewer, host_admin_only,
+    AboveAdmin, Admin, ApiError, ApplianceState, Backend, Chassis, ControlRouter, HostAdmin, Mount,
+    Operator, Principal, RequestBase, ResolveCaller, SessionAdmin, Unclaimed, Viewer,
+    host_admin_only,
 };
 
 /// The header [`StoreAccounts`] reads an account id from.
@@ -78,7 +79,7 @@ pub(crate) fn rung(role: Role) -> String {
 pub(crate) struct Probe {
     pub(crate) https: Router,
     pub(crate) control: ControlRouter,
-    store: Store,
+    pub(crate) state: ApplianceState,
     _dir: TempDir,
 }
 
@@ -222,13 +223,13 @@ impl Probe {
         Self {
             https: built.https.layer(axum::Extension(crate::ServingPort(PORT))),
             control: built.control,
-            store,
+            state: built.state,
             _dir: dir,
         }
     }
 
     pub(crate) fn store(&self) -> &Store {
-        &self.store
+        &self.state.store
     }
 
     /// The id of a new administrator's account on this box.
@@ -238,7 +239,7 @@ impl Probe {
 
     /// [`admin_token`](Self::admin_token), for an account named and ranked `role`.
     pub(crate) async fn token(&self, role: Role) -> String {
-        self.store
+        self.store()
             .create_user(role.as_str(), "unverified", role)
             .await
             .expect("an account")

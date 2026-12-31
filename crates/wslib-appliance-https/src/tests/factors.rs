@@ -14,9 +14,9 @@ use crate::testing::{Harness, Req, SoftPasskey, body_json};
 
 const PORT: u16 = 8443;
 const HOST: &str = "box.local:8443";
-const ORIGIN: &str = "https://box.local:8443";
+pub(super) const ORIGIN: &str = "https://box.local:8443";
 
-async fn harness() -> Harness {
+pub(super) async fn harness() -> Harness {
     let app = Harness::new().await;
     app.serving_on(PORT);
     app
@@ -30,12 +30,12 @@ fn millis(at: SystemTime) -> u64 {
     at.duration_since(UNIX_EPOCH).unwrap().as_millis() as u64
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     millis(SystemTime::now())
 }
 
 /// The code an authenticator shows `ahead` seconds from now.
-fn code_at(secret: &str, ahead: u64) -> String {
+pub(super) fn code_at(secret: &str, ahead: u64) -> String {
     wslib_auth_totp::Key::from_base32(secret)
         .expect("a key")
         .code_at(SystemTime::now() + Duration::from_secs(ahead))
@@ -43,7 +43,7 @@ fn code_at(secret: &str, ahead: u64) -> String {
 
 /// `username`, signed in with TOTP turned on: its session, its key and its
 /// recovery codes. The key's next code is [`code_at`] 30 seconds ahead.
-async fn with_totp(app: &Harness, username: &str) -> (String, String, Vec<String>) {
+pub(super) async fn with_totp(app: &Harness, username: &str) -> (String, String, Vec<String>) {
     let token = app.signed_in(username, Role::Viewer).await;
     let enrolled = app
         .post("/api/session/totp")
@@ -73,7 +73,7 @@ async fn with_totp(app: &Harness, username: &str) -> (String, String, Vec<String
 }
 
 /// The waiting sign-in a right password answers for an account with TOTP on.
-async fn pending(app: &Harness, username: &str) -> String {
+pub(super) async fn pending(app: &Harness, username: &str) -> String {
     let response = app
         .post("/api/session")
         .json(json!({ "username": username, "password": Harness::PASSWORD }))
@@ -87,14 +87,19 @@ async fn pending(app: &Harness, username: &str) -> String {
         .to_string()
 }
 
-async fn code_step(app: &Harness, pending: &str, code: &str, browser_time: u64) -> Response {
+pub(super) async fn code_step(
+    app: &Harness,
+    pending: &str,
+    code: &str,
+    browser_time: u64,
+) -> Response {
     app.post("/api/session/code")
         .json(json!({ "pending": pending, "code": code, "browser_time": browser_time }))
         .send()
         .await
 }
 
-async fn recovery_step(app: &Harness, pending: &str, code: &str) -> Response {
+pub(super) async fn recovery_step(app: &Harness, pending: &str, code: &str) -> Response {
     app.post("/api/session/code")
         .json(json!({ "pending": pending, "code": code, "recovery": true, "browser_time": now() }))
         .send()
@@ -124,7 +129,7 @@ async fn no_row_carries(app: &Harness, secrets: &[&str]) {
     }
 }
 
-fn at_box(request: Req) -> Req {
+pub(super) fn at_box(request: Req) -> Req {
     request.header("host", HOST)
 }
 
@@ -138,7 +143,12 @@ async fn registration_options(app: &Harness, token: &str, proof: Value) -> Respo
 
 /// A passkey made for the account behind `token`, which has no TOTP, named
 /// `name`: its listing.
-async fn registered(app: &Harness, token: &str, passkey: &mut SoftPasskey, name: &str) -> Value {
+pub(super) async fn registered(
+    app: &Harness,
+    token: &str,
+    passkey: &mut SoftPasskey,
+    name: &str,
+) -> Value {
     registered_by(app, token, passkey, name, proof()).await
 }
 
@@ -163,7 +173,7 @@ async fn registered_by(
     body_json(made).await
 }
 
-async fn sign_in_options(app: &Harness) -> RequestOptions {
+pub(super) async fn sign_in_options(app: &Harness) -> RequestOptions {
     let options = at_box(app.post("/api/session/passkey/options"))
         .send()
         .await;

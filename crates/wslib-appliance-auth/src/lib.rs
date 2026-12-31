@@ -13,8 +13,8 @@
 //! block.
 //!
 //! An unknown username, a wrong password and a disabled account are one
-//! [`AuthError::Refused`]. Each is logged with its cause as a `tracing` event
-//! named `audit` whose `actor` is the username tried.
+//! [`SignInError::Refused`] to whoever is trying. The [`Refusal`] it carries
+//! says which, for the caller to write to its audit log.
 
 use std::time::Duration;
 
@@ -24,6 +24,7 @@ mod attempts;
 mod password;
 mod pending;
 mod recovery;
+mod refusal;
 mod session;
 mod totp;
 mod webauthn;
@@ -32,6 +33,7 @@ pub use attempts::CodeAttempts;
 pub use password::{authenticate, hash_password, is_reserved_username, verify_password};
 pub use pending::{Awaiting, Begun, Pending, PendingSignIns};
 pub use recovery::{issue_recovery_codes, use_recovery_code};
+pub use refusal::{Refusal, SignInError};
 pub use session::Sessions;
 pub use totp::{confirm_totp, enrol_totp, verify_totp};
 pub use webauthn::{
@@ -43,7 +45,8 @@ pub use wslib_auth::{Proof, SessionToken};
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AuthError {
-    /// **Every** sign-in refusal, whatever the cause.
+    /// A proof begun before the account's sessions were last ended; a refused
+    /// sign-in is a [`SignInError::Refused`].
     #[error("the username or password is incorrect")]
     Refused,
 

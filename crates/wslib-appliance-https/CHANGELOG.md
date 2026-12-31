@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+
+- **Breaking:** on wslib-appliance-core 0.5.0 and wslib-appliance-auth 0.4. A
+  route of the product's that calls `authenticate` answers its error through
+  `sign_in_failed`, exported here.
+- A refused sign-in, password change or password reset is written to the
+  audit log directly, and no longer to the journal or the Logs screen.
+
 ## 0.4.0
 
 - **Breaking:** on wslib-appliance-core 0.4.0. `main` prints the `Failure` its daemon

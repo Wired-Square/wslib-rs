@@ -76,7 +76,8 @@ pub use wslib_appliance_core::{
     LOCAL_ACTOR, Logs, Mount, Operator, Principal, ProductAbout, REAUTHENTICATION_WINDOW, Reached,
     Reconciled, RequestBase, ResolveCaller, ServeError, SessionAdmin, TaskTable, Unclaimed, Viewer,
     audit, boottime, box_id, clean_name, daemon, feed, host_admin_only, hostname, issue_session,
-    logs, reauthenticate, session_cookie, session_token_in, spawn_sweeper, sse, tls,
+    logs, reauthenticate, session_cookie, session_token_in, sign_in_failed, spawn_sweeper, sse,
+    tls,
 };
 
 #[doc(hidden)]

@@ -13,7 +13,7 @@ use wslib_appliance_types::User;
 use wslib_auth::{Proof, Session, SessionError, SessionToken, SqliteSessionStore, TableName};
 use wslib_secret::Secret;
 
-use crate::AuthError;
+use crate::{AuthError, Refusal, SignInError};
 
 const TABLE: TableName = TableName::new(wslib_appliance_store::SESSIONS_TABLE);
 const SECRETS_TABLE: TableName = TableName::new(wslib_appliance_store::SESSION_SECRETS_TABLE);
@@ -39,30 +39,27 @@ impl Sessions {
     }
 
     /// A session for `user`, whose credential check began at `proof` and read
-    /// `valid_from` as the account's cutoff; [`AuthError::Refused`], its row
-    /// ended, if once the row is in the account is disabled or its cutoff has
-    /// moved. Every revocation moves the cutoff and deletes the rows under the
-    /// write lock, so the insert is deleted by it or follows its commit.
+    /// `valid_from` as the account's cutoff; [`Refusal::Revoked`], for the
+    /// caller to audit, and its row ended, if once the row is in the account is
+    /// disabled or its cutoff has moved. Every revocation moves the cutoff and
+    /// deletes the rows under the write lock, so the insert is deleted by it or
+    /// follows its commit.
     pub async fn issue(
         &self,
         store: &Store,
         user: &User,
         valid_from: DateTime<Utc>,
         proof: Proof,
-    ) -> Result<SessionToken, AuthError> {
-        let (token, _) = self.0.issue(user.id.clone(), proof).await?;
-        let unrevoked = store.user_by_id(&user.id).await?.is_some_and(|account| {
+    ) -> Result<SessionToken, SignInError> {
+        let issued = self.0.issue(user.id.clone(), proof).await;
+        let (token, _) = issued.map_err(AuthError::from)?;
+        let account = store.user_by_id(&user.id).await.map_err(AuthError::from)?;
+        let unrevoked = account.is_some_and(|account| {
             account.user.enabled && account.sessions_valid_from == valid_from
         });
         if !unrevoked {
-            self.0.end(&token).await?;
-            tracing::warn!(
-                name: "audit",
-                actor = %user.username,
-                user_id = %user.id,
-                "sign-in refused: the account was revoked while it was checked"
-            );
-            return Err(AuthError::Refused);
+            self.end(&token).await?;
+            return Err(SignInError::Refused(Refusal::Revoked(user.clone())));
         }
         Ok(token)
     }
@@ -210,6 +207,10 @@ mod tests {
         matches!(resolved, Err(AuthError::NoSession))
     }
 
+    fn refused_as_revoked<T>(issued: &Result<T, SignInError>) -> bool {
+        matches!(issued, Err(SignInError::Refused(Refusal::Revoked(user))) if user.username == "admin")
+    }
+
     /// A session for `user`, as a sign-in that has just verified it issues one.
     async fn signed_in(sessions: &Sessions, store: &Store, user: &User) -> SessionToken {
         let read = valid_from(store, &user.id).await;
@@ -222,7 +223,7 @@ mod tests {
     /// A sign-in's issue held behind a revocation's write lock until it is
     /// blocked there, then the revocation committed: the issue's answer, on a
     /// file with more than one connection.
-    async fn issued_behind(revocation: &'static str) -> (TempDir, Store, Result<(), AuthError>) {
+    async fn issued_behind(revocation: &'static str) -> (TempDir, Store, Result<(), SignInError>) {
         let dir = TempDir::new().expect("temp dir");
         let store = Store::open(dir.path().join("appliance.db"), None)
             .await
@@ -266,7 +267,7 @@ mod tests {
             "UPDATE users SET password_hash = 'rotated', sessions_valid_from = ? WHERE id = ?",
         )
         .await;
-        assert!(matches!(issued, Err(AuthError::Refused)), "{issued:?}");
+        assert!(refused_as_revoked(&issued), "{issued:?}");
         assert_eq!(rows(&store).await, 0);
     }
 
@@ -275,7 +276,7 @@ mod tests {
         let (_dir, store, issued) =
             issued_behind("UPDATE users SET enabled = 0, sessions_valid_from = ? WHERE id = ?")
                 .await;
-        assert!(matches!(issued, Err(AuthError::Refused)), "{issued:?}");
+        assert!(refused_as_revoked(&issued), "{issued:?}");
         assert_eq!(rows(&store).await, 0, "nothing for a re-enable to revive");
     }
 
@@ -323,10 +324,7 @@ mod tests {
             }
             let issued = sessions.issue(&store, &created, read, proof).await;
 
-            assert!(
-                matches!(issued, Err(AuthError::Refused)),
-                "{revoke}: {issued:?}"
-            );
+            assert!(refused_as_revoked(&issued), "{revoke}: {issued:?}");
             assert_eq!(rows(&store).await, 0, "{revoke}");
         }
     }

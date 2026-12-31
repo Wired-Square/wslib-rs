@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
-use wslib_appliance_auth::{AuthError, Awaiting, Sessions};
+use wslib_appliance_auth::{AuthError, Awaiting, Refusal, Sessions, SignInError};
 use wslib_appliance_store::{Account, Store};
 use wslib_appliance_types::passkey::{
     AssertionCredential, CreationOptions, PasskeyHost, PasskeyRegistration, PasskeyRename,
@@ -77,10 +77,52 @@ pub async fn issue_session(
     valid_from: DateTime<Utc>,
     proof: Proof,
 ) -> Result<HeaderValue, ApiError> {
-    let token = Sessions::new(&app.store)
+    let issued = Sessions::new(&app.store)
         .issue(&app.store, user, valid_from, proof)
-        .await?;
-    Ok(session_cookie(app).set(&token))
+        .await;
+    match issued {
+        Ok(token) => Ok(session_cookie(app).set(&token)),
+        Err(e) => Err(sign_in_failed(app, e).await),
+    }
+}
+
+/// The answer to a sign-in that `wslib_appliance_auth::authenticate` or
+/// `Sessions::issue` failed. A refusal's reason goes to the audit log alone:
+/// every one of them is answered [`ApiError::Refused`].
+pub async fn sign_in_failed(app: &ApplianceState, e: SignInError) -> ApiError {
+    // The modules that refuse, which an audit log's reader filters on.
+    const PASSWORD: &str = "wslib_appliance_auth::password";
+    const SESSION: &str = "wslib_appliance_auth::session";
+
+    let refusal = match e {
+        SignInError::Refused(refusal) => refusal,
+        SignInError::Failed(e) => return e.into(),
+    };
+    let method = ("method", SignInMethod::Password.as_str());
+    let (tried, target, why, fields) = match &refusal {
+        Refusal::NoSuchAccount(tried) => (tried, PASSWORD, "no such account", vec![method]),
+        Refusal::WrongPassword(user) => (
+            &user.username,
+            PASSWORD,
+            "wrong password",
+            vec![("user_id", user.id.as_str()), method],
+        ),
+        Refusal::Disabled(user) => (
+            &user.username,
+            PASSWORD,
+            "the account is disabled",
+            vec![("user_id", user.id.as_str()), method],
+        ),
+        Refusal::Revoked(user) => (
+            &user.username,
+            SESSION,
+            "the account was revoked while it was checked",
+            vec![("user_id", user.id.as_str())],
+        ),
+    };
+    let message = format!("sign-in refused: {why}");
+    crate::__audit_refusal(app, &Tried(tried), target, message, &fields).await;
+    ApiError::Refused
 }
 
 /// The sessions of a backend whose resolver reports
@@ -156,20 +198,18 @@ pub async fn password_proved(
         .begin(&user.id, account.password_hash.expose(), awaiting)?;
     let method = SignInMethod::Password.as_str();
     if begun.others > 0 {
-        tracing::warn!(
-            name: "audit",
-            actor = %user.username,
-            user_id = %user.id,
-            method,
-            "password accepted while another sign-in waits for its {step}, a sign the \
-             password is known"
+        let message = format!(
+            "password accepted while another sign-in waits for its {step}, a sign the password \
+             is known"
         );
+        audit!(warn: app, &Tried(&user.username), message, "user_id" => &user.id, "method" => method)
+            .await;
     }
     let message = match awaiting {
         Awaiting::Code => "password accepted; waiting for a code",
         Awaiting::Enrolment => "password accepted; waiting for TOTP enrolment",
     };
-    audit!(app, &Tried(user), message, "user_id" => &user.id, "method" => method).await;
+    audit!(app, &Tried(&user.username), message, "user_id" => &user.id, "method" => method).await;
     let pending = begun.token;
     let next = match awaiting {
         Awaiting::Code => SecondStep::Code { pending },
@@ -211,7 +251,7 @@ async fn signed_in(
     Ok(cookie)
 }
 
-struct SignedIn<'a>(&'a User);
+pub(crate) struct SignedIn<'a>(pub(crate) &'a User);
 
 impl Actor for SignedIn<'_> {
     fn actor(&self) -> &str {
@@ -223,12 +263,12 @@ impl Actor for SignedIn<'_> {
     }
 }
 
-/// An account part way through signing in: no actor id, since who is typing is not yet known.
-struct Tried<'a>(&'a User);
+/// The name part way through signing in: no actor id, since who is typing is not yet known.
+struct Tried<'a>(&'a str);
 
 impl Actor for Tried<'_> {
     fn actor(&self) -> &str {
-        &self.0.username
+        self.0
     }
 }
 
@@ -258,7 +298,13 @@ fn no_browser_time() -> ApiError {
 }
 
 /// `signed_in` names the caller as the account too.
-fn code_refused(user: &User, during: &'static str, signed_in: bool, e: AuthError) -> ApiError {
+async fn code_refused(
+    app: &ApplianceState,
+    user: &User,
+    during: &'static str,
+    signed_in: bool,
+    e: AuthError,
+) -> ApiError {
     let why = match &e {
         AuthError::CodeRefused => "the code is wrong",
         AuthError::CodeUsed => "the code was already used",
@@ -266,20 +312,11 @@ fn code_refused(user: &User, during: &'static str, signed_in: bool, e: AuthError
         AuthError::TooManyCodes(_) => "too many wrong codes, so the password is likely known",
         _ => return e.into(),
     };
-    match signed_in {
-        true => tracing::warn!(
-            name: "audit",
-            actor = %user.username,
-            actor_id = %user.id,
-            user_id = %user.id,
-            "{during} refused: {why}"
-        ),
-        false => tracing::warn!(
-            name: "audit",
-            actor = %user.username,
-            user_id = %user.id,
-            "{during} refused: {why}"
-        ),
+    let message = format!("{during} refused: {why}");
+    if signed_in {
+        audit!(warn: app, &SignedIn(user), message, "user_id" => &user.id).await;
+    } else {
+        audit!(warn: app, &Tried(&user.username), message, "user_id" => &user.id).await;
     }
     e.into()
 }
@@ -307,7 +344,9 @@ async fn code_step<H: HostSessions>(
             checked,
         )
     };
-    checked.map_err(|e| code_refused(user, during, false, e))?;
+    if let Err(e) = checked {
+        return Err(code_refused(&app, user, during, false, e).await);
+    }
     pending.spend();
     session(&app, &sessions, account, proof, method, None).await
 }
@@ -353,7 +392,7 @@ async fn enrolment(
         waiting(&app, &body.pending, Awaiting::Enrolment).await?;
     let enrolment = wslib_appliance_auth::enrol_totp(&app.store, &user, &app.about.product).await?;
     audit!(
-        &app, &Tried(&user), "TOTP enrolment begun",
+        &app, &Tried(&user.username), "TOTP enrolment begun",
         "user_id" => &user.id, "method" => SignInMethod::Password.as_str(),
     )
     .await;
@@ -374,9 +413,10 @@ async fn enrolment_confirm<H: HostSessions>(
         let (code, at) = (body.code.expose(), browser_time(body.browser_time)?);
         wslib_appliance_auth::confirm_totp(&app.store, &app.codes, &user.id, code, at).await
     };
-    let recovery_codes = confirmed
-        .await
-        .map_err(|e| code_refused(user, during, false, e))?;
+    let recovery_codes = match confirmed.await {
+        Ok(codes) => codes,
+        Err(e) => return Err(code_refused(&app, user, during, false, e).await),
+    };
     pending.spend();
     audit!(&app, &SignedIn(user), "turned TOTP on").await;
     let method = SignInMethod::PasswordTotp;
@@ -438,13 +478,13 @@ async fn passkey_sign_in<H: HostSessions>(
             )
             .await
         }
-        Err(e) => Err(passkey_refused(&app.store, &credential, e).await),
+        Err(e) => Err(passkey_refused(&app, &credential, e).await),
     }
 }
 
 /// Audited under the account its unverified `userHandle` claims, or [`UNKNOWN_PASSKEY`].
 async fn passkey_refused(
-    store: &Store,
+    app: &ApplianceState,
     credential: &AssertionCredential,
     e: AuthError,
 ) -> ApiError {
@@ -456,24 +496,20 @@ async fn passkey_refused(
         _ => return e.into(),
     };
     let claimed = match wslib_appliance_auth::claimed_user_id(credential) {
-        Some(id) => store.user_by_id(&id).await.ok().flatten(),
+        Some(id) => app.store.user_by_id(&id).await.ok().flatten(),
         None => None,
     };
+    let message = format!("sign-in refused: {why}");
+    let method = SignInMethod::Passkey.as_str();
     match claimed.map(|account| account.user) {
-        Some(user) => tracing::warn!(
-            name: "audit",
-            actor = %user.username,
-            user_id = %user.id,
-            named_by = "an unverified user handle",
-            method = SignInMethod::Passkey.as_str(),
-            "sign-in refused: {why}"
-        ),
-        None => tracing::warn!(
-            name: "audit",
-            actor = UNKNOWN_PASSKEY,
-            method = SignInMethod::Passkey.as_str(),
-            "sign-in refused: {why}"
-        ),
+        Some(user) => {
+            audit!(
+                warn: app, &Tried(&user.username), message,
+                "user_id" => &user.id, "named_by" => "an unverified user handle", "method" => method,
+            )
+            .await;
+        }
+        None => audit!(warn: app, &Tried(UNKNOWN_PASSKEY), message, "method" => method).await,
     }
     e.into()
 }
@@ -554,12 +590,13 @@ async fn prove_factor_change(
         password,
         passkey: proof.passkey.clone(),
     };
-    let proved_here = |proved: Option<SignInMethod>| {
-        let refused = || wrong_password(&user.username, &user.id, what);
-        proved.map(SignInMethod::as_str).ok_or_else(refused)
+    let proved_here = async |proved: Option<SignInMethod>| match proved {
+        Some(method) => Ok(method.as_str()),
+        None => Err(wrong_password(app, &SignedIn(user), &user.id, what).await),
     };
     if !totp_on(&app.store, &user.id).await? {
-        return proved_here(reauthenticate(app, who, reached, again(proof.password), what).await?);
+        let proved = reauthenticate(app, who, reached, again(proof.password), what).await?;
+        return proved_here(proved).await;
     }
     let method = match (&proof.code, proof.recovery) {
         (Some(code), true) => {
@@ -569,17 +606,20 @@ async fn prove_factor_change(
                 &user.id,
                 code.expose(),
             );
-            used.await.map_err(|e| code_refused(user, what, true, e))?;
+            if let Err(e) = used.await {
+                return Err(code_refused(app, user, what, true, e).await);
+            }
             SignInMethod::RecoveryCode.as_str()
         }
         (Some(code), false) => {
             let millis = proof.browser_time.ok_or_else(no_browser_time)?;
-            let checked = totp(app, &user.id, code, millis).await;
-            checked.map_err(|e| code_refused(user, what, true, e))?;
+            if let Err(e) = totp(app, &user.id, code, millis).await {
+                return Err(code_refused(app, user, what, true, e).await);
+            }
             "totp"
         }
         (None, _) if proof.passkey.is_some() => {
-            return proved_here(reauthenticate(app, who, reached, again(None), what).await?);
+            return proved_here(reauthenticate(app, who, reached, again(None), what).await?).await;
         }
         (None, _) => {
             return Err(ApiError::ProofRefused(
@@ -619,9 +659,10 @@ async fn confirm(
         let (code, at) = (body.code.expose(), browser_time(body.browser_time)?);
         wslib_appliance_auth::confirm_totp(&app.store, &app.codes, &user.id, code, at).await
     };
-    let codes = confirmed
-        .await
-        .map_err(|e| code_refused(&user, "turning TOTP on", true, e))?;
+    let codes = match confirmed.await {
+        Ok(codes) => codes,
+        Err(e) => return Err(code_refused(&app, &user, "turning TOTP on", true, e).await),
+    };
     audit!(&app, &who, "turned TOTP on").await;
     Ok(Json(codes))
 }

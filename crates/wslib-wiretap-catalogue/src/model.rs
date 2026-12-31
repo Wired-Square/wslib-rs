@@ -136,6 +136,29 @@ pub struct Signal {
     /// Absent is "not said", and refuses a write as `false` does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writable: Option<bool>,
+    /// The `min` or `max` the file gives that is no number, so is not served;
+    /// `min` where both are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable_limit: Option<LimitKey>,
+}
+
+/// One end of a signal's range, by its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum LimitKey {
+    Min,
+    Max,
+}
+
+impl LimitKey {
+    /// The same spelling serde writes, and the file's key.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LimitKey::Min => "min",
+            LimitKey::Max => "max",
+        }
+    }
 }
 
 fn is_false(b: &bool) -> bool {

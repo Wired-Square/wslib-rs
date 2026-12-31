@@ -17,6 +17,8 @@ use crate::model::{Catalogue, Frame, Protocol};
 /// One Modbus write request: a step of a command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteRequest {
+    /// The file's own. An app whose device is at another address may replace it
+    /// where every frame it uses has the same one, and never with 0.
     pub device_address: u8,
     pub bank: WriteBank,
     /// The first address on the wire, from 0.
@@ -25,7 +27,8 @@ pub struct WriteRequest {
     pub values: Vec<u16>,
 }
 
-/// Why a command can't be sent. Steps count from 0, as the file's array does.
+/// Why a command can't be sent. Its text is its own layer only: the reason is in
+/// `source()`, and wslib-error's `Chain` prints the whole of it.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum PlanError {
@@ -35,9 +38,10 @@ pub enum PlanError {
     NoSteps(CommandName),
     #[error("{0} uses both max_output_power and max_output_percent")]
     WattsAndPercent(CommandName),
-    #[error("{command} can't be sent: step {step} is refused")]
+    #[error("{command} can't be sent: step {} is refused", step + 1)]
     Step {
         command: CommandName,
+        /// From 0, as in the file's array; the text counts from 1.
         step: usize,
         #[source]
         source: StepError,
@@ -55,6 +59,12 @@ pub enum PlanError {
 pub enum StepError {
     #[error("the step's frame can't be found")]
     Frame(#[source] ReferenceError),
+    #[error("the step's frame has device address 0, which writes to every device on a serial line")]
+    Broadcast,
+    #[error("the step's frame has no device address")]
+    NoDeviceAddress,
+    #[error("the step's frame is in no bank that can be written")]
+    NoWriteBank,
     #[error("the step writes nothing")]
     NoWrites,
     #[error(transparent)]
@@ -93,6 +103,10 @@ impl Error for RefusedWrite {
     }
 }
 
+pub(super) fn is_broadcast(frame: &Frame) -> bool {
+    frame.modbus_device_address == Some(0)
+}
+
 /// The one request `writes`, all to signals of `frame`, make.
 pub(super) fn join(
     frame: &Frame,
@@ -129,7 +143,7 @@ pub(super) fn join(
     let most = frame
         .modbus_register_type
         .and_then(|bank| bank.max_per_write())
-        .unwrap_or_default();
+        .ok_or(StepError::NoWriteBank)?;
     if words.len() > usize::from(most) {
         return Err(StepError::TooLong {
             bank,
@@ -138,7 +152,9 @@ pub(super) fn join(
         });
     }
     Ok(WriteRequest {
-        device_address: frame.modbus_device_address.unwrap_or_default(),
+        device_address: frame
+            .modbus_device_address
+            .ok_or(StepError::NoDeviceAddress)?,
         bank,
         start,
         values: words.into_values().map(|(value, _)| value).collect(),
@@ -158,6 +174,9 @@ fn resolve<'a>(
     let frame = catalogue
         .frame_by_key(Protocol::Modbus, key)
         .ok_or_else(|| StepError::Frame(ReferenceError::NoFrame(key.to_string())))?;
+    if is_broadcast(frame) {
+        return Err(StepError::Broadcast);
+    }
     let writes = step
         .writes
         .iter()
@@ -166,6 +185,9 @@ fn resolve<'a>(
             let sound = || {
                 let (frame, signal) =
                     find(catalogue, Some(key), signal).map_err(WriteError::Reference)?;
+                if let Some(key) = signal.unreadable_limit {
+                    return Err(WriteError::UnreadableLimit(key));
+                }
                 let source = Source::of(write)?;
                 let target = Target::new(catalogue, frame, signal)?;
                 match target.faults(Some(command), &source).into_iter().next() {

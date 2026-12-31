@@ -3,15 +3,15 @@
 
 use toml::{Table, Value};
 
+use super::validate::finding;
 use super::*;
 use crate::model::ValidationError;
 use crate::parse::get;
-use crate::validate::err;
 
 pub(crate) fn read_device(root: &Value, findings: &mut Vec<ValidationError>) -> Option<Device> {
     let value = get(root, "device")?;
     let Some(device) = value.as_table() else {
-        findings.push(err("device", "[device] must be a table"));
+        findings.push(finding("device", "Must be a table"));
         return None;
     };
     Some(Reader { findings }.device(device))
@@ -111,7 +111,7 @@ impl Reader<'_> {
         for name in t.keys().filter(|n| CapabilityName::parse(n).is_none()) {
             self.find(
                 &format!("device.capability.{name}"),
-                &format!("'{name}' is not a known capability, so it limits nothing"),
+                "Not a known capability, so it limits nothing",
             );
         }
         CapabilityName::ALL
@@ -181,7 +181,7 @@ impl Reader<'_> {
     }
 
     fn find(&mut self, field: &str, message: &str) {
-        self.findings.push(err(field, message));
+        self.findings.push(finding(field, message));
     }
 
     /// Reports `key` missing, unless what is there was already refused.
@@ -203,7 +203,7 @@ impl Reader<'_> {
         let value = t.get(key)?;
         let read = read(value);
         if read.is_none() {
-            self.find(&format!("{path}.{key}"), &format!("{key} must be {wants}"));
+            self.find(&format!("{path}.{key}"), &format!("Must be {wants}"));
         }
         read
     }

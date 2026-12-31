@@ -1,6 +1,9 @@
 //! `[device]` names the frames and signals of `[frame.modbus]`, so an op that
-//! renames one takes its references along. Keys and names are compared as the
+//! renames one takes its references along, and so does one that gives a number
+//! of a signal's enum another label. Keys, names and labels are compared as the
 //! parser compares them: exactly.
+
+use std::collections::BTreeMap;
 
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
@@ -29,6 +32,14 @@ struct Frame {
 struct Named {
     name: Option<String>,
     place: Place,
+    labels: BTreeMap<i64, String>,
+}
+
+/// What a signal was called, and is now.
+struct Change<'a> {
+    from: &'a str,
+    to: &'a str,
+    labels: Vec<(&'a str, &'a str)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -39,8 +50,8 @@ enum Place {
 }
 
 impl Renames {
-    /// `None` where `op` renames no Modbus frame or signal, or nothing refers
-    /// to one.
+    /// `None` where `op` renames no Modbus frame, signal or label, or nothing
+    /// refers to one.
     pub fn of(doc: &DocumentMut, op: &EditOp) -> Option<Self> {
         doc.get("device")?;
         let mut renames = Self {
@@ -136,12 +147,27 @@ impl Renames {
                 Some(_) => continue,
                 None => renamed_in_place(old, new),
             };
-            let signals: Vec<_> = signals
-                .into_iter()
-                .filter(|(from, to)| from != to && !new.has(from))
+            let changes: Vec<_> = old
+                .signals
+                .iter()
+                .filter_map(|signal| {
+                    let from = signal.name.as_deref()?;
+                    let old = old.only(from)?;
+                    let renamed = signals.iter().find(|(name, _)| *name == from);
+                    let to = renamed
+                        .filter(|_| !new.has(from))
+                        .map_or(from, |(_, to)| to);
+                    let new = new.only(to);
+                    Some(Change {
+                        from,
+                        to,
+                        labels: new.map(|new| relabelled(old, new)).unwrap_or_default(),
+                    })
+                })
+                .filter(|change| change.from != change.to || !change.labels.is_empty())
                 .collect();
-            if *key != old.key || !signals.is_empty() {
-                rewrite(doc, &old.key, key, &signals);
+            if *key != old.key || !changes.is_empty() {
+                rewrite(doc, &old.key, key, &changes);
             }
         }
     }
@@ -162,14 +188,40 @@ impl Frame {
         self.signals.iter().any(|s| s.name.as_deref() == Some(name))
     }
 
+    /// The one signal called `name`.
+    fn only(&self, name: &str) -> Option<&Named> {
+        only(
+            self.signals
+                .iter()
+                .filter(|s| s.name.as_deref() == Some(name)),
+        )
+    }
+
     /// The name of the one signal at `place`.
     fn name_at(&self, place: Place) -> Option<&str> {
-        let mut there = self.signals.iter().filter(|s| s.place == place);
-        match (there.next(), there.next()) {
-            (Some(only), None) => only.name.as_deref(),
-            _ => None,
-        }
+        only(self.signals.iter().filter(|s| s.place == place))?
+            .name
+            .as_deref()
     }
+}
+
+fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+    items.next().filter(|_| items.next().is_none())
+}
+
+/// Each label whose number has another now, so a command keeps sending that
+/// number. A label on two numbers names neither.
+fn relabelled<'a>(old: &'a Named, new: &'a Named) -> Vec<(&'a str, &'a str)> {
+    let names_one = |labels: &BTreeMap<i64, String>, label: &str| {
+        only(labels.values().filter(|l| *l == label)).is_some()
+    };
+    old.labels
+        .iter()
+        .filter_map(|(number, from)| Some((from.as_str(), new.labels.get(number)?.as_str())))
+        .filter(|(from, to)| {
+            from != to && names_one(&old.labels, from) && names_one(&new.labels, to)
+        })
+        .collect()
 }
 
 /// For an op that rewrites a frame's signals whole: a new name on the bits
@@ -213,6 +265,7 @@ fn signals(key: &str, frame: &Item) -> Vec<Named> {
             Named {
                 name: signal.and_then(name),
                 place: Place::Bits(bits("start_bit"), bits("bit_length")),
+                labels: signal.map(labels).unwrap_or_default(),
             }
         })
         .collect();
@@ -221,10 +274,20 @@ fn signals(key: &str, frame: &Item) -> Vec<Named> {
             vec![Named {
                 name: name(frame).or_else(|| Some(key.to_string())),
                 place: Place::WholeFrame,
+                labels: labels(frame),
             }]
         }
         _ => listed,
     }
+}
+
+fn labels(signal: &dyn TableLike) -> BTreeMap<i64, String> {
+    let table = signal.get("enum").and_then(Item::as_table_like);
+    table
+        .into_iter()
+        .flat_map(|labels| labels.iter())
+        .filter_map(|(number, label)| Some((number.parse().ok()?, label.as_str()?.to_string())))
+        .collect()
 }
 
 /// The entries of an array of tables in either form, `None` for one that is no
@@ -259,9 +322,9 @@ fn children(table: Option<&mut Item>) -> impl Iterator<Item = &mut dyn TableLike
         .filter_map(|(_, item)| item.as_table_like_mut())
 }
 
-/// Moves every reference to frame `from` to frame `to`, and to its `signals`
-/// from their old names to their new.
-fn rewrite(doc: &mut DocumentMut, from: &str, to: &str, signals: &[(&str, &str)]) {
+/// Moves every reference to frame `from` to frame `to`, and to its signals and
+/// their labels by `changes`.
+fn rewrite(doc: &mut DocumentMut, from: &str, to: &str, changes: &[Change]) {
     let Some(device) = doc
         .as_table_mut()
         .get_mut("device")
@@ -278,21 +341,27 @@ fn rewrite(doc: &mut DocumentMut, from: &str, to: &str, signals: &[(&str, &str)]
     };
     let rename_signal = |table: &mut dyn TableLike| {
         let name = table.get("signal").and_then(Item::as_str);
-        if let Some((_, new)) = signals.iter().find(|(old, _)| name == Some(old)) {
-            write_field(table, "signal", val(*new));
+        let change = changes.iter().find(|change| name == Some(change.from))?;
+        write_field(table, "signal", val(change.to));
+        Some(change)
+    };
+    let relabel = |table: &mut dyn TableLike, key: &str, change: &Change| {
+        let label = table.get(key).and_then(Item::as_str);
+        if let Some((_, new)) = change.labels.iter().find(|(old, _)| label == Some(old)) {
+            write_field(table, key, val(*new));
         }
     };
-    let reference = |table: &mut dyn TableLike| {
-        if in_frame(table) {
-            rename_signal(table);
-        }
-    };
+    let reference =
+        |table: &mut dyn TableLike| in_frame(table).then(|| rename_signal(table)).flatten();
 
-    if let Some(identify) = device.get_mut("identify").and_then(Item::as_table_like_mut) {
-        reference(identify);
+    let identify = device.get_mut("identify").and_then(Item::as_table_like_mut);
+    if let Some(change) = identify.and_then(reference) {
+        children(device.get_mut("model")).for_each(|model| relabel(model, "identify", change));
     }
     for part in ["battery", "capability"] {
-        children(device.get_mut(part)).for_each(reference);
+        children(device.get_mut(part)).for_each(|table| {
+            reference(table);
+        });
     }
     for input in tables_mut(device.get_mut("solar")) {
         for (_, reading) in input.iter_mut() {
@@ -304,9 +373,11 @@ fn rewrite(doc: &mut DocumentMut, from: &str, to: &str, signals: &[(&str, &str)]
     for command in children(device.get_mut("command")) {
         for step in tables_mut(command.get_mut("step")) {
             if in_frame(step) {
-                tables_mut(step.get_mut("write"))
-                    .into_iter()
-                    .for_each(rename_signal);
+                for write in tables_mut(step.get_mut("write")) {
+                    if let Some(change) = rename_signal(write) {
+                        relabel(write, "value", change);
+                    }
+                }
             }
         }
     }

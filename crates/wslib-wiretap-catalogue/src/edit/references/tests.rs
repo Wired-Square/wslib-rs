@@ -299,9 +299,9 @@ fn a_deleted_frame_or_signal_keeps_its_references_for_validate_to_report() {
         "value": { "signals": [{ "name": "New", "start_bit": 64, "bit_length": 16 }] }
     });
     for (op, message) in [
-        (frame, "there is no [frame.modbus.out]"),
-        (signal, "frame 'out' has no signal 'A'"),
-        (replaced, "frame 'out' has no signal 'A'"),
+        (frame, "There is no [frame.modbus.out]"),
+        (signal, "Frame 'out' has no signal 'A'"),
+        (replaced, "Frame 'out' has no signal 'A'"),
     ] {
         stays(std::slice::from_ref(&op));
         let findings = validate(&apply(FILE, &[op]));
@@ -323,6 +323,231 @@ fn an_added_signal_or_frame_takes_no_references() {
         }),
         json!({ "op": "AddFrame", "protocol": "modbus", "key": "new", "frame": {} }),
     ]);
+}
+
+mod labels {
+    use super::*;
+    use crate::Catalogue;
+    use crate::device::{CommandName, IdentifyValue};
+
+    const MODES: &str = r#"[meta]
+name = "x"
+
+[device.identify]
+frame = "id"
+signal = "Model"
+
+[device.model]
+S = { identify = "Small" } # the little one
+L = { identify = 2 }
+
+[device.command.self_consume]
+step = [{ frame = "out", write = [{ signal = "Mode", value = "Auto" }] }]
+
+[[ device.command.preserve.step ]]
+frame = "out"
+
+[[ device.command.preserve.step.write ]]
+signal = "Mode"
+value = "Hold" # still
+
+[[ device.command.preserve.step ]]
+frame = "other"
+write = [{ signal = "Mode", value = "Hold" }]
+
+[frame.modbus.id]
+register_number = 1
+signals = [{ name = "Model", start_bit = 0, bit_length = 16, format = "enum", enum = { 1 = "Small", 2 = "Large" } }]
+
+[frame.modbus.out]
+register_number = 100
+signals = [{ name = "Mode", start_bit = 0, bit_length = 16, format = "enum", enum = { 0 = "Auto", 2 = "Hold" }, writable = true }]
+
+[frame.modbus.other]
+register_number = 200
+signals = [{ name = "Mode", start_bit = 0, bit_length = 16, format = "enum", enum = { 7 = "Hold" }, writable = true }]
+"#;
+
+    /// What each command sends, planned for the small model.
+    #[track_caller]
+    fn sent(text: &str) -> Vec<Vec<u16>> {
+        assert_eq!(validate(text), [], "{text}");
+        let small = Catalogue::parse(text)
+            .unwrap()
+            .identify(&IdentifyValue::Number(1))
+            .unwrap();
+        assert_eq!(small.model(), "S");
+        [CommandName::SelfConsume, CommandName::Preserve]
+            .into_iter()
+            .flat_map(|command| small.plan(command, &Default::default()).unwrap())
+            .map(|request| request.values)
+            .collect()
+    }
+
+    fn mode(labels: Json) -> Json {
+        json!({
+            "name": "Mode", "start_bit": 0, "bit_length": 16, "format": "enum",
+            "enum": labels, "writable": true
+        })
+    }
+
+    /// Every op that can put `signal` where the first signal of `frame` is.
+    fn relabels(frame: &str, signal: &Json) -> Vec<Json> {
+        let owner = ["frame", "modbus", frame];
+        let whole = json!({ "signals": [signal] });
+        vec![
+            json!({ "op": "UpsertSignal", "ownerPath": owner, "index": 0, "signal": {
+                "name": signal["name"], "startBit": 0, "bitLength": 16, "format": "enum",
+                "enum": signal["enum"], "writable": signal["writable"]
+            }}),
+            json!({
+                "op": "UpsertArrayItem", "arrayPath": ["frame", "modbus", frame, "signals"],
+                "index": 0, "value": signal
+            }),
+            json!({ "op": "SetTable", "path": owner, "value": whole }),
+            json!({ "op": "UpsertFrame", "protocol": "modbus", "key": frame, "value": whole }),
+            json!({
+                "op": "RenameKey", "parentPath": ["frame", "modbus"], "old": frame, "new": frame,
+                "setValue": whole
+            }),
+        ]
+    }
+
+    fn device_text(text: &str) -> &str {
+        &text[..text.find("[frame.").unwrap()]
+    }
+
+    #[test]
+    fn a_new_label_on_the_same_number_is_followed_and_sends_the_same() {
+        for op in relabels("out", &mode(json!({ "0": "Normal", "2": "Idle" }))) {
+            let after = apply(MODES, &[op]);
+            let wanted = MODES.replacen("\"Auto\"", "\"Normal\"", 1).replacen(
+                "\"Hold\" # still",
+                "\"Idle\" # still",
+                1,
+            );
+            assert_eq!(device_text(&after), device_text(&wanted));
+            assert_eq!(sent(&after), sent(MODES));
+        }
+    }
+
+    #[test]
+    fn labels_that_shift_or_swap_are_followed_at_once() {
+        for (auto, hold) in [("Hold", "Idle"), ("Hold", "Auto"), ("Idle", "Auto")] {
+            for op in relabels("out", &mode(json!({ "0": auto, "2": hold }))) {
+                let after = apply(MODES, &[op]);
+                let wanted = MODES
+                    .replacen("\"Hold\" # still", &format!("\"{hold}\" # still"), 1)
+                    .replacen("value = \"Auto\" }]", &format!("value = \"{auto}\" }}]"), 1);
+                assert_eq!(device_text(&after), device_text(&wanted));
+                assert_eq!(sent(&after), sent(MODES));
+            }
+        }
+    }
+
+    #[test]
+    fn no_relabelling_that_keeps_every_number_and_unique_labels_changes_what_is_sent() {
+        let three = MODES
+            .replace("2 = \"Hold\" }", "2 = \"Hold\", 5 = \"Off\" }")
+            .replace(
+                "frame = \"other\"\nwrite = [{ signal = \"Mode\", value = \"Hold\" }]",
+                "frame = \"out\"\nwrite = [{ signal = \"Mode\", value = \"Off\" }]",
+            );
+        assert_eq!(sent(&three), [[0], [2], [5]]);
+        let names = ["Auto", "Hold", "Off", "Idle", "Normal"];
+        let mut tried = 0;
+        for a in names {
+            for b in names.into_iter().filter(|b| *b != a) {
+                for c in names.into_iter().filter(|c| *c != a && *c != b) {
+                    for op in relabels("out", &mode(json!({ "0": a, "2": b, "5": c }))) {
+                        let after = apply(&three, &[op]);
+                        assert_eq!(sent(&after), sent(&three), "{a}, {b}, {c}");
+                    }
+                    tried += 1;
+                }
+            }
+        }
+        assert_eq!(tried, 60);
+    }
+
+    #[test]
+    fn a_models_identify_name_follows_a_swap() {
+        let model = json!({
+            "name": "Model", "start_bit": 0, "bit_length": 16, "format": "enum",
+            "enum": { "1": "Large", "2": "Small" }
+        });
+        for op in relabels("id", &model) {
+            assert_eq!(sent(&apply(MODES, &[op])), sent(MODES));
+        }
+    }
+
+    #[test]
+    fn a_models_identify_name_follows_the_identify_signals_label() {
+        let model = json!({
+            "name": "Model", "start_bit": 0, "bit_length": 16, "format": "enum",
+            "enum": { "1": "SH5", "2": "Large" }
+        });
+        for op in relabels("id", &model) {
+            let after = apply(MODES, &[op]);
+            let wanted = MODES.replacen("\"Small\"", "\"SH5\"", 1);
+            assert_eq!(device_text(&after), device_text(&wanted));
+            assert_eq!(sent(&after), sent(MODES));
+        }
+    }
+
+    #[test]
+    fn a_signal_renamed_and_relabelled_in_one_op_is_followed_in_both() {
+        let mut signal = mode(json!({ "0": "Normal", "2": "Hold" }));
+        signal["name"] = "EMS".into();
+        for op in relabels("out", &signal) {
+            let after = apply(MODES, &[op]);
+            let step = &device(&after)["command"]["self_consume"]["step"][0];
+            assert_eq!(
+                step["write"][0],
+                json!({ "signal": "EMS", "value": "Normal" })
+            );
+            assert_eq!(sent(&after), sent(MODES));
+        }
+    }
+
+    #[test]
+    fn a_label_whose_number_is_gone_or_has_one_on_two_numbers_changes_nothing() {
+        for labels in [
+            json!({ "1": "Auto", "2": "Hold" }),
+            json!({ "2": "Hold" }),
+            json!({ "0": "Normal", "1": "Normal", "2": "Hold" }),
+        ] {
+            for op in relabels("out", &mode(labels)) {
+                assert_eq!(device(&apply(MODES, &[op])), device(MODES));
+            }
+        }
+    }
+
+    #[test]
+    fn a_label_on_two_numbers_before_is_not_followed() {
+        let twice = MODES.replace("0 = \"Auto\"", "0 = \"Auto\", 1 = \"Auto\"");
+        for op in relabels(
+            "out",
+            &mode(json!({ "0": "Normal", "1": "Idle", "2": "Hold" })),
+        ) {
+            assert_eq!(device(&apply(&twice, &[op])), device(&twice));
+        }
+    }
+
+    #[test]
+    fn the_enum_of_a_frame_that_is_its_own_signal_is_followed() {
+        let own = MODES.replace(
+            "register_number = 100\nsignals = [{ name = \"Mode\", start_bit = 0, bit_length = 16, format = \"enum\", enum = { 0 = \"Auto\", 2 = \"Hold\" }, writable = true }]",
+            "register_number = 100\nname = \"Mode\"\nformat = \"enum\"\nenum = { 0 = \"Auto\", 2 = \"Hold\" }\nwritable = true",
+        );
+        let set = json!({
+            "op": "SetTable", "path": ["frame", "modbus", "out", "enum"], "value": { "0": "Normal" }
+        });
+        let after = apply(&own, &[set]);
+        let step = &device(&after)["command"]["self_consume"]["step"][0];
+        assert_eq!(step["write"][0]["value"], "Normal");
+        assert_eq!(sent(&after), sent(&own));
+    }
 }
 
 #[test]

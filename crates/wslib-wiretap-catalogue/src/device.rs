@@ -19,10 +19,15 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use identify::{IdentifiedDevice, IdentifyError};
-pub use names::{AmountUnit, COMMANDS, CapabilityName, CommandInfo, CommandName, FromName};
+pub use names::{
+    AmountUnit, CAPABILITIES, COMMANDS, CapabilityInfo, CapabilityName, CommandInfo, CommandName,
+    FROM_NAMES, FromInfo, FromName,
+};
 pub use plan::{PlanError, RefusedWrite, StepError, WriteRequest};
 pub(crate) use read::read_device;
-pub use signal::{AmountLimits, Capability, CapabilityError, ReferenceError, WriteError};
+pub use signal::{
+    AmountLimits, Capability, CapabilityError, CapabilitySignal, ReferenceError, WriteError,
+};
 pub use validate::notes;
 pub(crate) use validate::validate_device;
 

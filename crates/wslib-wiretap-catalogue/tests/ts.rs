@@ -5,15 +5,16 @@
 use ts_rs::{Config, TS};
 use wslib_modbus::{LengthRule, ModbusSignal, ModbusWrite, Selector, VendorLen};
 use wslib_wiretap_catalogue::device::{
-    AmountUnit, CapabilityName, CapabilitySource, CommandInfo, CommandName, CommandStep,
-    CommandWrite, Device, DeviceCommand, DeviceLimits, DeviceModbus, DeviceModel, DeviceReadings,
-    FlowDirection, FromName, IdentifyValue, SignalRef, TriedOn, WriteValue,
+    AmountUnit, CapabilityInfo, CapabilityName, CapabilitySource, CommandInfo, CommandName,
+    CommandStep, CommandWrite, Device, DeviceCommand, DeviceLimits, DeviceModbus, DeviceModel,
+    DeviceReadings, FlowDirection, FromInfo, FromName, IdentifyValue, SignalRef, TriedOn,
+    WriteValue,
 };
 use wslib_wiretap_catalogue::model::{
     CanConfig, Catalogue, ChecksumParameters, Confidence, DisplayHint, EffectiveDefaults, Frame,
     FrameChecksum, FrameTunnel, FunctionCode, HeaderField, HeaderFieldPosition,
-    IsoTpTunnelAddressing, IsoTpTunnelPayload, Meta, ModbusConfig, Mux, MuxCase, NodeDef, Protocol,
-    RegisterType, SerialConfig, Signal, SignalFormat, TunnelProtocol, ValidationError,
+    IsoTpTunnelAddressing, IsoTpTunnelPayload, LimitKey, Meta, ModbusConfig, Mux, MuxCase, NodeDef,
+    Protocol, RegisterType, SerialConfig, Signal, SignalFormat, TunnelProtocol, ValidationError,
 };
 use wslib_wiretap_catalogue::summary::{CaseRow, CatalogueSummary, FrameRow, MuxRow};
 use wslib_wiretap_catalogue::validate::{ChecksumInput, ExistingFrame, FrameInput, SignalInput};
@@ -143,8 +144,10 @@ fn the_resolved_model_is_served_camel_case() {
          max?: number | null, format?: SignalFormat | null, enum?: { [key in string]: string } | null, \
          confidence?: Confidence | null, display?: DisplayHint | null, \
          notes?: Array<string>, inherited?: boolean, modbusRegister?: number | null, \
-         modbusRegisterCount?: number | null, writable?: boolean | null, };"
+         modbusRegisterCount?: number | null, writable?: boolean | null, \
+         unreadableLimit?: LimitKey | null, };"
     );
+    assert_eq!(decl::<LimitKey>(), "type LimitKey = \"min\" | \"max\";");
     assert_eq!(
         decl::<MuxCase>(),
         "type MuxCase = { signals: Array<Signal>, mux?: Mux | null, notes?: Array<string>, };"
@@ -277,6 +280,14 @@ fn a_device_is_served_camel_case_with_its_names_as_the_file_has_them() {
     assert_eq!(
         decl::<CommandInfo>(),
         "type CommandInfo = { name: CommandName, description: string, takes: Array<FromName>, };"
+    );
+    assert_eq!(
+        decl::<FromInfo>(),
+        "type FromInfo = { name: FromName, description: string, unit?: AmountUnit, };"
+    );
+    assert_eq!(
+        decl::<CapabilityInfo>(),
+        "type CapabilityInfo = { name: CapabilityName, description: string, unit: AmountUnit, };"
     );
     assert_eq!(
         decl::<CapabilityName>(),

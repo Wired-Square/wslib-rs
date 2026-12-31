@@ -188,7 +188,7 @@ pub(super) fn set_solar(
             ("positive", Field::Absent),
         ]
     });
-    set_listed(doc, "solar", index, record)
+    set_listed(doc, "solar", "solar input", index, record)
 }
 
 pub(super) fn set_tried_on(
@@ -197,7 +197,7 @@ pub(super) fn set_tried_on(
     entry: Option<&TriedOn>,
 ) -> Result<(), String> {
     let record = entry.map(|e| vec![("model", exact(&e.model)), ("firmware", exact(&e.firmware))]);
-    set_listed(doc, "tried_on", index, record)
+    set_listed(doc, "tried_on", "tried_on entry", index, record)
 }
 
 pub(super) fn set_capability(
@@ -345,10 +345,14 @@ fn rename_key(table: &mut Item, from: &str, to: &str) {
     }
 }
 
-fn in_range(list: &List, key: &str, index: usize) -> Result<(), String> {
+/// `what` one entry is called; the message counts entries from 1.
+fn in_range(list: &List, what: &str, index: usize) -> Result<(), String> {
     match list.entries.len() {
         len if index < len => Ok(()),
-        len => Err(format!("there is no {key} {index}; there are {len}")),
+        len => Err(format!(
+            "there is no {what} {}; there are {len}",
+            index.saturating_add(1)
+        )),
     }
 }
 
@@ -356,12 +360,12 @@ fn in_range(list: &List, key: &str, index: usize) -> Result<(), String> {
 /// `edit`.
 fn set_entry(
     list: &mut List,
-    key: &str,
+    what: &str,
     index: Option<usize>,
     edit: Option<impl FnOnce(&mut Item) -> Result<(), String>>,
 ) -> Result<(), String> {
     if let Some(index) = index {
-        in_range(list, key, index)?;
+        in_range(list, what, index)?;
     }
     match (index, edit) {
         (Some(index), Some(edit)) => edit(list.entries[index].table()),
@@ -375,13 +379,14 @@ fn set_entry(
             list.entries.push(entry);
             Ok(())
         }
-        (None, None) => Err(format!("removing a {key} needs its index")),
+        (None, None) => Err(format!("removing a {what} needs its index")),
     }
 }
 
 fn set_listed(
     doc: &mut DocumentMut,
     key: &str,
+    what: &str,
     index: Option<usize>,
     record: Option<Record>,
 ) -> Result<(), String> {
@@ -392,7 +397,7 @@ fn set_listed(
                 Ok(())
             }
         });
-        set_entry(list, key, index, edit)
+        set_entry(list, what, index, edit)
     })
 }
 

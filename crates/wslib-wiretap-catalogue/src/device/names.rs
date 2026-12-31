@@ -3,8 +3,12 @@
 use serde::{Deserialize, Serialize};
 use wslib_quantity::Unit;
 
+/// Each variant's one doc line is also its description as data.
 macro_rules! file_names {
-    ($(#[$meta:meta])* $name:ident { $($(#[$doc:meta])* $variant:ident = $text:literal,)* }) => {
+    (
+        $(#[$meta:meta])* $name:ident { $(#[doc = $doc:literal] $variant:ident = $text:literal,)* }
+        $(#[$list_meta:meta])* $list:ident: $info:ident
+    ) => {
         $(#[$meta])*
         #[derive(
             Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -13,11 +17,20 @@ macro_rules! file_names {
         #[serde(rename_all = "snake_case")]
         #[non_exhaustive]
         pub enum $name {
-            $($(#[$doc])* $variant,)*
+            $(#[doc = $doc] $variant,)*
         }
 
+        $(#[$list_meta])*
+        pub const $list: &[$info] = &[$($info::of($name::$variant)),*];
+
         impl $name {
-            pub const ALL: &[Self] = &[$(Self::$variant),*];
+            pub(crate) const ALL: &[Self] = &[$(Self::$variant),*];
+
+            const fn description(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $doc.trim_ascii(),)*
+                }
+            }
 
             /// As the file spells it.
             pub fn as_str(self) -> &'static str {
@@ -42,19 +55,28 @@ macro_rules! file_names {
 file_names! {
     /// A command the library knows; [`COMMANDS`] describes each.
     CommandName {
+        /// Charge the battery at a given rate.
         Charge = "charge",
+        /// Discharge the battery at a given rate, the building first.
         Discharge = "discharge",
+        /// Store spare solar, and supply the building before buying.
         SelfConsume = "self_consume",
+        /// Let the battery charge, but never discharge.
         ChargeOnly = "charge_only",
+        /// Neither charge nor discharge the battery, to keep what it holds.
         Preserve = "preserve",
+        /// Hold the panels to the most they may make.
         LimitSolar = "limit_solar",
+        /// Hold the inverter to the most it may put out.
         LimitOutput = "limit_output",
     }
+    /// Every known command.
+    COMMANDS: CommandInfo
 }
 
 file_names! {
-    /// Where a write's value comes from when the file doesn't fix it. The caller
-    /// fills in every one but `min`.
+    /// Where a write's value comes from when the file doesn't fix it;
+    /// [`FROM_NAMES`] describes each. The caller fills in every one but `min`.
     FromName {
         /// The rate for this command; the command gives the direction.
         Power = "power",
@@ -70,23 +92,31 @@ file_names! {
         MaxSolarPower = "max_solar_power",
         /// The most the inverter may put out.
         MaxOutputPower = "max_output_power",
-        /// The most the inverter may put out, as a percentage of `rated`.
+        /// The most the inverter may put out, as a percentage of its rated output.
         MaxOutputPercent = "max_output_percent",
-        /// The signal's own `min`.
+        /// The signal's own min.
         Min = "min",
     }
+    /// Every known `from`.
+    FROM_NAMES: FromInfo
 }
 
 file_names! {
-    /// What a device can handle.
+    /// What a device can handle; [`CAPABILITIES`] describes each.
     CapabilityName {
-        /// AC output.
+        /// The AC output it is rated for.
         Rated = "rated",
+        /// The most the battery can charge at.
         MaxCharge = "max_charge",
+        /// The most the battery can discharge at.
         MaxDischarge = "max_discharge",
+        /// The most it can take from the grid.
         MaxImport = "max_import",
+        /// The most it can send to the grid.
         MaxExport = "max_export",
     }
+    /// Every known capability.
+    CAPABILITIES: CapabilityInfo
 }
 
 /// The unit an amount is given in.
@@ -116,7 +146,7 @@ impl std::fmt::Display for AmountUnit {
 
 impl FromName {
     /// The unit the caller gives it in; `None` for `min`, which the caller never gives.
-    pub fn unit(self) -> Option<AmountUnit> {
+    pub const fn unit(self) -> Option<AmountUnit> {
         match self {
             FromName::Min => None,
             FromName::MaxOutputPercent => Some(AmountUnit::Percent),
@@ -147,54 +177,73 @@ const FORCED: &[FromName] = &[
 
 const UNFORCED: &[FromName] = FORCED.split_at(1).1;
 
-/// Every known command.
-pub const COMMANDS: &[CommandInfo] = &[
-    CommandInfo {
-        name: CommandName::Charge,
-        description: "Charge the battery at a given rate.",
-        takes: FORCED,
-    },
-    CommandInfo {
-        name: CommandName::Discharge,
-        description: "Discharge the battery at a given rate, the building first.",
-        takes: FORCED,
-    },
-    CommandInfo {
-        name: CommandName::SelfConsume,
-        description: "Store spare solar, and supply the building before buying.",
-        takes: UNFORCED,
-    },
-    CommandInfo {
-        name: CommandName::ChargeOnly,
-        description: "Let the battery charge, but never discharge.",
-        takes: UNFORCED,
-    },
-    CommandInfo {
-        name: CommandName::Preserve,
-        description: "Neither charge nor discharge the battery, to keep what it holds.",
-        takes: UNFORCED,
-    },
-    CommandInfo {
-        name: CommandName::LimitSolar,
-        description: "Hold the panels to the most they may make.",
-        takes: &[FromName::MaxSolarPower, FromName::Min],
-    },
-    CommandInfo {
-        name: CommandName::LimitOutput,
-        description: "Hold the inverter to the most it may put out.",
-        takes: &[
-            FromName::MaxOutputPower,
-            FromName::MaxOutputPercent,
-            FromName::Min,
-        ],
-    },
-];
+impl CommandInfo {
+    const fn of(name: CommandName) -> Self {
+        Self {
+            name,
+            description: name.description(),
+            takes: match name {
+                CommandName::Charge | CommandName::Discharge => FORCED,
+                CommandName::SelfConsume | CommandName::ChargeOnly | CommandName::Preserve => {
+                    UNFORCED
+                }
+                CommandName::LimitSolar => &[FromName::MaxSolarPower, FromName::Min],
+                CommandName::LimitOutput => &[
+                    FromName::MaxOutputPower,
+                    FromName::MaxOutputPercent,
+                    FromName::Min,
+                ],
+            },
+        }
+    }
+}
+
+/// A `from` name, what it means, and its unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FromInfo {
+    pub name: FromName,
+    pub description: &'static str,
+    /// [`FromName::unit`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub unit: Option<AmountUnit>,
+}
+
+impl FromInfo {
+    const fn of(name: FromName) -> Self {
+        Self {
+            name,
+            description: name.description(),
+            unit: name.unit(),
+        }
+    }
+}
+
+/// A capability, what it means, and its unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityInfo {
+    pub name: CapabilityName,
+    pub description: &'static str,
+    pub unit: AmountUnit,
+}
+
+impl CapabilityInfo {
+    const fn of(name: CapabilityName) -> Self {
+        Self {
+            name,
+            description: name.description(),
+            unit: AmountUnit::Watts,
+        }
+    }
+}
 
 impl CommandName {
     pub(super) fn takes(self, from: FromName) -> bool {
-        COMMANDS
-            .iter()
-            .any(|c| c.name == self && c.takes.contains(&from))
+        CommandInfo::of(self).takes.contains(&from)
     }
 
     /// Whether it holds a limit rather than telling the battery what to do.

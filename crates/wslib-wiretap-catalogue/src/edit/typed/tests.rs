@@ -505,6 +505,37 @@ fn a_signal_saved_as_it_was_served_keeps_every_key_in_every_protocol() {
 }
 
 #[test]
+fn a_signal_saved_without_its_unreadable_limit_is_not_left_writable() {
+    for (protocol, key) in [
+        (Protocol::Can, "0x100"),
+        (Protocol::Serial, "0x100"),
+        (Protocol::Modbus, "100"),
+    ] {
+        let path = frame_path(protocol, key);
+        let head = format!("[{}]\nsignals = [", path.join("."));
+        let text = format!(
+            "{head}{{ name = \"s\", start_bit = 0, bit_length = 16, min = 1, max = \"9\", writable = true }}]\n"
+        );
+        let catalogue = Catalogue::parse(&text).unwrap();
+        let served = &catalogue.frame_by_key(protocol, key).unwrap().signals[0];
+        assert_eq!(json!(served)["unreadableLimit"], "max", "{protocol:?}");
+        let save = EditOp::UpsertSignal {
+            owner_path: path.to_vec(),
+            index: Some(0),
+            signal: as_a_form_fills_itself(served),
+        };
+        let saved = edit(&text, save);
+        assert!(
+            !saved.contains("max") && !saved.contains("writable"),
+            "{saved}"
+        );
+        let catalogue = Catalogue::parse(&saved).unwrap();
+        let served = &catalogue.frame_by_key(protocol, key).unwrap().signals[0];
+        assert!(json!(served).get("unreadableLimit").is_none());
+    }
+}
+
+#[test]
 fn a_frame_interval_is_interval_ms_and_replaces_the_legacy_keys() {
     let legacy = ONE_SIGNAL.replace(
         "length = 8\n",

@@ -268,7 +268,7 @@ pub(crate) fn id_ref_to_string(v: &Value) -> Option<String> {
 
 /// Port of `normaliseSignal`: map `byte_order` → `endianness`, carry fields.
 fn normalise_signal(raw: &Value, inherited: bool) -> Signal {
-    Signal {
+    let mut signal = Signal {
         name: as_str(raw, "name").map(str::to_string),
         start_bit: as_u32(raw, "start_bit"),
         bit_length: as_u32(raw, "bit_length"),
@@ -279,17 +279,36 @@ fn normalise_signal(raw: &Value, inherited: bool) -> Signal {
         offset: as_f64(raw, "offset"),
         unit: as_str(raw, "unit").map(str::to_string),
         precision: as_precision(raw),
-        min: as_f64(raw, "min"),
-        max: as_f64(raw, "max"),
         format: as_str(raw, "format").and_then(parse_format),
         enum_map: parse_enum_map(get(raw, "enum")),
         confidence: as_str(raw, "confidence").and_then(parse_confidence),
         display: get(raw, "display").and_then(crate::model::display_hint_from_toml),
         inherited: inherited || as_bool(raw, "_inherited").unwrap_or(false),
         notes: parse_notes(raw),
-        writable: as_bool(raw, "writable"),
         ..Default::default()
-    }
+    };
+    read_limits(&mut signal, raw);
+    signal
+}
+
+/// Whether a signal's `min` or `max` is there but sets no limit.
+pub(crate) fn is_unreadable_limit(raw: &Value, key: LimitKey) -> bool {
+    get(raw, key.as_str()).is_some() && finite(raw, key).is_none()
+}
+
+fn finite(raw: &Value, key: LimitKey) -> Option<f64> {
+    as_f64(raw, key.as_str()).filter(|n| n.is_finite())
+}
+
+fn read_limits(signal: &mut Signal, raw: &Value) {
+    signal.min = finite(raw, LimitKey::Min);
+    signal.max = finite(raw, LimitKey::Max);
+    signal.unreadable_limit = [LimitKey::Min, LimitKey::Max]
+        .into_iter()
+        .find(|key| is_unreadable_limit(raw, *key));
+    // A form that saves the signal drops the bad limit, and must not leave it
+    // writable without one.
+    signal.writable = as_bool(raw, "writable").filter(|_| signal.unreadable_limit.is_none());
 }
 
 fn parse_enum_map(v: Option<&Value>) -> Option<BTreeMap<i64, String>> {
@@ -865,22 +884,9 @@ fn map_modbus_signal(
     }
 }
 
-/// Whether a signal's `min` or `max` is there but sets no limit.
-pub(crate) fn is_unreadable_limit(raw: &Value, key: &str) -> bool {
-    get(raw, key).is_some() && finite(raw, key).is_none()
-}
-
-fn finite(raw: &Value, key: &str) -> Option<f64> {
-    as_f64(raw, key).filter(|n| n.is_finite())
-}
-
 /// What the manifest leaves out of a signal, from the table that gives it.
 fn fill_modbus_signal(signal: &mut Signal, raw: &Value) {
-    signal.min = finite(raw, "min");
-    signal.max = finite(raw, "max");
-    // A limit that can't be read must not pass for no limit.
-    let limited = !["min", "max"].iter().any(|k| is_unreadable_limit(raw, k));
-    signal.writable = as_bool(raw, "writable").filter(|_| limited);
+    read_limits(signal, raw);
     signal.confidence = as_str(raw, "confidence").and_then(parse_confidence);
     signal.precision = as_precision(raw);
 }

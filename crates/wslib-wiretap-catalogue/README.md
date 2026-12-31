@@ -66,8 +66,8 @@ fn show(text: &str, bytes: &[u8]) -> Result<(), CatalogueError> {
   text to the current schema. The typed ops (`SetFrame`, `UpsertSignal`,
   `SetTunnel`, `SetUdsEntry` and the rest) take form values and own the keys
   they model: one left unset is removed, and one they do not model is never
-  touched. A renamed Modbus frame or signal takes `[device]`'s references to it
-  along.
+  touched. A renamed Modbus frame, signal or enum label takes `[device]`'s
+  references to it along.
 - `mirror::MirrorTracker`: does a mirrored frame still agree with its source?
   Frames go in as `wslib_wiretap_protocol::FrameKey`, as a standard and an
   extended frame can share a number.
@@ -86,35 +86,43 @@ the commands that drive it over Modbus. A command is planned whole, before
 anything is sent, and only for a device whose model is known:
 
 ```rust
+use std::collections::BTreeMap;
 use std::error::Error;
 
 use rust_decimal::Decimal;
 use wslib_wiretap_catalogue::Catalogue;
 use wslib_wiretap_catalogue::device::{CommandName, FromName, IdentifyValue, WriteRequest};
 
-/// `code` is what the device's identify signal just read.
-fn charge(catalogue: &Catalogue, code: i64, watts: Decimal) -> Result<Vec<WriteRequest>, Box<dyn Error>> {
+/// `code` is what the device's identify signal just read, on this connection.
+/// `ours` is the most this site allows of each amount.
+fn charge(
+    catalogue: &Catalogue,
+    code: i64,
+    ours: &BTreeMap<FromName, Decimal>,
+) -> Result<Vec<WriteRequest>, Box<dyn Error>> {
     let device = catalogue.identify(&IdentifyValue::Number(code))?;
-    let limits = catalogue.command_limits(CommandName::Charge)?;
-    let amounts = limits
-        .iter()
-        .map(|(from, limit)| match from {
-            FromName::Power => (*from, watts.min(limit.highest)),
-            _ => (*from, limit.highest),
-        })
-        .collect();
+    let mut amounts = BTreeMap::new();
+    for (from, limits) in catalogue.command_limits(CommandName::Charge)? {
+        let ours = ours.get(&from).ok_or_else(|| format!("no limit of our own for {from}"))?;
+        amounts.insert(from, limits.highest.min(*ours));
+    }
     Ok(device.plan(CommandName::Charge, &amounts)?)
 }
 ```
 
+`highest` is the most the register takes, not what this battery or this site can
+bear, so an amount with no limit of the caller's own is an error and never
+`highest`. An amount below `lowest` is left as it is and refused: raising it
+would send more than was asked for.
+
 Nothing here sends. Send one `WriteRequest` per call, in order, and stop at the
 first failure. Never hand several to `wslib_modbus`'s `write_verified` at once:
-it joins neighbouring registers, so two steps would go out as one write. An
-amount outside its limits is refused, not brought inside them.
+it joins neighbouring registers, so two steps would go out as one write.
 
 `validate::validate` reports what is wrong with the section, and
 `device::notes` what is only unfinished. `device::COMMANDS` lists the commands
-and the amounts each takes.
+and the amounts each takes, and `device::FROM_NAMES` and `device::CAPABILITIES`
+describe the rest of the section's names, each with its unit.
 
 Catalogues already written read and write unchanged, byte for byte.
 `tests/fixtures/uds.toml` shows the ISO-TP tunnel and UDS keys 0.5.0 adds.

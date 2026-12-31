@@ -5,7 +5,8 @@ use super::{IdentifyValue, ReferenceError};
 use crate::model::{Catalogue, Signal, SignalFormat};
 
 /// A device whose model is known. Only [`Catalogue::identify`] makes one, and
-/// commands are planned from nothing else.
+/// commands are planned from nothing else. It is only as good as the connection
+/// it was identified on, so identify again after each connect.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IdentifiedDevice {
     catalogue: Catalogue,

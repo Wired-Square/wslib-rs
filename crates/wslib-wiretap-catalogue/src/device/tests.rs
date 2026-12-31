@@ -4,11 +4,30 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use wslib_modbus::WriteBank;
 
+use super::plan::join;
 use super::*;
-use crate::model::{Catalogue, ValidationError};
-use crate::validate::validate;
+use crate::model::{Catalogue, Frame, LimitKey, Protocol, ValidationError};
 
 const HYBRID: &str = include_str!("tests/hybrid_inverter.toml");
+
+#[track_caller]
+fn capitalised(findings: Vec<ValidationError>) -> Vec<ValidationError> {
+    for finding in findings.iter().filter(|f| !f.field.starts_with("meta.")) {
+        let first = finding.message.chars().next().unwrap();
+        assert!(first.is_uppercase(), "{finding:?}");
+    }
+    findings
+}
+
+#[track_caller]
+fn validate(text: &str) -> Vec<ValidationError> {
+    capitalised(crate::validate::validate(text))
+}
+
+#[track_caller]
+fn notes(text: &str) -> Vec<ValidationError> {
+    capitalised(super::notes(text))
+}
 
 /// `text` with each `from` replaced where it is first found.
 fn edited(text: &str, edits: &[(&str, &str)]) -> String {
@@ -312,10 +331,18 @@ mod names {
     }
 
     #[test]
-    fn every_command_is_listed_once_in_order() {
-        let listed: Vec<_> = COMMANDS.iter().map(|c| c.name).collect();
-        assert_eq!(listed, CommandName::ALL);
-        assert!(COMMANDS.iter().all(|c| !c.description.is_empty()));
+    fn every_name_is_described_in_one_sentence() {
+        let commands = COMMANDS.iter().map(|c| c.description);
+        let froms = FROM_NAMES.iter().map(|f| f.description);
+        let capabilities = CAPABILITIES.iter().map(|c| c.description);
+        for description in commands.chain(froms).chain(capabilities) {
+            assert!(
+                description.starts_with(|c: char| c.is_ascii_uppercase())
+                    && description.ends_with('.')
+                    && !description.contains('`'),
+                "{description:?}"
+            );
+        }
     }
 
     #[test]
@@ -329,8 +356,27 @@ mod names {
                 "takes": ["max_solar_power", "min"],
             })
         );
-        assert_eq!(json!(FromName::ALL)[8], "min");
-        assert_eq!(json!(CapabilityName::ALL)[0], "rated");
+        assert_eq!(
+            json!(FROM_NAMES)[0],
+            json!({
+                "name": "power",
+                "description": "The rate for this command; the command gives the direction.",
+                "unit": "watts",
+            })
+        );
+        assert_eq!(json!(FROM_NAMES)[7]["unit"], "percent");
+        assert_eq!(
+            json!(FROM_NAMES)[8],
+            json!({ "name": "min", "description": "The signal's own min." })
+        );
+        assert_eq!(
+            json!(CAPABILITIES)[1],
+            json!({
+                "name": "max_charge",
+                "description": "The most the battery can charge at.",
+                "unit": "watts",
+            })
+        );
     }
 
     #[test]
@@ -458,7 +504,7 @@ mod findings {
         one_finding(
             &hybrid(&[("value = \"Forced\"", "value = \"forced\"")]),
             "device.command.charge.step[0].write[0].value",
-            "no value is named 'forced'",
+            "No value is named 'forced'",
         );
     }
 
@@ -467,7 +513,7 @@ mod findings {
         one_finding(
             &hybrid(&[("2 = \"Forced\"", "2 = \"Forced\"\n3 = \"Forced\"")]),
             "device.command.charge.step[0].write[0].value",
-            "more than one",
+            "More than one value is named 'Forced'",
         );
     }
 
@@ -476,12 +522,12 @@ mod findings {
         one_finding(
             &hybrid(&[("value = \"Forced\"", "value = 9")]),
             "device.command.charge.step[0].write[0].value",
-            "9 is not a value",
+            "The signal can't hold 9",
         );
         one_finding(
             &hybrid(&[("from = \"power\"", "value = 70000")]),
             &format!("{POWER}.value"),
-            "70000 is not a value",
+            "The signal can't hold 70000",
         );
     }
 
@@ -507,12 +553,12 @@ mod findings {
         one_finding(
             &hybrid(&[("from = \"power\"", "from = \"sunshine\"")]),
             &format!("{POWER}.from"),
-            "'sunshine' is not a known from",
+            "There is no from called 'sunshine'",
         );
         one_finding(
             &hybrid(&[("from = \"power\"", "from = \"max_solar_power\"")]),
             &format!("{POWER}.from"),
-            "charge does not take max_solar_power",
+            "The charge command does not take max_solar_power",
         );
     }
 
@@ -520,9 +566,9 @@ mod findings {
     fn a_fixed_value_off_its_step_or_outside_min_and_max() {
         let charge = |value: &str| hybrid(&[("from = \"max_charge_power\"", value)]);
         let field = "device.command.charge.step[1].write[0].value";
-        one_finding(&charge("value = 55"), field, "55 is not on");
-        one_finding(&charge("value = 40"), field, "40 is outside");
-        one_finding(&charge("value = 10010"), field, "10010 is outside");
+        one_finding(&charge("value = 55"), field, "step doesn't allow 55");
+        one_finding(&charge("value = 40"), field, "max don't allow 40");
+        one_finding(&charge("value = 10010"), field, "max don't allow 10010");
     }
 
     #[test]
@@ -596,7 +642,7 @@ mod findings {
                 "min = 20000\nmax = 10000\nwritable = true\n\n[frame",
             )]),
             &format!("{POWER_SIGNAL}.min"),
-            "min 20000 is above max 10000",
+            "Min 20000 is above max 10000",
         );
     }
 
@@ -746,7 +792,7 @@ mod findings {
         one_finding(
             &hybrid(&[("min = 50", "min = 55")]),
             &format!("{LIMITS}.signal[0].min"),
-            "min 55 is not on",
+            "Min 55 is not on",
         );
     }
 
@@ -764,7 +810,7 @@ mod findings {
         one_finding(
             &hybrid(&[("positive = \"discharging\"\n", "")]),
             "device.battery.positive",
-            "need positive",
+            "Needed",
         );
         one_finding(
             &hybrid(&[("signed = true\n", "")]),
@@ -798,7 +844,7 @@ mod findings {
                 "[[ device.solar ]]\npositive = \"charging\"\n[device.capability]",
             )]),
             "device.solar[0].positive",
-            "for the battery only",
+            "Only for the battery",
         );
     }
 
@@ -807,7 +853,7 @@ mod findings {
         one_finding(
             &hybrid(&[("max_charge    =", "max_chrage =")]),
             "device.capability.max_chrage",
-            "not a known capability",
+            "Not a known capability",
         );
     }
 
@@ -892,7 +938,7 @@ mod findings {
     #[test]
     fn a_limit_that_is_not_a_number() {
         for bad in ["\"50\"", "true", "nan", "inf"] {
-            let message = "must be a number";
+            let message = "Must be a number";
             one_finding(
                 &hybrid(&[("min = 50", &format!("min = {bad}"))]),
                 &format!("{LIMITS}.signal[0].min"),
@@ -1098,10 +1144,67 @@ mod findings {
         )]);
         assert!(validate(&text).is_empty());
     }
+
+    #[test]
+    fn a_step_to_device_address_0() {
+        one_finding(
+            &hybrid(&[(
+                "register_number = 13049",
+                "register_number = 13049\nnode_address = 0",
+            )])
+            .replace(
+                "frame = \"ems_control\"\nwrite = [ { signal = \"EMS_Mode\", value = \"Self-Consume\" } ]\n",
+                "frame = \"battery_power_limits\"\nwrite = [ { signal = \"Battery_Max_Charge_Power\", value = 10000 } ]\n",
+            ),
+            "device.command.charge.step[0].frame",
+            "address 0",
+        );
+        let everywhere = hybrid(&[("device_address = 1", "device_address = 0")]);
+        assert_eq!(
+            fields(&validate(&everywhere)),
+            [
+                "device.command.charge.step[0].frame",
+                "device.command.charge.step[1].frame",
+                "device.command.self_consume.step[0].frame",
+                "device.command.self_consume.step[1].frame",
+            ]
+        );
+        let only_read = hybrid(&[(
+            "register_number = 13019",
+            "register_number = 13019\nnode_address = 0",
+        )]);
+        assert!(validate(&only_read).is_empty());
+    }
 }
 
 mod noted {
     use super::*;
+
+    #[test]
+    fn a_reserved_device_address_once_for_each_frame_a_command_writes() {
+        let noted = |address: u8| {
+            let text = hybrid(&[
+                (
+                    "register_number = 13049",
+                    &format!("register_number = 13049\nnode_address = {address}"),
+                ),
+                (
+                    "register_number = 13019",
+                    &format!("register_number = 13019\nnode_address = {address}"),
+                ),
+            ]);
+            assert!(validate(&text).is_empty());
+            let mut notes = notes(&text);
+            notes.retain(|n| n.field != "device.command.discharge");
+            notes
+        };
+        for reserved in [248, 255] {
+            let notes = noted(reserved);
+            assert_eq!(fields(&notes), ["frame.modbus.ems_control"]);
+            assert!(notes[0].message.contains(&reserved.to_string()));
+        }
+        assert!(noted(247).is_empty());
+    }
 
     #[test]
     fn a_reading_or_command_not_filled_in_yet() {
@@ -1125,7 +1228,7 @@ mod noted {
     fn a_name_that_is_not_a_known_command() {
         let notes = notes("[device.command.boost]\nstep = []");
         assert_eq!(fields(&notes), ["device.command.boost"]);
-        assert!(notes[0].message.contains("not a known command"));
+        assert!(notes[0].message.contains("Not a known command"));
     }
 
     fn export_limit(keys: &str) -> String {
@@ -1344,23 +1447,73 @@ mod limits {
         assert_eq!(limits[&FromName::Power], watts(dec!(100), dec!(5000)));
     }
 
+    /// What HYBRID's rated output, `min` 1 and `max` 50 kW in steps of 0.1,
+    /// gives in watts when its register holds `raw`.
+    fn rated(text: &str, raw: u16) -> Option<Decimal> {
+        let catalogue = Catalogue::parse(text).unwrap();
+        let capability = catalogue.capability(CapabilityName::Rated).unwrap();
+        let Some(Capability::Signal(source)) = &capability else {
+            panic!("{capability:?}");
+        };
+        let frame = catalogue
+            .frame_by_key(Protocol::Modbus, source.frame)
+            .unwrap();
+        let [high, low] = raw.to_be_bytes();
+        let decoded = crate::decode::decode_frame(&catalogue, frame, &[0, 0, high, low]);
+        let read = decoded.signals.iter().find(|s| s.name == source.signal);
+        capability.unwrap().watts(read.map(|s| s.scaled))
+    }
+
     #[test]
-    fn a_capability_is_given_in_watts() {
+    fn a_capability_is_its_reading_in_watts_inside_the_signals_own_range() {
+        for (raw, watts) in [
+            (9, None),
+            (10, Some(dec!(1000))),
+            (101, Some(dec!(10100))),
+            (500, Some(dec!(50000))),
+            (501, None),
+            (0xFFFF, None),
+        ] {
+            assert_eq!(rated(HYBRID, raw), watts, "{raw}");
+        }
+        let no_max = hybrid(&[("max = 50\n", "")]);
+        assert_eq!(rated(&no_max, 9), None);
+        assert_eq!(rated(&no_max, 0xFFFF), Some(dec!(6553500)));
+    }
+
+    #[test]
+    fn a_reading_that_failed_is_not_a_capability() {
         let catalogue = Catalogue::parse(HYBRID).unwrap();
-        assert_eq!(
-            catalogue.capability(CapabilityName::Rated),
-            Ok(Some(Capability::Signal {
-                frame: "device_info",
-                signal: "Inverter_Rated_Output",
-                min: Some(dec!(1000)),
-                max: Some(dec!(50000)),
-            }))
-        );
-        assert_eq!(
-            catalogue.capability(CapabilityName::MaxCharge),
-            Ok(Some(Capability::Watts(dec!(10000))))
-        );
+        let rated = catalogue.capability(CapabilityName::Rated).unwrap();
+        let rated = rated.unwrap();
+        for failed in [None, Some(f64::NAN), Some(f64::INFINITY)] {
+            assert_eq!(rated.watts(failed), None);
+        }
+    }
+
+    #[test]
+    fn a_capability_given_as_a_number_is_that_number_whatever_is_read() {
+        let catalogue = Catalogue::parse(HYBRID).unwrap();
+        let fixed = catalogue.capability(CapabilityName::MaxCharge).unwrap();
+        for reading in [None, Some(5.0)] {
+            assert_eq!(fixed.as_ref().unwrap().watts(reading), Some(dec!(10000)));
+        }
         assert_eq!(catalogue.capability(CapabilityName::MaxImport), Ok(None));
+    }
+
+    #[test]
+    fn a_capability_whose_limit_is_not_a_number_is_an_error() {
+        for (from, to, key) in [
+            ("max = 50\n", "max = \"50\"\n", LimitKey::Max),
+            ("min = 1\n", "min = nan\n", LimitKey::Min),
+        ] {
+            assert_eq!(
+                Catalogue::parse(&hybrid(&[(from, to)]))
+                    .unwrap()
+                    .capability(CapabilityName::Rated),
+                Err(CapabilityError::UnreadableLimit(key))
+            );
+        }
     }
 }
 
@@ -1453,7 +1606,7 @@ mod planning {
         assert_eq!(
             [error.to_string(), step.to_string(), write.to_string()],
             [
-                "charge can't be sent: step 1 is refused",
+                "charge can't be sent: step 2 is refused",
                 "the write to 'Battery_Max_Charge_Power' is refused",
                 "max_charge_power of 30 W is outside 50 to 10000 W",
             ]
@@ -1636,15 +1789,73 @@ mod planning {
 
     #[test]
     fn a_limit_that_is_not_a_number_never_counts_as_no_limit() {
-        for (keys, write) in [
-            ("max = \"10000\"", "value = 60000"),
-            ("min = \"50\", max = 10000", "from = \"power\""),
-            ("max = nan", "value = 1"),
+        for (keys, write, key) in [
+            ("max = \"10000\"", "value = 60000", LimitKey::Max),
+            (
+                "min = \"50\", max = 10000",
+                "from = \"power\"",
+                LimitKey::Min,
+            ),
+            ("max = nan", "value = 1", LimitKey::Max),
+            ("min = true, max = \"9\"", "value = 1", LimitKey::Min),
         ] {
             let text = one(keys, write);
-            assert_eq!(refusal(&text, &power(dec!(1))), WriteError::NotWritable);
-            let signal = Catalogue::parse(&text).unwrap().frames[1].signals[0].clone();
+            let refused = WriteError::UnreadableLimit(key);
+            assert_eq!(refusal(&text, &power(dec!(1))), refused);
+            let catalogue = Catalogue::parse(&text).unwrap();
+            let signal = &catalogue.frames[1].signals[0];
             assert_eq!(signal.writable, None);
+            assert_eq!(signal.unreadable_limit, Some(key));
+            assert!(catalogue.command_limits(CommandName::Charge).is_err());
+        }
+    }
+
+    #[test]
+    fn device_address_0_is_never_written() {
+        for (from, to, step) in [
+            ("device_address = 1", "device_address = 0", 0),
+            (
+                "register_number = 33046",
+                "register_number = 33046\nnode_address = 0",
+                1,
+            ),
+        ] {
+            let text = hybrid(&[(from, to)]);
+            let refused = PlanError::Step {
+                command: CommandName::Charge,
+                step,
+                source: StepError::Broadcast,
+            };
+            assert_eq!(
+                plan(&text, CommandName::Charge, CHARGE).unwrap_err(),
+                refused
+            );
+            let limits = Catalogue::parse(&text)
+                .unwrap()
+                .command_limits(CommandName::Charge);
+            assert_eq!(limits.unwrap_err(), refused);
+        }
+    }
+
+    #[test]
+    fn a_step_is_not_joined_without_an_address_or_a_bank_to_write() {
+        let catalogue = Catalogue::parse(HYBRID).unwrap();
+        let frame = catalogue
+            .frame_by_key(Protocol::Modbus, "ems_control")
+            .unwrap();
+        let word = || [wslib_modbus::ModbusWrite::holding(1, 2, 0xFFFF)];
+        assert!(join(frame, word()).is_ok());
+        let nowhere = Frame {
+            modbus_device_address: None,
+            ..frame.clone()
+        };
+        assert_eq!(join(&nowhere, word()), Err(StepError::NoDeviceAddress));
+        for bank in [None, Some(crate::RegisterType::Input)] {
+            let read_only = Frame {
+                modbus_register_type: bank,
+                ..frame.clone()
+            };
+            assert_eq!(join(&read_only, word()), Err(StepError::NoWriteBank));
         }
     }
 

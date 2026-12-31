@@ -15,7 +15,7 @@ use super::{
     AmountUnit, CapabilityName, CapabilitySource, CommandName, CommandWrite, FromName, SignalRef,
     WriteValue,
 };
-use crate::model::{Catalogue, Frame, Protocol, RegisterType, Signal, SignalFormat};
+use crate::model::{Catalogue, Frame, LimitKey, Protocol, RegisterType, Signal, SignalFormat};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -38,13 +38,15 @@ pub enum WriteError {
     Reference(#[source] ReferenceError),
     #[error("a write needs exactly one of value and from")]
     NotOneSource,
-    #[error("'{0}' is not a known from")]
+    #[error("there is no from called '{0}'")]
     UnknownFrom(String),
-    #[error("{command} does not take {from}")]
+    #[error("the {command} command does not take {from}")]
     NotTaken {
         command: CommandName,
         from: FromName,
     },
+    #[error("the signal's {} is not a number", .0.as_str())]
+    UnreadableLimit(LimitKey),
     #[error("the signal is not marked writable")]
     NotWritable,
     #[error("the signal is in {} registers, which can't be written", .0.as_str())]
@@ -63,11 +65,11 @@ pub enum WriteError {
     UnknownEnumName(String),
     #[error("more than one value is named '{0}'")]
     AmbiguousEnumName(String),
-    #[error("{0} is not a value the signal can hold")]
+    #[error("the signal can't hold {0}")]
     DoesNotFit(Decimal),
-    #[error("{0} is not on the signal's step")]
+    #[error("the signal's step doesn't allow {0}")]
     OffStep(Decimal),
-    #[error("{0} is outside the signal's min and max")]
+    #[error("the signal's min and max don't allow {0}")]
     OutOfRange(Decimal),
     #[error("the signal has no min to send")]
     NoMin,
@@ -603,18 +605,43 @@ fn encode(
         .map_err(WriteError::Layout)
 }
 
-/// What a device can handle, in watts.
+/// What a device can handle; [`Self::watts`] gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Capability<'a> {
     Watts(Decimal),
-    /// Read from a signal. A reading outside `min` and `max` counts as not read.
-    Signal {
-        frame: &'a str,
-        signal: &'a str,
-        min: Option<Decimal>,
-        max: Option<Decimal>,
-    },
+    /// Read from a signal, whose reading means nothing until
+    /// [`Self::watts`] has checked it.
+    Signal(CapabilitySignal<'a>),
+}
+
+/// The signal a capability is read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilitySignal<'a> {
+    pub frame: &'a str,
+    pub signal: &'a str,
+    unit: Unit,
+    min: Option<Decimal>,
+    max: Option<Decimal>,
+}
+
+impl Capability<'_> {
+    /// The capability in watts, from what its signal just read: decode's
+    /// [`scaled`](crate::decode::Decoded::scaled), in the signal's own unit, or
+    /// `None` where the read failed. A fixed number needs no reading and is
+    /// itself. `None` is "not read", as is a reading outside the signal's `min`
+    /// and `max`, which is how a device says "not available".
+    pub fn watts(&self, reading: Option<f64>) -> Option<Decimal> {
+        match self {
+            Capability::Watts(watts) => Some(*watts),
+            Capability::Signal(CapabilitySignal { unit, min, max, .. }) => {
+                let reading = decimal(reading?)?;
+                let sound =
+                    min.is_none_or(|min| reading >= min) && max.is_none_or(|max| reading <= max);
+                convert(reading, unit, AmountUnit::Watts).filter(|_| sound)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -626,6 +653,8 @@ pub enum CapabilityError {
     Unit,
     #[error("the capability's {0} can't be held exactly")]
     Inexact(&'static str),
+    #[error("the capability's {} is not a number", .0.as_str())]
+    UnreadableLimit(LimitKey),
 }
 
 impl Catalogue {
@@ -646,21 +675,20 @@ impl Catalogue {
         let (frame, signal) = reference.find(self).map_err(CapabilityError::Reference)?;
         let unit = Unit::parse(signal.unit.as_deref().unwrap_or_default());
         convert(Decimal::ONE, &unit, AmountUnit::Watts).ok_or(CapabilityError::Unit)?;
+        if let Some(key) = signal.unreadable_limit {
+            return Err(CapabilityError::UnreadableLimit(key));
+        }
         let bound = |key, bound: Option<f64>| {
             bound
-                .map(|b| {
-                    decimal(b)
-                        .and_then(|b| convert(b, &unit, AmountUnit::Watts))
-                        .map(|b| b.normalize())
-                        .ok_or(CapabilityError::Inexact(key))
-                })
+                .map(|b| decimal(b).ok_or(CapabilityError::Inexact(key)))
                 .transpose()
         };
-        Ok(Some(Capability::Signal {
+        Ok(Some(Capability::Signal(CapabilitySignal {
             frame: &frame.key,
             signal: signal.name.as_deref().unwrap_or_default(),
             min: bound("min", signal.min)?,
             max: bound("max", signal.max)?,
-        }))
+            unit,
+        })))
     }
 }

@@ -435,11 +435,11 @@ scale = 2
             assert_eq!(device(&removed).solar, device(&text).solar[1..]);
             assert_eq!(
                 refused(&text, json!({ "op": "SetDeviceSolar", "index": 2, "input": one })),
-                "there is no solar 2; there are 2"
+                "there is no solar input 3; there are 2"
             );
             assert_eq!(
                 refused(&text, json!({ "op": "SetDeviceSolar" })),
-                "removing a solar needs its index"
+                "removing a solar input needs its index"
             );
         }
     }
@@ -475,6 +475,10 @@ scale = 2
         );
         assert_eq!(device(&set).tried_on[0].model.as_deref(), Some("B"));
         assert_eq!(device(&set).tried_on[0].firmware, None);
+        assert_eq!(
+            refused(&set, json!({ "op": "SetDeviceTriedOn", "index": 1 })),
+            "there is no tried_on entry 2; there are 1"
+        );
         assert_eq!(
             edit(&set, json!({ "op": "SetDeviceTriedOn", "index": 0 })),
             ""
@@ -570,7 +574,7 @@ mod commands {
                 json!({ "op": "MoveDeviceStep", "command": "charge", "from": 0, "to": 3 }),
                 json!({ "op": "MoveDeviceStep", "command": "charge", "from": 3, "to": 0 }),
             ] {
-                assert_eq!(refused(text, op), "there is no step 3; there are 3");
+                assert_eq!(refused(text, op), "there is no step 4; there are 3");
             }
         }
         let after_c = "  { frame = \"c\" },\n  { frame = \"d\" }\n  # the end\n]";

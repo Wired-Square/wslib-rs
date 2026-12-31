@@ -1,14 +1,14 @@
 //! What is wrong with a `[device]`, and what is only worth a look.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use toml::{Table, Value};
 
 use super::identify::{fits, matches};
-use super::plan::join;
+use super::plan::{is_broadcast, join};
 use super::signal::{Source, Span, Target, find};
 use super::*;
-use crate::model::{Catalogue, Frame, Protocol, RegisterType, Signal, ValidationError};
+use crate::model::{Catalogue, Frame, LimitKey, Protocol, RegisterType, Signal, ValidationError};
 use crate::parse::{endianness_at, get, is_unreadable_limit};
 use crate::validate::err;
 
@@ -52,10 +52,10 @@ pub fn notes(content: &str) -> Vec<ValidationError> {
     let mut notes = Vec::new();
     for (path, readings) in all_readings(device) {
         if path == BATTERY && readings.level.is_none() {
-            notes.push(err(format!("{path}.level"), "Not filled in yet"));
+            notes.push(finding(format!("{path}.level"), "Not filled in yet"));
         }
         if readings.power.is_none() && (readings.voltage.is_none() || readings.current.is_none()) {
-            notes.push(err(
+            notes.push(finding(
                 format!("{path}.power"),
                 "Not filled in yet: give power, or voltage and current",
             ));
@@ -68,15 +68,31 @@ pub fn notes(content: &str) -> Vec<ValidationError> {
             CommandName::SelfConsume,
         ] {
             if !device.commands.contains_key(name.as_str()) {
-                notes.push(err(format!("device.command.{name}"), "Not filled in yet"));
+                notes.push(finding(
+                    format!("device.command.{name}"),
+                    "Not filled in yet",
+                ));
             }
         }
     }
     for name in device.commands.keys() {
         if CommandName::parse(name).is_none() {
-            notes.push(err(
+            notes.push(finding(
                 format!("device.command.{name}"),
-                format!("'{name}' is not a known command"),
+                "Not a known command",
+            ));
+        }
+    }
+    let steps = device.commands.values().flat_map(|c| &c.steps);
+    let commanded: BTreeSet<&str> = steps.filter_map(|s| s.frame.as_deref()).collect();
+    for key in commanded {
+        let frame = catalogue.frame_by_key(Protocol::Modbus, key);
+        if let Some(address @ 248..) = frame.and_then(|f| f.modbus_device_address) {
+            notes.push(finding(
+                format!("frame.modbus.{key}"),
+                format!(
+                    "Device address {address} is reserved on a serial line, though some devices use 255 over TCP"
+                ),
             ));
         }
     }
@@ -87,19 +103,28 @@ pub fn notes(content: &str) -> Vec<ValidationError> {
             && Span::of(&catalogue, frame, signal)
                 .is_some_and(|span| !written.iter().any(|w| w.overlaps(&span)))
         {
-            notes.push(err(
+            notes.push(finding(
                 &path,
                 "Read from a holding register, so this may be a setting",
             ));
         }
         if signal.max.is_none() {
-            notes.push(err(
+            notes.push(finding(
                 &path,
                 "The signal has no max, so a reading that means 'not available' can't be told apart",
             ));
         }
     }
     notes
+}
+
+/// A finding or note, which starts with a capital though an error's text doesn't.
+pub(super) fn finding(field: impl Into<String>, message: impl Into<String>) -> ValidationError {
+    let mut message = message.into();
+    if let Some(first) = message.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    err(field, message)
 }
 
 const BATTERY: &str = "device.battery";
@@ -171,9 +196,9 @@ fn writable_findings(root: &Value, findings: &mut Vec<ValidationError>) {
                 Some(Value::Boolean(true)) => {
                     "Only a signal in a holding register or a coil can be writable"
                 }
-                Some(_) => "writable must be true or false",
+                Some(_) => "Must be true or false",
             };
-            findings.push(err(format!("frame.modbus.{key}{at}.writable"), message));
+            findings.push(finding(format!("frame.modbus.{key}{at}.writable"), message));
         }
     }
 }
@@ -213,7 +238,7 @@ impl<'a> Check<'a> {
 
     /// One signal's fault is one finding, however many writes meet it.
     fn push(&mut self, field: impl Into<String>, message: impl Into<String>) {
-        let finding = err(field, message);
+        let finding = finding(field, message);
         if !self.findings.contains(&finding) {
             self.findings.push(finding);
         }
@@ -236,7 +261,7 @@ impl<'a> Check<'a> {
             ReferenceError::NoSignal { frame, signal }
                 if self.raw_index(frame, signal).is_some() =>
             {
-                "the signal is not read, as its layout doesn't fit".to_string()
+                "The signal is not read, as its layout doesn't fit".to_string()
             }
             _ => error.to_string(),
         };
@@ -278,13 +303,13 @@ impl<'a> Check<'a> {
     }
 
     fn unreadable_limits(&mut self, frame: &Frame, signal: &Signal) {
-        for key in ["min", "max"] {
+        for key in [LimitKey::Min, LimitKey::Max] {
             if self
                 .raw_signal(frame, signal)
                 .is_some_and(|raw| is_unreadable_limit(raw, key))
             {
-                let at = self.signal_field(frame, signal, &format!(".{key}"));
-                self.push(at, format!("{key} must be a number"));
+                let at = self.signal_field(frame, signal, &format!(".{}", key.as_str()));
+                self.push(at, "Must be a number");
             }
         }
     }
@@ -346,7 +371,7 @@ impl<'a> Check<'a> {
             if path != BATTERY && readings.positive.is_some() {
                 self.push(
                     format!("{path}.positive"),
-                    "positive is for the battery only, as solar flows one way",
+                    "Only for the battery, as solar flows one way",
                 );
             }
             for (key, reference) in [("level", &readings.level), ("voltage", &readings.voltage)] {
@@ -364,11 +389,14 @@ impl<'a> Check<'a> {
                     continue;
                 }
                 if found.is_some_and(|(_, signal)| signal.signed != Some(true)) {
-                    self.push(field, "positive needs a signed signal");
+                    self.push(
+                        field,
+                        "Needs a signed signal, for positive to give its direction",
+                    );
                 }
                 let positive = format!("{path}.positive");
                 if readings.positive.is_none() {
-                    self.missing(positive, "current and power need positive");
+                    self.missing(positive, "Needed for current and power");
                 }
             }
         }
@@ -407,7 +435,7 @@ impl<'a> Check<'a> {
                 && min > max
             {
                 let at = self.signal_field(frame, signal, ".min");
-                self.push(at, format!("min {min} is above max {max}"));
+                self.push(at, format!("Min {min} is above max {max}"));
             }
             if Span::of(self.catalogue, frame, signal)
                 .is_some_and(|span| written.iter().any(|w| w.overlaps(&span)))
@@ -454,6 +482,9 @@ impl<'a> Check<'a> {
                 None => "A step needs a frame".to_string(),
             };
             self.missing(format!("{path}.frame"), message);
+        }
+        if frame.is_some_and(is_broadcast) {
+            self.push(format!("{path}.frame"), StepError::Broadcast.to_string());
         }
         let mut layout = Some(Vec::new());
         for (idx, write) in step.writes.iter().enumerate() {

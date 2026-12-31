@@ -1,0 +1,181 @@
+[meta]
+name = "Hybrid inverter"
+version = 1
+default_frame = "modbus"
+
+[meta.modbus]
+device_address = 1
+register_base = 0
+default_byte_order = "big"
+default_word_order = "little"
+
+[device]
+kind = "inverter"
+make = "Sungrow"
+
+[device.modbus]
+port = 502
+
+[device.identify]
+frame = "device_info"
+signal = "Device_Type_Code"
+
+[device.model.SH10RS]
+identify = 3355
+
+[device.battery]
+level   = { frame = "battery_status", signal = "Battery_SoC" }
+voltage = { frame = "battery_status", signal = "Battery_Voltage" }
+current = { frame = "battery_config", signal = "Battery_Current" }
+positive = "discharging"
+
+[device.capability]
+rated         = { frame = "device_info", signal = "Inverter_Rated_Output" }
+max_charge    = 10000
+max_discharge = 10000
+
+[device.command.charge]
+[[device.command.charge.step]]
+frame = "ems_control"
+write = [
+  { signal = "EMS_Mode", value = "Forced" },
+  { signal = "Forced_Charge_Discharge_Cmd", value = "Charge" },
+  { signal = "Forced_Charge_Discharge_Power", from = "power" },
+]
+
+[[device.command.charge.step]]
+frame = "battery_power_limits"
+write = [
+  { signal = "Battery_Max_Charge_Power", from = "max_charge_power" },
+  { signal = "Battery_Max_Discharge_Power", from = "min" },
+]
+
+[device.command.self_consume]
+[[device.command.self_consume.step]]
+frame = "ems_control"
+write = [ { signal = "EMS_Mode", value = "Self-Consume" } ]
+
+[[device.command.self_consume.step]]
+frame = "battery_power_limits"
+write = [
+  { signal = "Battery_Max_Charge_Power", from = "max_charge_power" },
+  { signal = "Battery_Max_Discharge_Power", from = "max_discharge_power" },
+]
+
+[device.limits]
+writes_per_register_per_day = 30
+
+[[device.tried_on]]
+model = "SH10RS"
+firmware = "SAPPHIRE-H_01011.95.03"
+
+[frame.modbus.device_info]
+register_number = 4999
+register_type = "input"
+length = 2
+
+[[frame.modbus.device_info.signals]]
+name = "Device_Type_Code"
+start_bit = 0
+bit_length = 16
+format = "hex"
+
+[[frame.modbus.device_info.signals]]
+name = "Inverter_Rated_Output"
+start_bit = 16
+bit_length = 16
+factor = 0.1
+unit = "kW"
+min = 1
+max = 50
+
+[frame.modbus.battery_status]
+register_number = 13019
+register_type = "input"
+length = 4
+
+[[frame.modbus.battery_status.signals]]
+name = "Battery_Voltage"
+start_bit = 0
+bit_length = 16
+factor = 0.1
+unit = "V"
+
+[[frame.modbus.battery_status.signals]]
+name = "Battery_SoC"
+start_bit = 48
+bit_length = 16
+factor = 0.1
+unit = "%"
+
+[frame.modbus.battery_config]
+register_number = 5630
+register_type = "input"
+length = 1
+
+[[frame.modbus.battery_config.signals]]
+name = "Battery_Current"
+start_bit = 0
+bit_length = 16
+signed = true
+factor = 0.1
+unit = "A"
+
+[frame.modbus.ems_control]
+register_number = 13049
+register_type = "holding"
+length = 3
+
+[[frame.modbus.ems_control.signals]]
+name = "EMS_Mode"
+start_bit = 0
+bit_length = 16
+format = "enum"
+writable = true
+[frame.modbus.ems_control.signals.enum]
+0 = "Self-Consume"
+2 = "Forced"
+
+[[frame.modbus.ems_control.signals]]
+name = "Forced_Charge_Discharge_Cmd"
+start_bit = 16
+bit_length = 16
+format = "enum"
+writable = true
+[frame.modbus.ems_control.signals.enum]
+170 = "Charge"
+187 = "Discharge"
+204 = "Stop"
+
+[[frame.modbus.ems_control.signals]]
+name = "Forced_Charge_Discharge_Power"
+start_bit = 32
+bit_length = 16
+unit = "W"
+max = 10000
+writable = true
+
+[frame.modbus.battery_power_limits]
+register_number = 33046
+register_type = "holding"
+length = 2
+
+[[frame.modbus.battery_power_limits.signals]]
+name = "Battery_Max_Charge_Power"
+start_bit = 0
+bit_length = 16
+factor = 10
+unit = "W"
+min = 50
+max = 10000
+writable = true
+
+[[frame.modbus.battery_power_limits.signals]]
+name = "Battery_Max_Discharge_Power"
+start_bit = 16
+bit_length = 16
+factor = 10
+unit = "W"
+min = 50
+max = 10000
+writable = true

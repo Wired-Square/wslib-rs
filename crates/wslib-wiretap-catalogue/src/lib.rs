@@ -10,6 +10,7 @@
 mod byte_name;
 pub mod dbc;
 pub mod decode;
+pub mod device;
 mod document;
 pub mod edit;
 pub mod framing_detect;
@@ -36,9 +37,9 @@ pub use layout::{FrameLayout, LayoutRange, RangeKind, frame_layout};
 pub use mirror::{MirrorTracker, MirrorVerdict};
 pub use model::{
     CanConfig, Catalogue, Confidence, DisplayHint, EffectiveDefaults, Endianness, Frame,
-    FrameTunnel, FunctionCode, HeaderField, IsoTpTunnelAddressing, IsoTpTunnelPayload, Meta,
-    ModbusConfig, Mux, MuxCase, NAME_KEYED_FRAME_ID, Protocol, RegisterType, SerialConfig, Signal,
-    SignalFormat, TunnelProtocol, UnknownRegisterType, ValidationError, WriteBank,
+    FrameTunnel, FunctionCode, HeaderField, IsoTpTunnelAddressing, IsoTpTunnelPayload, LimitKey,
+    Meta, ModbusConfig, Mux, MuxCase, NAME_KEYED_FRAME_ID, Protocol, RegisterType, SerialConfig,
+    Signal, SignalFormat, TunnelProtocol, UnknownRegisterType, ValidationError, WriteBank,
 };
 pub use mux_case::{CaseRange, compare_mux_case_keys, is_mux_case_key, mux_case_values};
 pub use parse::{CatalogueError, RtuRules, RtuRulesError, rtu_rules};
@@ -54,3 +55,7 @@ pub use uds::{
     DeclaredSafety, DtcFormat, ServiceSafety, UdsConfig, UdsEntry, UdsService, UdsTables,
 };
 pub use uds_frame::{DidRead, DidRecord, UdsSide};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

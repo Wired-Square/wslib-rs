@@ -7,13 +7,16 @@ Vector DBC. It takes bytes and returns values, with no I/O and no clock; the
 Modbus register map, poll schedules and RTU framing are wslib-modbus's.
 
 ```rust
-use wslib_wiretap_catalogue::{Catalogue, decode, validate};
+use wslib_wiretap_catalogue::{Catalogue, CatalogueError, decode, validate};
 
-let catalogue = Catalogue::parse(&text)?;     // shorthands and mirror/copy resolved
-let findings = validate::validate(&text);     // field path and message
-let frame = catalogue.frame(0x123).unwrap();
-for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
-    println!("{} = {}", s.name, s.display);
+fn show(text: &str, bytes: &[u8]) -> Result<(), CatalogueError> {
+    let catalogue = Catalogue::parse(text)?;     // shorthands and mirror/copy resolved
+    let findings = validate::validate(text);     // field path and message
+    let frame = catalogue.frame(0x123).unwrap();
+    for s in decode::decode_frame(&catalogue, frame, bytes).signals {
+        println!("{} = {}", s.name, s.display);
+    }
+    Ok(())
 }
 ```
 
@@ -63,7 +66,10 @@ for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
   text to the current schema. The typed ops (`SetFrame`, `UpsertSignal`,
   `SetTunnel`, `SetUdsEntry` and the rest) take form values and own the keys
   they model: one left unset is removed, and one they do not model is never
-  touched.
+  touched. A renamed Modbus frame, signal or enum label takes `[device]`'s
+  references to it along. An op that would make one mean another signal or
+  number is refused, so send a swap of two labels as one op, and swap two signal
+  names through a temporary one.
 - `mirror::MirrorTracker`: does a mirrored frame still agree with its source?
   Frames go in as `wslib_wiretap_protocol::FrameKey`, as a standard and an
   extended frame can share a number.
@@ -74,6 +80,51 @@ for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
   not parse, and the filename rules.
 - `byte_name` and `parse_byte_name`: the name a field cut without a catalogue
   is saved under.
+
+## Driving a device
+
+A catalogue's `[device]` says which model a product is, what it can handle and
+the commands that drive it over Modbus. A command is planned whole, before
+anything is sent, and only for a device whose model is known:
+
+```rust
+use std::collections::BTreeMap;
+use std::error::Error;
+
+use rust_decimal::Decimal;
+use wslib_wiretap_catalogue::Catalogue;
+use wslib_wiretap_catalogue::device::{CommandName, FromName, IdentifyValue, WriteRequest};
+
+/// `code` is what the device's identify signal just read, on this connection.
+/// `ours` is the most this site allows of each amount.
+fn charge(
+    catalogue: &Catalogue,
+    code: i64,
+    ours: &BTreeMap<FromName, Decimal>,
+) -> Result<Vec<WriteRequest>, Box<dyn Error>> {
+    let device = catalogue.identify(&IdentifyValue::Number(code))?;
+    let mut amounts = BTreeMap::new();
+    for (from, limits) in catalogue.command_limits(CommandName::Charge)? {
+        let ours = ours.get(&from).ok_or_else(|| format!("no limit of our own for {from}"))?;
+        amounts.insert(from, limits.highest.min(*ours));
+    }
+    Ok(device.plan(CommandName::Charge, &amounts)?)
+}
+```
+
+`highest` is the most the register takes, not what this battery or this site can
+bear, so an amount with no limit of the caller's own is an error and never
+`highest`. An amount below `lowest` is left as it is and refused: raising it
+would send more than was asked for.
+
+Nothing here sends. Send one `WriteRequest` per call, in order, and stop at the
+first failure. Never hand several to `wslib_modbus`'s `write_verified` at once:
+it joins neighbouring registers, so two steps would go out as one write.
+
+`validate::validate` reports what is wrong with the section, and
+`device::notes` what is only unfinished. `device::COMMANDS` lists the commands
+and the amounts each takes, and `device::FROM_NAMES` and `device::CAPABILITIES`
+describe the rest of the section's names, each with its unit.
 
 Catalogues already written read and write unchanged, byte for byte.
 `tests/fixtures/uds.toml` shows the ISO-TP tunnel and UDS keys 0.5.0 adds.
@@ -88,5 +139,5 @@ snake_case an edit op's fields and a tunnel's or framing's values had before
 0.5.0, and a `validate_*_fields` input's before 0.6.0, is still read.
 
 ```toml
-wslib-wiretap-catalogue = { version = "0.7", registry = "wired-square" }
+wslib-wiretap-catalogue = { version = "0.8", registry = "wired-square" }
 ```

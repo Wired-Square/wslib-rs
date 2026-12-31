@@ -1,5 +1,91 @@
 # Changelog
 
+## 0.8.0
+
+- Breaking, new public fields: `Catalogue::device`, `Signal::writable`,
+  `Signal::unreadable_limit` and `edit::SignalFields::writable`. A struct
+  literal that names every field needs them.
+- Breaking: `EditOp` gains the thirteen `[device]` ops below, which an
+  exhaustive match must take.
+- Breaking: `UpsertSignal` owns `writable`, so a form that doesn't send it
+  removes it from the file, as with `min` and `max`. It is written when true.
+  `false` means the same as absent and isn't written.
+- Breaking: no op renames a frame onto another one's key. `SetFrame` and
+  `UpsertFrame` with `rename_from`, and `RenameKey` under `frame.<protocol>`,
+  return an error where the key is taken, in every protocol and whatever
+  `error_if_exists` says. They deleted the frame that was there.
+- Fix: a parsed Modbus `Signal` has the `min` and `max` the file gives it. It
+  had neither, so a form that filled itself from it and saved with
+  `UpsertSignal` removed both from the file.
+- Fix: the signal a Modbus frame's own keys make has the `min`, `max`,
+  `confidence` and `precision` the frame gives.
+- Fix: a parsed Modbus `Signal` keeps its `notes`, `confidence` and
+  `precision` where another signal in its frame has a layout that is skipped.
+  All of them were dropped, and saving such a form removed the first two.
+- `[device]` describes the product a catalogue is for: its kind and make, its
+  port, how to tell its models apart, where its battery and solar readings
+  are, what it can handle, and the commands that drive it over Modbus.
+  `Catalogue::device` is the section as `device::Device`. A part that can't be
+  read is left out and reported, and loses nothing else. A file without the
+  section reads as it did.
+- A signal's `writable = true` is its author's claim that a command may write
+  it. No command writes a signal without it.
+- `Signal::unreadable_limit` (`unreadableLimit` in JSON and TS) is the
+  `LimitKey` of a `min` or `max` that is not a finite number, in any protocol.
+  Neither that limit nor `writable` is served then. A command or capability
+  that uses the signal is refused by that key, so a limit that can't be read
+  never passes for no limit.
+- `validate` reports what is wrong with a `[device]`. `device::notes` returns
+  what is only unfinished or worth a look, which is no fault.
+- `validate` reports `[meta.modbus]`'s `byte_order` in a file with commands and
+  no `default_byte_order`. wslib-modbus doesn't read it, so it would poll in
+  one order while commands are written in another.
+- `device::COMMANDS` lists every command with a description and the `from`
+  names it takes. `device::FROM_NAMES` and `device::CAPABILITIES` list every
+  `from` and capability with a description and its unit. All three serialise,
+  as `CommandInfo`, `FromInfo` and `CapabilityInfo` in TS.
+- `Catalogue::identify` matches the value read from a device to one model and
+  gives an `IdentifiedDevice`, the only thing that plans a command.
+  `IdentifiedDevice::plan` works the whole command out into `WriteRequest`s, or
+  gives the first reason none may be sent. `Catalogue::command_limits` gives
+  the lowest and highest of each amount a command needs, in watts or percent,
+  and `Catalogue::capability` where to read what the device can handle. An
+  amount outside its limits is refused, never brought inside them. One that
+  fills two signals is held to the range both accept.
+- `Capability::watts` turns a capability's reading into watts. A reading
+  outside the signal's own `min` and `max` is `None`, which is how a device
+  says "not available".
+- A command to device address 0, a broadcast on a serial line, is refused and
+  reported by `validate`. `device::notes` returns an address from 248 to 255
+  on a frame a command writes.
+- Send one `WriteRequest` per call, in order, and stop at the first failure.
+  Don't hand several to wslib-modbus's `write_verified` at once: it joins
+  neighbouring registers, and two steps would go out as one write.
+- `EditOp::SetDevice`, `SetDeviceModbus`, `SetDeviceIdentify`,
+  `SetDeviceModel`, `SetDeviceBattery`, `SetDeviceSolar`,
+  `SetDeviceCapability`, `SetDeviceCommand`, `RemoveDeviceCommand`,
+  `SetDeviceStep`, `MoveDeviceStep`, `SetDeviceLimits` and `SetDeviceTriedOn`
+  write each part of `[device]`, in whichever form the file has it. They take
+  the parts as `Device` serves them. A part left out is removed. A moved step
+  takes its comments along.
+- Every op that renames a `[frame.modbus]` frame or signal, the generic ones
+  too, updates `[device]`'s references to it. Deleting a frame or signal leaves
+  its references, and `validate` reports them.
+- The same ops update a step's `value` and a model's `identify` where a number
+  of the signal's `enum` gets a new label, so a command sends the same number as
+  before. Where two labels swap, each step takes the label its number has now.
+  A label whose number is gone from the `enum` is left alone.
+- An op is refused where it would make `[device]` mean another signal or number:
+  one that puts a name or label `[device]` uses on a second signal or number, or
+  gives one that is gone to another that was already there. Each op is judged
+  alone, so an editor sends a swap of two labels as one op, and swaps two signal
+  names through a temporary one. A file that already has such a duplicate can
+  still be edited.
+- `validate` reports a model whose `identify` is a label on two numbers, and
+  `Catalogue::identify` refuses it with `IdentifyError::AmbiguousLabel`.
+- A message counts steps, solar inputs and `tried_on` entries from 1. A
+  finding's `field`, an op's `index` and `PlanError::Step`'s `step` count from 0.
+
 ## 0.7.0
 
 - Breaking: `MirrorTracker` tells a standard frame from an extended one with

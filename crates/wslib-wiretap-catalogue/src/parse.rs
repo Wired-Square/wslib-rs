@@ -13,6 +13,7 @@ use toml::Value;
 use wslib_modbus::{LengthRule, ModbusRtuOptions, Selector, VendorLen};
 use wslib_modbus::{ManifestError, ModbusManifest};
 
+use crate::device::read_device;
 use crate::model::*;
 use crate::mux_case::{compare_mux_case_keys, is_mux_case_key};
 use crate::rtu::rtu_options_for;
@@ -267,7 +268,7 @@ pub(crate) fn id_ref_to_string(v: &Value) -> Option<String> {
 
 /// Port of `normaliseSignal`: map `byte_order` → `endianness`, carry fields.
 fn normalise_signal(raw: &Value, inherited: bool) -> Signal {
-    Signal {
+    let mut signal = Signal {
         name: as_str(raw, "name").map(str::to_string),
         start_bit: as_u32(raw, "start_bit"),
         bit_length: as_u32(raw, "bit_length"),
@@ -278,8 +279,6 @@ fn normalise_signal(raw: &Value, inherited: bool) -> Signal {
         offset: as_f64(raw, "offset"),
         unit: as_str(raw, "unit").map(str::to_string),
         precision: as_precision(raw),
-        min: as_f64(raw, "min"),
-        max: as_f64(raw, "max"),
         format: as_str(raw, "format").and_then(parse_format),
         enum_map: parse_enum_map(get(raw, "enum")),
         confidence: as_str(raw, "confidence").and_then(parse_confidence),
@@ -287,18 +286,48 @@ fn normalise_signal(raw: &Value, inherited: bool) -> Signal {
         inherited: inherited || as_bool(raw, "_inherited").unwrap_or(false),
         notes: parse_notes(raw),
         ..Default::default()
-    }
+    };
+    read_limits(&mut signal, raw);
+    signal
+}
+
+/// Whether a signal's `min` or `max` is there but sets no limit.
+pub(crate) fn is_unreadable_limit(raw: &Value, key: LimitKey) -> bool {
+    get(raw, key.as_str()).is_some() && finite(raw, key).is_none()
+}
+
+fn finite(raw: &Value, key: LimitKey) -> Option<f64> {
+    as_f64(raw, key.as_str()).filter(|n| n.is_finite())
+}
+
+fn read_limits(signal: &mut Signal, raw: &Value) {
+    signal.min = finite(raw, LimitKey::Min);
+    signal.max = finite(raw, LimitKey::Max);
+    signal.unreadable_limit = [LimitKey::Min, LimitKey::Max]
+        .into_iter()
+        .find(|key| is_unreadable_limit(raw, *key));
+    // A form that saves the signal drops the bad limit, and must not leave it
+    // writable without one.
+    signal.writable = as_bool(raw, "writable").filter(|_| signal.unreadable_limit.is_none());
 }
 
 fn parse_enum_map(v: Option<&Value>) -> Option<BTreeMap<i64, String>> {
-    let table = v?.as_table()?;
-    let mut out = BTreeMap::new();
-    for (k, val) in table {
-        if let (Ok(key), Some(label)) = (k.parse::<i64>(), val.as_str()) {
-            out.insert(key, label.to_string());
-        }
-    }
-    if out.is_empty() { None } else { Some(out) }
+    let entries = v?.as_table()?.iter();
+    let labels =
+        enum_labels(entries.filter_map(|(number, label)| Some((number.as_str(), label.as_str()?))));
+    Some(labels).filter(|labels| !labels.is_empty())
+}
+
+/// A number spelt twice has the label of the spelling that sorts last, whatever
+/// order the file has them in.
+pub(crate) fn enum_labels<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a str)>,
+) -> BTreeMap<i64, String> {
+    let sorted: BTreeMap<_, _> = entries.collect();
+    let labels = sorted.into_iter();
+    labels
+        .filter_map(|(number, label)| Some((number.parse().ok()?, label.to_string())))
+        .collect()
 }
 
 fn normalise_signals(body: &Value, inherited: bool) -> Vec<Signal> {
@@ -837,11 +866,10 @@ fn map_modbus_signal(
     base_register: u32,
     register_type: RegisterType,
 ) -> Signal {
-    let enum_map = s.enum_map.as_ref().map(|m| {
-        m.iter()
-            .filter_map(|(k, v)| k.parse::<i64>().ok().map(|n| (n, v.clone())))
-            .collect::<BTreeMap<i64, String>>()
-    });
+    let enum_map = s
+        .enum_map
+        .as_ref()
+        .map(|m| enum_labels(m.iter().map(|(k, v)| (k.as_str(), v.as_str()))));
     Signal {
         name: Some(s.name.clone()),
         start_bit: Some(s.start_bit),
@@ -861,6 +889,13 @@ fn map_modbus_signal(
         modbus_register_count: Some(register_type.address_span(s.bit_length)),
         ..Default::default()
     }
+}
+
+/// What the manifest leaves out of a signal, from the table that gives it.
+fn fill_modbus_signal(signal: &mut Signal, raw: &Value) {
+    read_limits(signal, raw);
+    signal.confidence = as_str(raw, "confidence").and_then(parse_confidence);
+    signal.precision = as_precision(raw);
 }
 
 fn modbus_frames(text: &str) -> Vec<Frame> {
@@ -1108,13 +1143,25 @@ impl Catalogue {
                 .map(str::to_string);
             let raw = body
                 .and_then(|b| get(b, "signals"))
-                .and_then(Value::as_array);
-            if let Some(raw) = raw.filter(|r| r.len() == frame.signals.len()) {
-                for (signal, raw) in frame.signals.iter_mut().zip(raw) {
-                    signal.confidence = as_str(raw, "confidence").and_then(parse_confidence);
-                    signal.notes = parse_notes(raw);
-                    signal.precision = as_precision(raw);
-                }
+                .and_then(Value::as_array)
+                .filter(|signals| !signals.is_empty());
+            if let (None, Some(body), [own]) = (raw, body, &mut frame.signals[..]) {
+                // The body's notes are the frame's.
+                fill_modbus_signal(own, body);
+            }
+            // The manifest skips a signal it can't lay out, so its signals are
+            // a subsequence of the file's.
+            let mut entries = raw.into_iter().flatten();
+            for signal in &mut frame.signals {
+                let Some(entry) = entries.find(|raw| {
+                    as_str(raw, "name") == signal.name.as_deref()
+                        && as_u32(raw, "start_bit") == signal.start_bit
+                        && as_u32(raw, "bit_length") == signal.bit_length
+                }) else {
+                    break;
+                };
+                fill_modbus_signal(signal, entry);
+                signal.notes = parse_notes(entry);
             }
             let mut inherited = Vec::new();
             // The device address is never set on the register itself — it's
@@ -1187,6 +1234,7 @@ impl Catalogue {
             uds,
             frames,
             nodes,
+            device: read_device(root, &mut Vec::new()),
             effective_defaults,
         }
     }
@@ -2022,6 +2070,22 @@ notes = "seen"
         assert_eq!(reg.signals[0].confidence, Some(Confidence::High));
         assert_eq!(reg.signals[0].notes, ["seen"]);
         assert!(reg.inherited_fields.contains(&"interval".to_string()));
+    }
+
+    #[test]
+    fn a_modbus_signal_keeps_its_notes_confidence_and_precision_beside_one_that_is_skipped() {
+        let toml = r#"
+[frame.modbus.1]
+signals = [
+  { name = "wide", start_bit = 0, bit_length = 80 },
+  { name = "v", start_bit = 0, bit_length = 16, confidence = "high", notes = "seen", precision = 2 },
+]
+"#;
+        let signals = &Catalogue::parse(toml).unwrap().frames[0].signals;
+        assert_eq!(signals.len(), 1);
+        assert_eq!(signals[0].confidence, Some(Confidence::High));
+        assert_eq!(signals[0].notes, ["seen"]);
+        assert_eq!(signals[0].precision, Some(2));
     }
 
     #[test]

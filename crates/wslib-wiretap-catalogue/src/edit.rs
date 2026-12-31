@@ -18,17 +18,31 @@
 //! The typed ops ([`EditOp::UpsertSignal`], [`EditOp::SetFrame`], …) carry those
 //! rules here instead: a caller sends form values and the op decides what is
 //! written. Notes are tidied by one rule wherever they are written, generic ops too.
+//!
+//! Whichever op renames a Modbus frame or signal, `[device]`'s references to it
+//! follow, unless another signal in the frame still has the old name. Deleting
+//! one leaves them, for [`crate::validate::validate`] to report.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::{Map, Value as Json};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use crate::DocumentError;
+use crate::device::{
+    CapabilityName, CapabilitySource, CommandStep, DeviceLimits, DeviceModbus, DeviceModel,
+    DeviceReadings, SignalRef, TriedOn,
+};
 use crate::model::Protocol;
 
+mod device;
+mod list;
+mod references;
 mod typed;
+pub use device::{DeviceFields, SolarFields};
+use references::References;
 pub use typed::{
     CanConfigFields, FrameFields, HeaderFieldFields, Mask, MetaFields, ModbusConfigFields,
     MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields, TunnelFields,
@@ -72,7 +86,8 @@ pub enum EditOp {
     },
     /// Upsert a `[frame.<protocol>.<key>]` table, preserving its existing
     /// `signals`/`mux`/`checksum` sub-tables. `rename_from` moves an existing
-    /// frame (carrying its sub-tables) before applying `value`. `initial_signals`
+    /// frame (carrying its sub-tables) before applying `value`, and is rejected
+    /// where `key` is another frame's. `initial_signals`
     /// are pushed only when the frame is newly created. CAN frame keys are kept
     /// numerically sorted.
     UpsertFrame {
@@ -122,7 +137,8 @@ pub enum EditOp {
     /// Rename `old`→`new` within the table at `parent_path` (carrying the child's
     /// body and comments), optionally applying `set_value` to the renamed child,
     /// re-sorting the parent numerically, and rewriting CAN `transmitter`
-    /// references. `error_if_exists` rejects a collision with an existing `new`.
+    /// references. `error_if_exists` rejects a collision with an existing `new`;
+    /// one between frames is always rejected.
     RenameKey {
         #[serde(alias = "parent_path")]
         parent_path: Vec<String>,
@@ -221,6 +237,97 @@ pub enum EditOp {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
         entry: Option<UdsEntryFields>,
+    },
+    /// `[device]`'s own keys; its parts are kept.
+    SetDevice {
+        device: DeviceFields,
+    },
+    /// Set `[device.modbus]`, or remove it when `modbus` is absent.
+    SetDeviceModbus {
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        modbus: Option<DeviceModbus>,
+    },
+    /// Set `[device.identify]`, or remove it when `identify` is absent.
+    SetDeviceIdentify {
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        identify: Option<SignalRef>,
+    },
+    /// Set `[device.model.<name>]`, or remove it when `model` is absent.
+    SetDeviceModel {
+        name: String,
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default, alias = "rename_from")]
+        rename_from: Option<String>,
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        model: Option<DeviceModel>,
+    },
+    /// Set `[device.battery]`, or remove it when `battery` is absent.
+    SetDeviceBattery {
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        battery: Option<DeviceReadings>,
+    },
+    /// Update the solar input at `index`, add one where there is no `index`, or
+    /// remove the one at `index` when `input` is absent.
+    SetDeviceSolar {
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        index: Option<usize>,
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        input: Option<SolarFields>,
+    },
+    /// Set every known name of `[device.capability]`; one not given is removed.
+    SetDeviceCapability {
+        capability: BTreeMap<CapabilityName, CapabilitySource>,
+    },
+    /// Add `[device.command.<name>]` if it is missing, or rename one to it. Its
+    /// steps are kept.
+    SetDeviceCommand {
+        name: String,
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default, alias = "rename_from")]
+        rename_from: Option<String>,
+    },
+    /// Remove a command and its steps (no-op if absent).
+    RemoveDeviceCommand {
+        name: String,
+    },
+    /// Update the step at `index` of an existing command, add one last where
+    /// there is no `index`, or remove the one at `index` when `step` is absent.
+    SetDeviceStep {
+        command: String,
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        index: Option<usize>,
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        step: Option<CommandStep>,
+    },
+    /// Move the step at `from` so that it is the one at `to`.
+    MoveDeviceStep {
+        command: String,
+        from: usize,
+        to: usize,
+    },
+    /// Set `[device.limits]`, or remove it when `limits` is absent.
+    SetDeviceLimits {
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        limits: Option<DeviceLimits>,
+    },
+    /// Update the `tried_on` entry at `index`, add one where there is no
+    /// `index`, or remove the one at `index` when `entry` is absent.
+    SetDeviceTriedOn {
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        index: Option<usize>,
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        entry: Option<TriedOn>,
     },
 }
 
@@ -343,10 +450,18 @@ pub fn apply_edit(text: &str, op: EditOp) -> Result<String, DocumentError> {
 /// Apply `ops` in order, parsing and printing once. All or nothing: the first
 /// failing op's `Err` is returned. A new catalogue is `apply_edits("", ops)`.
 /// The output keeps the line ending of the input's first line.
+///
+/// An op that would make `[device]` mean another signal or number is refused.
+/// Each op is judged alone, so a batch that passes through a duplicate name or
+/// label is refused even where it ends well: swap two names through a temporary
+/// one, and two labels in one op.
 pub fn apply_edits(text: &str, ops: &[EditOp]) -> Result<String, DocumentError> {
     let mut doc = text.parse::<DocumentMut>()?;
     for op in ops {
-        apply_op(&mut doc, op).map_err(DocumentError::Refused)?;
+        let references = References::of(&doc, op);
+        apply_op(&mut doc, op)
+            .and_then(|()| references.map_or(Ok(()), |r| r.follow(&mut doc)))
+            .map_err(DocumentError::Refused)?;
     }
     let out = doc.to_string();
     Ok(if first_line_ends_crlf(text) {
@@ -487,6 +602,33 @@ fn apply_op(doc: &mut DocumentMut, op: &EditOp) -> Result<(), String> {
             key,
             entry,
         } => typed::set_uds_entry(doc, node.as_deref(), *table, *key, entry.as_ref())?,
+        EditOp::SetDevice { device } => device::set_device(doc, device)?,
+        EditOp::SetDeviceModbus { modbus } => device::set_modbus(doc, modbus.as_ref())?,
+        EditOp::SetDeviceIdentify { identify } => device::set_identify(doc, identify.as_ref())?,
+        EditOp::SetDeviceModel {
+            name,
+            rename_from,
+            model,
+        } => device::set_model(doc, name, rename_from.as_deref(), model.as_ref())?,
+        EditOp::SetDeviceBattery { battery } => device::set_battery(doc, battery.as_ref())?,
+        EditOp::SetDeviceSolar { index, input } => device::set_solar(doc, *index, input.as_ref())?,
+        EditOp::SetDeviceCapability { capability } => device::set_capability(doc, capability)?,
+        EditOp::SetDeviceCommand { name, rename_from } => {
+            device::set_command(doc, name, rename_from.as_deref())?
+        }
+        EditOp::RemoveDeviceCommand { name } => device::remove_command(doc, name),
+        EditOp::SetDeviceStep {
+            command,
+            index,
+            step,
+        } => device::set_step(doc, command, *index, step.as_ref())?,
+        EditOp::MoveDeviceStep { command, from, to } => {
+            device::move_step(doc, command, *from, *to)?
+        }
+        EditOp::SetDeviceLimits { limits } => device::set_limits(doc, limits.as_ref())?,
+        EditOp::SetDeviceTriedOn { index, entry } => {
+            device::set_tried_on(doc, *index, entry.as_ref())?
+        }
     }
     Ok(())
 }
@@ -507,10 +649,14 @@ fn op_upsert_frame(
     let renamed = rename_from.map(norm).filter(|old| *old != newk);
     if let Some(old) = renamed {
         edit_table(navigate_create(doc, &section_path, true), |section| {
+            if section.contains_key(&newk) {
+                return Err(format!("frame '{newk}' already exists"));
+            }
             if let Some(item) = section.remove(old) {
                 section.insert(&newk, item);
             }
-        });
+            Ok(())
+        })?;
     }
 
     let frame_path = [section_path[0].clone(), proto.clone(), newk.clone()];
@@ -664,12 +810,13 @@ fn op_rename_key(
 ) -> Result<(), String> {
     let oldk = norm(old).to_string();
     let newk = norm(new).to_string();
+    let holds_frames = matches!(parent_path, [frame, _] if norm(frame) == "frame");
     edit_table(navigate_create(doc, parent_path, true), |parent| {
         if !parent.contains_key(&oldk) {
             return Err(format!("'{old}' not found"));
         }
         if oldk != newk {
-            if error_if_exists && parent.contains_key(&newk) {
+            if (error_if_exists || holds_frames) && parent.contains_key(&newk) {
                 return Err(format!("'{new}' already exists"));
             }
             if let Some(item) = parent.remove(&oldk) {

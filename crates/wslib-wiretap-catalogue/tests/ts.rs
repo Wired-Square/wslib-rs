@@ -4,11 +4,17 @@
 
 use ts_rs::{Config, TS};
 use wslib_modbus::{LengthRule, ModbusSignal, ModbusWrite, Selector, VendorLen};
+use wslib_wiretap_catalogue::device::{
+    AmountUnit, CapabilityInfo, CapabilityName, CapabilitySource, CommandInfo, CommandName,
+    CommandStep, CommandWrite, Device, DeviceCommand, DeviceLimits, DeviceModbus, DeviceModel,
+    DeviceReadings, FlowDirection, FromInfo, FromName, IdentifyValue, SignalRef, TriedOn,
+    WriteValue,
+};
 use wslib_wiretap_catalogue::model::{
     CanConfig, Catalogue, ChecksumParameters, Confidence, DisplayHint, EffectiveDefaults, Frame,
     FrameChecksum, FrameTunnel, FunctionCode, HeaderField, HeaderFieldPosition,
-    IsoTpTunnelAddressing, IsoTpTunnelPayload, Meta, ModbusConfig, Mux, MuxCase, NodeDef, Protocol,
-    RegisterType, SerialConfig, Signal, SignalFormat, TunnelProtocol, ValidationError,
+    IsoTpTunnelAddressing, IsoTpTunnelPayload, LimitKey, Meta, ModbusConfig, Mux, MuxCase, NodeDef,
+    Protocol, RegisterType, SerialConfig, Signal, SignalFormat, TunnelProtocol, ValidationError,
 };
 use wslib_wiretap_catalogue::summary::{CaseRow, CatalogueSummary, FrameRow, MuxRow};
 use wslib_wiretap_catalogue::validate::{ChecksumInput, ExistingFrame, FrameInput, SignalInput};
@@ -138,8 +144,10 @@ fn the_resolved_model_is_served_camel_case() {
          max?: number | null, format?: SignalFormat | null, enum?: { [key in string]: string } | null, \
          confidence?: Confidence | null, display?: DisplayHint | null, \
          notes?: Array<string>, inherited?: boolean, modbusRegister?: number | null, \
-         modbusRegisterCount?: number | null, };"
+         modbusRegisterCount?: number | null, writable?: boolean | null, \
+         unreadableLimit?: LimitKey | null, };"
     );
+    assert_eq!(decl::<LimitKey>(), "type LimitKey = \"min\" | \"max\";");
     assert_eq!(
         decl::<MuxCase>(),
         "type MuxCase = { signals: Array<Signal>, mux?: Mux | null, notes?: Array<string>, };"
@@ -237,11 +245,113 @@ fn the_resolved_model_is_served_camel_case() {
         decl::<Catalogue>(),
         "type Catalog = { meta: Meta, protocol: Protocol, can?: CanConfig | null, \
          serial?: SerialConfig | null, modbus?: ModbusConfig | null, uds?: UdsConfig | null, \
-         frames: Array<Frame>, nodes?: Array<NodeDef>, effectiveDefaults: EffectiveDefaults, };"
+         frames: Array<Frame>, nodes?: Array<NodeDef>, device?: Device | null, \
+         effectiveDefaults: EffectiveDefaults, };"
     );
     assert_eq!(
         decl::<ValidationError>(),
         "type ValidationError = { field: string, message: string, };"
+    );
+}
+
+/// A command, `from` and capability name is served as the file spells it.
+#[test]
+fn a_device_is_served_camel_case_with_its_names_as_the_file_has_them() {
+    assert_eq!(
+        decl::<Device>(),
+        "type Device = { kind?: string | null, make?: string | null, \
+         modbus?: DeviceModbus | null, identify?: SignalRef | null, \
+         models?: { [key in string]: DeviceModel }, battery?: DeviceReadings | null, \
+         solar?: Array<DeviceReadings>, \
+         capability?: { [key in CapabilityName]?: CapabilitySource }, \
+         commands?: { [key in string]: DeviceCommand }, limits?: DeviceLimits | null, \
+         triedOn?: Array<TriedOn>, };"
+    );
+    assert_eq!(
+        decl::<CommandWrite>(),
+        "type CommandWrite = { signal?: string | null, value?: WriteValue | null, \
+         from?: string | null, };"
+    );
+    assert_eq!(decl::<WriteValue>(), "type WriteValue = number | string;");
+    assert_eq!(
+        decl::<IdentifyValue>(),
+        "type IdentifyValue = number | string;"
+    );
+    assert_eq!(
+        decl::<CommandInfo>(),
+        "type CommandInfo = { name: CommandName, description: string, takes: Array<FromName>, };"
+    );
+    assert_eq!(
+        decl::<FromInfo>(),
+        "type FromInfo = { name: FromName, description: string, unit?: AmountUnit, };"
+    );
+    assert_eq!(
+        decl::<CapabilityInfo>(),
+        "type CapabilityInfo = { name: CapabilityName, description: string, unit: AmountUnit, };"
+    );
+    assert_eq!(
+        decl::<CapabilityName>(),
+        "type CapabilityName = \"rated\" | \"max_charge\" | \"max_discharge\" | \"max_import\" | \"max_export\";"
+    );
+    assert_eq!(
+        decl::<CommandName>(),
+        "type CommandName = \"charge\" | \"discharge\" | \"self_consume\" | \"charge_only\" | \
+         \"preserve\" | \"limit_solar\" | \"limit_output\";"
+    );
+    assert_eq!(
+        decl::<FromName>(),
+        "type FromName = \"power\" | \"max_charge_power\" | \"max_discharge_power\" | \
+         \"max_export_power\" | \"max_import_power\" | \"max_solar_power\" | \
+         \"max_output_power\" | \"max_output_percent\" | \"min\";"
+    );
+    assert_eq!(
+        decl::<AmountUnit>(),
+        "type AmountUnit = \"watts\" | \"percent\";"
+    );
+}
+
+#[test]
+fn every_part_of_a_device_is_declared() {
+    assert_eq!(
+        decl::<DeviceModbus>(),
+        "type DeviceModbus = { port?: number | null, };"
+    );
+    assert_eq!(
+        decl::<SignalRef>(),
+        "type SignalRef = { frame?: string | null, signal?: string | null, };"
+    );
+    assert_eq!(
+        decl::<DeviceModel>(),
+        "type DeviceModel = { identify?: IdentifyValue | null, };"
+    );
+    assert_eq!(
+        decl::<DeviceReadings>(),
+        "type DeviceReadings = { level?: SignalRef | null, voltage?: SignalRef | null, \
+         current?: SignalRef | null, power?: SignalRef | null, positive?: FlowDirection | null, };"
+    );
+    assert_eq!(
+        decl::<FlowDirection>(),
+        "type FlowDirection = \"charging\" | \"discharging\";"
+    );
+    assert_eq!(
+        decl::<CapabilitySource>(),
+        "type CapabilitySource = number | SignalRef;"
+    );
+    assert_eq!(
+        decl::<DeviceCommand>(),
+        "type DeviceCommand = { steps: Array<CommandStep>, };"
+    );
+    assert_eq!(
+        decl::<CommandStep>(),
+        "type CommandStep = { frame?: string | null, writes: Array<CommandWrite>, };"
+    );
+    assert_eq!(
+        decl::<DeviceLimits>(),
+        "type DeviceLimits = { writesPerRegisterPerDay?: number | null, };"
+    );
+    assert_eq!(
+        decl::<TriedOn>(),
+        "type TriedOn = { model?: string | null, firmware?: string | null, };"
     );
 }
 

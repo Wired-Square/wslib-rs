@@ -44,7 +44,7 @@ use crate::control::{bind_socket, serve_http1};
 use crate::extract::{Callers, Principal, ResolveCaller, Vouches};
 use crate::hooks::asserted;
 #[cfg(unix)]
-use crate::notice::Notices;
+use crate::notice::{ListenerAddress, Notices};
 
 /// Longer than the control socket's: the console keeps connections open.
 #[cfg(unix)]
@@ -158,6 +158,8 @@ pub async fn serve_app_socket(
     let path = path.as_path();
     refuse_unusable(path, console_uid)?;
     let (listener, _unlink) = bind_socket(path, &notices)?;
+    let notices = notices.at(ListenerAddress::Local(path.to_path_buf()));
+    notices.listening(None);
     let peers = AppPeers {
         peers: Peers {
             listener,

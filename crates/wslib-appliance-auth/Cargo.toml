@@ -18,7 +18,6 @@ sha2 = "0.10.9"
 subtle = { version = "2.5", default-features = false }
 thiserror = "2.0.8"
 tokio = { version = "1.53.3", default-features = false, features = ["rt"] }
-tracing = "0.1.41"
 wslib-appliance-store = { path = "../wslib-appliance-store", version = "0.3", registry = "wired-square" }
 wslib-appliance-types = { path = "../wslib-appliance-types", version = "0.2", registry = "wired-square" }
 wslib-auth = { path = "../wslib-auth", version = "0.1.5", registry = "wired-square", default-features = false, features = ["sqlite"] }

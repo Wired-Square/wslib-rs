@@ -43,7 +43,7 @@ use wslib_host::Sid;
 use super::windows_account::{named_actor, one_rid_under};
 use super::{ControlEndpoint, ControlRouter, ServeError, serve_bounded};
 use crate::extract::LOCAL_ACTOR;
-use crate::notice::{Notice, Notices};
+use crate::notice::{ListenerAddress, Notice, Notices};
 
 /// What an endpoint's group is granted: without `FILE_CREATE_PIPE_INSTANCE`, so
 /// a member cannot serve an instance of the pipe itself.
@@ -167,13 +167,15 @@ pub(super) async fn serve_secured(
             .create(&name, false)
             .map_err(|e| failing("creating a second instance")(e).at(&name))?,
     );
+    let notices = router.notices.at(ListenerAddress::Local(name.clone()));
+    notices.listening(Some(ceiling));
     let listener = PipeListener {
         name,
         security,
         listening: first,
         notices: router.notices.clone(),
     };
-    serve_bounded(listener, router, ceiling, stop).await
+    serve_bounded(listener, router, ceiling, stop, &notices).await
 }
 
 fn is_pipe_name(name: &Path) -> bool {

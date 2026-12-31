@@ -5,13 +5,13 @@ use tokio::net::{UnixListener, UnixStream};
 
 use crate::bounded::accepted;
 use crate::extract::LOCAL_ACTOR;
-use crate::notice::Notices;
+use crate::notice::ListenerNotices;
 
 /// A control or app socket, whose peer is the client's effective uid at
 /// `connect()`: `sudo` is audited as the account it ran as.
 pub(crate) struct Peers {
     pub(crate) listener: UnixListener,
-    pub(crate) notices: Notices,
+    pub(crate) notices: ListenerNotices,
 }
 
 impl Listener for Peers {

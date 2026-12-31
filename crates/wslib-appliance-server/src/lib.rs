@@ -4,16 +4,15 @@
 //! behind Home Assistant's ingress proxy. Most of it is
 //! `wslib-appliance-core`'s, re-exported here.
 //!
-//! Nothing here logs. `log_notice` below is the function in [`Notice`]'s docs,
-//! which logs what the appliance has to tell.
+//! Nothing here logs. `log_told` below is the app's own: paste it from
+//! [`Notice`]'s docs, which have it in full.
 //!
 //! ```no_run
 //! # #[cfg(unix)]
 //! # fn example() -> std::process::ExitCode {
 //! # use wslib_appliance_config::{ApplianceArgs, Resolver};
-//! # use wslib_appliance_server::{AppSocket, Server};
-//! # fn log_notice(_: wslib_appliance_server::Notice) {}
-//! # fn log_warning(_: &wslib_appliance_config::ConfigWarning) {}
+//! # use wslib_appliance_server::{AppSocket, Notice, Server};
+//! # fn log_told(_: wslib_appliance_server::Severity, _: &(dyn std::error::Error + 'static)) {}
 //! # use wslib_appliance_store::Store;
 //! # use wslib_appliance_types::Branding;
 //! # let args = ApplianceArgs::default();
@@ -21,18 +20,21 @@
 //! let _ = rustls::crypto::ring::default_provider().install_default();
 //! let logs = wslib_appliance_server::logs(&["myappliance"]);
 //! logs.feed(wslib_telemetry::Telemetry::new("info").journald()).init();
-//! wslib_appliance_server::daemon("myappliance", log_notice)
-//!     .run(|stop| async move {
+//! let on_notice = |notice: Notice| log_told(notice.severity(), &notice);
+//! wslib_appliance_server::daemon("myappliance", on_notice)
+//!     .run(move |stop| async move {
 //!         let resolver = Resolver::new("myappliance", "MYAPPLIANCE");
 //!         let (bootstrap, warnings) = resolver.resolve(&args);
-//!         warnings.iter().for_each(log_warning);
+//!         for warning in &warnings {
+//!             log_told(warning.severity(), warning);
+//!         }
 //!         let bootstrap = bootstrap?;
 //!         let store = Store::open(&bootstrap.db, None).await?;
 //!         let proxied = bootstrap.proxied.as_ref().ok_or("not behind a console")?;
 //!         let socket = AppSocket::new(&proxied.app_socket, proxied.console_uid);
 //!
 //!         let branding = Branding::unbranded();
-//!         let server = Server::new(store.clone(), branding, "1.0.0 (abc1234)", logs, log_notice);
+//!         let server = Server::new(store.clone(), branding, "1.0.0 (abc1234)", logs, on_notice);
 //!         let polling = tokio::spawn(poll(store, server.shutdown()));
 //!         let served = server.ui(bootstrap.ui.clone()).serve(&bootstrap, socket, stop).await;
 //!         polling.await?;
@@ -67,9 +69,9 @@
 //! [`audit!`] is that line, in a consuming crate as in this one:
 //! `audit!(&app, &who, "asked for a restart").await`, or
 //! `audit!(warn: &app, &who, "refused a restart").await` for a refusal. Where
-//! there is no [`ApplianceState`], the line is a `tracing` event named `audit`
-//! with an `actor` field, and an `actor_id` field only where the actor is
-//! authenticated:
+//! there is no [`ApplianceState`], the line is a `tracing` event named `audit`,
+//! from a crate named to [`logs`], with an `actor` field, and an `actor_id`
+//! field only where the actor is authenticated:
 //!
 //! ```
 //! # fn refuse(who: &wslib_appliance_server::Identity, device: &str) {
@@ -108,11 +110,11 @@ use wslib_homeassistant::ingress::Peers;
 pub use wslib_appliance_core::CancellationToken;
 pub use wslib_appliance_core::{
     About, Actor, Admin, ApiError, ApplianceState, BackupHooks, Clock, HookCaller, HostAdmin,
-    INGRESS_SOURCE, Identity, LOCAL_ACTOR, Logs, Mount, Notes, Notice, Operator, Panicked,
-    Principal, ProductAbout, REAUTHENTICATION_WINDOW, Reached, Reconciled, RequestBase,
-    ResolveCaller, ServeError, SessionAdmin, Severity, SweepEvent, TaskTable, Unclaimed,
-    Uncompressed, Viewer, audit, boottime, box_id, clean_name, daemon, feed, host_admin_only,
-    hostname, logs, reauthenticate, spawn_sweeper, sse, tls,
+    INGRESS_SOURCE, Identity, LOCAL_ACTOR, ListenerAddress, Logs, Mount, Notes, Notice, Operator,
+    Panicked, Principal, ProductAbout, REAUTHENTICATION_WINDOW, Reached, Reconciled, RequestBase,
+    ResolveCaller, ServeError, SessionAdmin, Severity, SocketAccess, SweepEvent, TaskTable,
+    Unclaimed, Uncompressed, Viewer, audit, boottime, box_id, clean_name, daemon, feed,
+    host_admin_only, hostname, logs, reauthenticate, spawn_sweeper, sse, tls,
 };
 
 #[doc(hidden)]

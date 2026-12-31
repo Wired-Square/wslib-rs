@@ -101,7 +101,7 @@ mod tests {
     /// 600 sent into a feed of 512: the gap in `seq` tells the client.
     #[tokio::test]
     async fn a_client_that_fell_behind_resumes_at_the_oldest_record_still_held() {
-        let logs = crate::logs(&[]);
+        let logs = crate::logs(&["wslib_appliance_core"]);
         let rx = logs.ring().subscribe();
         captured(&logs, || {
             for i in 0..600 {

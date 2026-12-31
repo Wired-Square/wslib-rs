@@ -7,9 +7,32 @@ use wslib_appliance_core::backend;
 use crate::testing::{Harness, body_json, captured};
 use crate::tests::admin;
 
+async fn capturing() -> Harness {
+    let builder = Harness::builder().logs(&["wslib_appliance_server"]);
+    builder.build().await
+}
+
+#[tokio::test]
+async fn an_audit_event_of_a_named_crates_route_is_a_row_and_a_line_on_the_screen() {
+    let doors = axum::routing::post(
+        async || tracing::warn!(name: "audit", actor = "admin", "refused to open the door"),
+    );
+    let app = Harness::builder()
+        .logs(&["wslib_appliance_server"])
+        .api(axum::Router::new().route("/doors", doors))
+        .build()
+        .await;
+    app.post("/api/doors").send().await;
+
+    let row = app.audit_row("refused to open the door").await;
+    assert_eq!((&*row.actor, &*row.level), ("admin", "WARN"));
+    let ring = backend::ring(backend::logs(app.state())).snapshot();
+    assert_eq!(ring.records[0].message, "refused to open the door");
+}
+
 #[tokio::test]
 async fn the_snapshot_is_the_ring_and_takes_a_browser_administrator_only() {
-    let app = Harness::new().await;
+    let app = capturing().await;
     captured(backend::logs(app.state()), || {
         tracing::warn!(device = "bench", "poll failed")
     });
@@ -42,7 +65,7 @@ async fn the_snapshot_is_the_ring_and_takes_a_browser_administrator_only() {
 
 #[tokio::test]
 async fn the_feed_is_an_event_stream_carrying_each_record_as_it_arrives() {
-    let app = Harness::new().await;
+    let app = capturing().await;
 
     let response = app
         .get("/api/logs/events")
@@ -87,7 +110,7 @@ async fn the_feed_reaches_the_console_over_the_app_socket_frame_by_frame() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use wslib_appliance_types::console::IDENTITY_HEADER;
 
-    let app = Harness::new().await;
+    let app = capturing().await;
     let socket = app
         .serve_app_socket(crate::tests::proxied::own_uid(app.dir()))
         .await;

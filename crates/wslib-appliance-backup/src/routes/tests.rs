@@ -1485,6 +1485,7 @@ async fn a_scheduled_backup_reports_what_it_took_and_rotated() {
     else {
         panic!("{events:?}");
     };
+    assert_eq!(rotated.to_string(), format!("rotated out {old}"));
     assert_eq!((files, file), (&vec![old], &written));
     assert_eq!(
         (rotated.severity(), taken.severity()),

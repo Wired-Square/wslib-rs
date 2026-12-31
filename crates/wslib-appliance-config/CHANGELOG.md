@@ -9,7 +9,10 @@
   one there that cannot be served from, a setting ignored because another
   source answered it, and a configuration file every account can read.
   `Display` says what was found, `source()` is the typed cause and
-  `severity()` how serious it is.
+  `severity()` how serious it is; the docs of wslib-appliance-core's `Notice`
+  have a function that logs one.
+- A configuration file every account can read is warned about even when it is
+  refused, for an unrecognised key say.
 - `Severity`, which wslib-appliance-core re-exports.
 
 ## 0.3.0

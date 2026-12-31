@@ -6,22 +6,31 @@
   route of the product's that calls `authenticate` answers its error through
   `sign_in_failed`, exported here.
 - A refused sign-in, password change or password reset is written to the
-  audit log directly, and no longer to the journal or the Logs screen.
+  audit log directly, and no longer to the journal or the Logs screen. Where
+  the reason is one that whoever tried was not told, such as an over-long
+  password or a stored hash that cannot be read, a `Notice` gives it as well.
 - **Breaking:** `Server::new` and `daemon` take a callback as their last
   argument, handed a `Notice` for each thing wslib-appliance-core logged, the
   serving pair a start mints or replaces included. An app that wants those
-  lines logs them there: see wslib-appliance-core 0.5.0, which has the
-  function to do it and the other changed signatures (`feed`,
-  `spawn_sweeper`, `TaskTable`, `ApiError::internal`).
-- `Notice`, `Severity`, `SweepEvent` and `Panicked` are exported, and
-  `testing::Harness::notices` answers those told since the last call.
+  lines logs them there, with the function in `Notice`'s docs: see
+  wslib-appliance-core 0.5.0, which lists the other changed signatures
+  (`feed`, `spawn_sweeper`, `TaskTable`, `ApiError::internal`).
+- `Notice`, `ListenerAddress`, `SocketAccess`, `Severity`, `SweepEvent` and
+  `Panicked` are exported, and `testing::Harness::notices` answers those told
+  since the last call. `testing::HarnessBuilder::on_notice` calls the app's
+  own logger with each as well.
 - This crate logs nothing either. An accept error, the connections closed at
   the grace period, and an HTTPS port kept in the settings by an earlier
   release and no longer read are each a `Notice`; the port's comes before
   anything is served.
-- Gone without a replacement: "listening" and "redirecting to https".
+- "listening", "redirecting to https" and the control socket's line are each a
+  `Notice::Listening`, with the address bound.
 - On wslib-appliance-config 0.4, whose `Resolver::resolve` returns its
   warnings beside its result.
+- **Breaking:** `logs` captures only the crates it is given, and axum's
+  `tracing` feature is off: see wslib-appliance-core 0.5.0.
+- `testing::HarnessBuilder::logs` names the crates a harness captures, so a
+  test can read the row a product's own `audit` event becomes.
 
 ## 0.4.0
 

@@ -12,24 +12,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use tracing_subscriber::Layer;
-use tracing_subscriber::registry::LookupSpan;
 use wslib_appliance_store::Store;
 use wslib_appliance_types::AuditRecord;
 use wslib_telemetry::log::TRUNCATED;
-use wslib_telemetry::{LogRecord, LogsBuilder, Tap, Telemetry};
+use wslib_telemetry::{Layer, LogRecord, LogsBuilder, LookupSpan, Subscriber, Tap, Telemetry};
 
 use crate::notice::{Notice, Notices};
-
-/// Every `wslib_appliance_*` crate, `wslib_db_sqlite`, `wslib_http_server` and
-/// `wslib_tls`: an audit event from a target neither here nor in the product's
-/// `crates` is dropped silently.
-const FAMILY_CRATES: &[&str] = &[
-    "wslib_appliance_*",
-    "wslib_db_sqlite",
-    "wslib_http_server",
-    "wslib_tls",
-];
 
 /// How many audit rows may wait for the store before one is lost.
 const AUDIT_QUEUE_DEPTH: usize = 64;
@@ -42,8 +30,9 @@ const ACTOR_FIELD: &str = "actor";
 
 const ACTOR_ID_FIELD: &str = "actor_id";
 
-/// The daemon's log ring, capturing the family's crates and the product's
-/// `crates`, spelt as `tracing` spells a target: `myappliance_server`.
+/// The daemon's log ring, capturing the product's `crates` and nothing else,
+/// spelt as `tracing` spells a target: `myappliance_server`. An `audit` event
+/// from a crate not named is dropped silently.
 pub fn logs(crates: &[&str]) -> Logs {
     Logs(ring(crates).build())
 }
@@ -54,8 +43,7 @@ pub fn logs_writing_to(crates: &[&str], file: &Path) -> Logs {
 }
 
 fn ring(crates: &[&str]) -> LogsBuilder {
-    let captures = [FAMILY_CRATES, crates].concat();
-    wslib_telemetry::Logs::builder(&captures).own_budget(&[ACTOR_FIELD, ACTOR_ID_FIELD])
+    wslib_telemetry::Logs::builder(crates).own_budget(&[ACTOR_FIELD, ACTOR_ID_FIELD])
 }
 
 /// The ring the audit rows and log screen read. Install one from [`logs`] with
@@ -73,7 +61,7 @@ impl Logs {
     /// The layer that fills this ring, for a subscriber of the product's own.
     pub fn layer<S>(&self) -> impl Layer<S> + Send + Sync + 'static
     where
-        S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+        S: Subscriber + for<'a> LookupSpan<'a>,
     {
         self.0.layer()
     }
@@ -214,43 +202,52 @@ fn as_audit(record: &LogRecord) -> Option<AuditRecord> {
 
 #[cfg(test)]
 mod tests {
-    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+    use wslib_telemetry::WithSubscriber;
     use wslib_telemetry::log::LOG_TEXT_MAX;
 
     use super::*;
     use crate::testing::{Told, captured};
 
+    fn this_crate() -> Logs {
+        logs(&["wslib_appliance_core"])
+    }
+
+    fn targets(logs: &Logs) -> Vec<String> {
+        let records = logs.ring().snapshot().records;
+        records.iter().map(|r| r.target.clone()).collect()
+    }
+
     #[test]
-    fn the_family_and_a_named_product_crate_are_captured_and_nothing_else() {
+    fn a_named_product_crate_is_captured_and_nothing_else() {
         let logs = logs(&["myappliance_core"]);
         captured(&logs, || {
             tracing::error!(target: "hyper::proto::h1", "connection closed");
             tracing::error!(target: "myappliance_corex::thing", "a crate whose name merely starts the same");
             tracing::info!(target: "myappliance_core::poller", "polled");
-            tracing::info!(target: "wslib_appliance_server::serve", "the family's own");
-            tracing::warn!(target: "wslib_db_sqlite::settings", "the store's database");
-            tracing::info!(target: "wslib_http_server", "listening");
-            tracing::info!(target: "wslib_http_server::redirect", "redirecting to https");
-            tracing::warn!(target: "wslib_tls::serving", "the pair was replaced");
+            tracing::info!("a crate not named");
         });
+        assert_eq!(targets(&logs), ["myappliance_core::poller"]);
+    }
 
-        let snapshot = logs.ring().snapshot();
-        let targets: Vec<_> = snapshot.records.iter().map(|r| r.target.as_str()).collect();
-        assert_eq!(
-            targets,
-            [
-                "myappliance_core::poller",
-                "wslib_appliance_server::serve",
-                "wslib_db_sqlite::settings",
-                "wslib_http_server",
-                "wslib_http_server::redirect",
-                "wslib_tls::serving"
-            ]
-        );
+    #[tokio::test]
+    async fn the_layer_in_a_subscriber_of_the_apps_own_feeds_the_screen_and_the_audit_log() {
+        let store = Store::open_in_memory(None).await.expect("store");
+        let logs = logs(&["myappliance"]);
+        let drain = write_audit_rows(logs.ring(), store.clone(), Told::default().notices());
+        let subscriber = tracing_subscriber::registry().with(logs.layer());
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(name: "audit", target: "myappliance::doors", actor = "admin", "refused");
+        });
+        close_audit_queue(&logs);
+        ends(drain).await;
+
+        assert_eq!(targets(&logs), ["myappliance::doors"]);
+        assert_eq!(audited(&store).await, ["admin"]);
     }
 
     fn audit_rows(emit: impl FnOnce()) -> Vec<AuditRecord> {
-        let logs = logs(&[]);
+        let logs = this_crate();
         let mut tap = logs
             .ring()
             .tap(AUDIT_NAME, AUDIT_QUEUE_DEPTH)
@@ -358,7 +355,7 @@ mod tests {
     #[tokio::test]
     async fn the_drain_writes_queued_rows_and_finishes_them_once_the_queue_closes() {
         let store = Store::open_in_memory(None).await.expect("store");
-        let logs = logs(&[]);
+        let logs = this_crate();
         let told = Told::default();
         let drain = write_audit_rows(logs.ring(), store.clone(), told.notices());
         let drain = tokio::spawn(drain);
@@ -384,7 +381,7 @@ mod tests {
     #[tokio::test]
     async fn the_queue_opens_when_the_drain_is_called_not_when_it_first_runs() {
         let store = Store::open_in_memory(None).await.expect("store");
-        let logs = logs(&[]);
+        let logs = this_crate();
         let drain = write_audit_rows(logs.ring(), store.clone(), Told::default().notices());
 
         captured(&logs, || {
@@ -399,7 +396,7 @@ mod tests {
     #[tokio::test]
     async fn a_second_drain_is_refused_and_the_first_keeps_draining() {
         let store = Store::open_in_memory(None).await.expect("store");
-        let logs = logs(&[]);
+        let logs = this_crate();
         let ring = logs.ring();
         let told = Told::default();
         let first = write_audit_rows(ring, store.clone(), told.notices());
@@ -424,7 +421,7 @@ mod tests {
     #[tokio::test]
     async fn a_full_queue_loses_rows_and_the_drain_reports_how_many() {
         let store = Store::open_in_memory(None).await.expect("store");
-        let logs = logs(&[]);
+        let logs = this_crate();
         let told = Told::default();
         let drain = write_audit_rows(logs.ring(), store.clone(), told.notices());
 
@@ -450,7 +447,7 @@ mod tests {
     async fn told_by_an_auditing_callback(rows: usize, emitted: usize) -> Vec<Notice> {
         let store = Store::open_in_memory(None).await.expect("store");
         store.close().await;
-        let logs = logs(&[]);
+        let logs = this_crate();
         let told = Told::default();
         let keep = told.callback();
         let notices = Notices::new(move |notice| {

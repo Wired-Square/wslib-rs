@@ -23,7 +23,7 @@ wslib-appliance-core = { path = "../wslib-appliance-core", version = "=0.5.0", r
 wslib-appliance-store = { path = "../wslib-appliance-store", version = "0.3", registry = "wired-square" }
 wslib-appliance-types = { path = "../wslib-appliance-types", version = "0.2", registry = "wired-square" }
 wslib-service = { path = "../wslib-service", version = "0.3", registry = "wired-square" }
-wslib-telemetry = { path = "../wslib-telemetry", version = "0.1.9", registry = "wired-square", default-features = false, features = ["setup"] }
+wslib-telemetry = { path = "../wslib-telemetry", version = "0.1.12", registry = "wired-square", default-features = false, features = ["setup"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.183"

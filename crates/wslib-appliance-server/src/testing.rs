@@ -30,7 +30,8 @@ use wslib_appliance_types::console::{ConsoleIdentity, IDENTITY_HEADER};
 use wslib_appliance_types::{AppLink, Role};
 
 use crate::{
-    About, ApiError, ApplianceState, BackupHooks, CancellationToken, Front, Mount, Notes, Server,
+    About, ApiError, ApplianceState, BackupHooks, CancellationToken, Front, Logs, Mount, Notes,
+    Server,
 };
 
 const LOGO: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
@@ -74,6 +75,8 @@ pub struct HarnessBuilder {
     routes: Vec<(&'static str, Mount)>,
     front: Front,
     console_apps: Vec<ConsoleApp>,
+    logs: Logs,
+    on_notice: Box<dyn Fn(&crate::Notice) + Send + Sync>,
 }
 
 #[derive(Clone)]
@@ -118,6 +121,21 @@ impl HarnessBuilder {
             },
             usernames: usernames.iter().map(ToString::to_string).collect(),
         });
+        self
+    }
+
+    /// Capture `crates`, as [`logs`](crate::logs) does; without this the
+    /// harness captures none, and a product's `audit` event is no row.
+    pub fn logs(mut self, crates: &[&str]) -> Self {
+        self.logs = crate::logs(crates);
+        self
+    }
+
+    /// Call `callback` with every [`Notice`](crate::Notice), as it is told and
+    /// so inside the request that raised it; [`Harness::notices`] still answers
+    /// them. A second call replaces the first.
+    pub fn on_notice(mut self, callback: impl Fn(&crate::Notice) + Send + Sync + 'static) -> Self {
+        self.on_notice = Box::new(callback);
         self
     }
 
@@ -207,8 +225,9 @@ impl HarnessBuilder {
         self
     }
 
-    /// The appliance's tasks run as under `serve`, so a product's `audit` event
-    /// reaches the audit log a moment later: see [`Harness::audit_row`].
+    /// The appliance's tasks run as under `serve`, so an `audit` event from a
+    /// crate named to [`logs`](Self::logs) reaches the audit log a moment
+    /// later: see [`Harness::audit_row`].
     pub async fn build(self) -> Harness {
         #[cfg(test)]
         crate::install_test_provider();
@@ -222,8 +241,8 @@ impl HarnessBuilder {
             store,
             harness_branding(self.app_name),
             Harness::VERSION,
-            crate::logs(&[]),
-            told.callback(),
+            self.logs,
+            told.callback_after(self.on_notice),
         );
         if let Some((bytes, content_type)) = self.logo {
             server = server.logo(Bytes::from_static(bytes), content_type);
@@ -301,6 +320,8 @@ impl Harness {
             routes: Vec::new(),
             front: Front::Console,
             console_apps: Vec::new(),
+            logs: crate::logs(&[]),
+            on_notice: Box::new(|_| ()),
         }
     }
 
@@ -315,7 +336,7 @@ impl Harness {
             path.clone(),
             console_uid,
             self.stop.token().clone(),
-            self.told.notices(),
+            backend::notices(&self.state).clone(),
         ));
         bound(&path).await;
         path
@@ -330,7 +351,7 @@ impl Harness {
             path.clone(),
             console_uid,
             self.stop.token().clone(),
-            self.told.notices(),
+            backend::notices(&self.state).clone(),
         ));
         bound(&path).await;
         path
@@ -362,9 +383,10 @@ impl Harness {
         &self.state.store
     }
 
-    /// The [`Notice`](crate::Notice)s told since the last call.
+    /// The [`Notice`](crate::Notice)s told since the last call, but for
+    /// `OsTrustUnread`, which is this machine's and may land at any moment.
     pub fn notices(&self) -> Vec<crate::Notice> {
-        self.told.take()
+        self.told.take_but_os_trust()
     }
 
     /// What [`Server::shutdown`] hands a product: a child that fires at

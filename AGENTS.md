@@ -51,11 +51,10 @@ publishing them.
 - A library emits nothing. Everything it tells its consumer is a typed value
   in its API: a return value, an event stream, a progress callback or
   stream, or stats. A background task always has a channel the consumer
-  holds. wslib-telemetry is exempt, as the consumer's own tool. The
-  `tracing` calls still in the `wslib-appliance-*` family are debt to remove,
-  not precedent: add none. ci.sh refuses a `tracing` or `log` dependency, tower-http's
+  holds. wslib-telemetry is exempt, as the consumer's own tool. ci.sh refuses
+  a `tracing` or `log` dependency, axum's `tracing` feature, tower-http's
   request logger, or a print in library code, in a crate not listed in
-  `scripts/may-emit.txt`.
+  `scripts/may-emit.txt`. A test takes `tracing` as a dev-dependency.
 - wslib-error's `Chain` is the one rendering of an error with its causes. No
   crate walks `source()` to join a chain of its own, and a library renders
   one only at a text boundary it owns, such as a log line or a response

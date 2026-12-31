@@ -338,12 +338,12 @@ impl Resolver {
             config_dir
         };
 
-        let file = known_keys_from(&config_path, named.is_some())?;
         if everyone_can_read(&config_path) {
             warnings.push(ConfigWarning::ReadableByEveryone {
                 path: config_path.clone(),
             });
         }
+        let file = known_keys_from(&config_path, named.is_some())?;
         let package = self.package_file()?;
 
         let state_dir = systemd_dir("STATE_DIRECTORY");
@@ -713,7 +713,8 @@ impl Key {
 #[cfg(unix)]
 fn everyone_can_read(config_path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(config_path).is_ok_and(|file| file.permissions().mode() & 0o004 != 0)
+    std::fs::metadata(config_path)
+        .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o004 != 0)
 }
 
 #[cfg(not(unix))]
@@ -1097,6 +1098,34 @@ mod tests {
         };
         assert_eq!(*path, file);
         assert_eq!(warning.severity(), Severity::Warning);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_every_account_can_read_is_warned_about_even_when_it_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = Env::set(&[]);
+        for (body, refused) in [
+            ("https_prot = 8443", "unrecognised setting: https_prot"),
+            ("ssh_user = 'me'", "ssh_user is no longer read"),
+            ("https_port = ", "cannot parse"),
+        ] {
+            let (_dir, args) = with_file(body);
+            let file = args.config.clone().expect("named");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+            let (settled, warnings) = resolver().resolve(&args);
+            let error = settled.expect_err(body).to_string();
+            assert!(error.contains(refused), "{error}");
+            assert!(
+                matches!(&warnings[..], [ConfigWarning::ReadableByEveryone { path }] if *path == file),
+                "{body}: {warnings:?}"
+            );
+
+            std::fs::remove_file(&file).expect("remove");
+            let (settled, warnings) = resolver().resolve(&args);
+            assert!(matches!(settled, Err(ConfigError::Read { .. })));
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
     }
 
     #[test]

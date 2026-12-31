@@ -4,32 +4,34 @@
 //! product behind a console takes `wslib-appliance-server` instead, from the
 //! same [`Mount`]s. Most of it is `wslib-appliance-core`'s, re-exported here.
 //!
-//! `log_notice` below is the function in [`Notice`]'s docs, which logs what the
-//! appliance has to tell.
+//! Nothing here logs. `log_told` below is the app's own: paste it from
+//! [`Notice`]'s docs, which have it in full.
 //!
 //! ```no_run
-//! # fn log_notice(_: wslib_appliance_https::Notice) {}
+//! # fn log_told(_: wslib_appliance_https::Severity, _: &(dyn std::error::Error + 'static)) {}
 //! # fn example() -> std::process::ExitCode {
 //! # use wslib_appliance_config::{ApplianceArgs, Resolver, ServingArgs};
-//! # use wslib_appliance_https::Server;
-//! # fn log_warning(_: &wslib_appliance_config::ConfigWarning) {}
+//! # use wslib_appliance_https::{Notice, Server};
 //! # use wslib_appliance_store::Store;
 //! # use wslib_appliance_types::Branding;
 //! # let (args, serving) = (ApplianceArgs::default(), ServingArgs::default());
 //! let _ = rustls::crypto::ring::default_provider().install_default();
 //! let logs = wslib_appliance_https::logs(&["myappliance"]);
 //! logs.feed(wslib_telemetry::Telemetry::new("info").journald()).init();
-//! wslib_appliance_https::daemon("myappliance", log_notice)
-//!     .run(|stop| async move {
+//! let on_notice = |notice: Notice| log_told(notice.severity(), &notice);
+//! wslib_appliance_https::daemon("myappliance", on_notice)
+//!     .run(move |stop| async move {
 //!         let resolver = Resolver::new("myappliance", "MYAPPLIANCE").serving(&serving);
 //!         let (bootstrap, warnings) = resolver.resolve(&args);
-//!         warnings.iter().for_each(log_warning);
+//!         for warning in &warnings {
+//!             log_told(warning.severity(), warning);
+//!         }
 //!         let bootstrap = bootstrap?;
 //!         let store = Store::open(&bootstrap.db, None).await?;
 //!
 //!         // `wslib_build_id::build_version!()` in a real product.
 //!         let branding = Branding::unbranded();
-//!         let server = Server::new(store, branding, "1.0.0 (abc1234)", logs, log_notice);
+//!         let server = Server::new(store, branding, "1.0.0 (abc1234)", logs, on_notice);
 //!         server.ui(bootstrap.ui.clone()).serve(&bootstrap, stop).await?;
 //!         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
 //!     })
@@ -80,11 +82,11 @@ use wslib_appliance_types::Branding;
 pub use wslib_appliance_core::CancellationToken;
 pub use wslib_appliance_core::{
     About, Actor, Admin, ApiError, ApplianceState, Clock, HostAdmin, INGRESS_SOURCE, Identity,
-    LOCAL_ACTOR, Logs, Mount, Notice, Operator, Panicked, Principal, ProductAbout,
+    LOCAL_ACTOR, ListenerAddress, Logs, Mount, Notice, Operator, Panicked, Principal, ProductAbout,
     REAUTHENTICATION_WINDOW, Reached, Reconciled, RequestBase, ResolveCaller, ServeError,
-    SessionAdmin, Severity, SweepEvent, TaskTable, Unclaimed, Viewer, audit, boottime, box_id,
-    clean_name, daemon, feed, host_admin_only, hostname, issue_session, logs, reauthenticate,
-    session_cookie, session_token_in, sign_in_failed, spawn_sweeper, sse, tls,
+    SessionAdmin, Severity, SocketAccess, SweepEvent, TaskTable, Unclaimed, Viewer, audit,
+    boottime, box_id, clean_name, daemon, feed, host_admin_only, hostname, issue_session, logs,
+    reauthenticate, session_cookie, session_token_in, sign_in_failed, spawn_sweeper, sse, tls,
 };
 
 #[doc(hidden)]

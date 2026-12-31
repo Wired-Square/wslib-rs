@@ -427,7 +427,6 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
- "tracing",
 ]
 
 [[package]]
@@ -446,7 +445,6 @@ dependencies = [
  "sync_wrapper",
  "tower-layer",
  "tower-service",
- "tracing",
 ]
 
 [[package]]
@@ -8312,7 +8310,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
  "wslib-appliance-store",
  "wslib-appliance-types",
  "wslib-auth",
@@ -8341,7 +8338,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
  "wslib-appliance-auth",
  "wslib-appliance-core",
  "wslib-appliance-https",
@@ -8374,7 +8370,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml 1.1.8+spec-1.1.0",
- "tracing",
  "wslib-http-scaffold",
 ]
 
@@ -9387,7 +9382,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-telemetry"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "chrono",
  "log",

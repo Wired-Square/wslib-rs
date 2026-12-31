@@ -16,7 +16,7 @@ onboarding. A request may do what its endpoint's ceiling allows.
 - **`daemon`** is the `wslib-service` daemon to run it under, and
   **`install_logs`** the log ring and the file it writes. `daemon` and
   `Service::new` each take a callback, handed a `Notice` for each thing that
-  happens outside an answer; the example in `Notice`'s docs logs every one.
+  happens outside an answer; the function in `Notice`'s docs logs every one.
 - **`Service::api`**, **`about`**, **`logo`** and **`task`** add the
   product's routes, About rows and background work, as on
   `wslib-appliance-server`. **`local_api`** mounts routes that a backend with
@@ -47,6 +47,7 @@ let _ = rustls::crypto::ring::default_provider().install_default();
   let logs = wslib_appliance_service::logs(&[]);
   let service = Service::new(store, branding(), "0.0.0", logs, told.callback()).api(my_routes());
   let harness = builder.serve(service).await;
+  told.take(); // each endpoint's `Notice::Listening`
   assert_eq!(harness.get(Role::Viewer, "/api/devices").send().await.status(), StatusCode::FORBIDDEN);
   harness.stop().await;
   assert!(told.take().is_empty());

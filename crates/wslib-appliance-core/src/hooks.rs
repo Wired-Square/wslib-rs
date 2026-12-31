@@ -293,7 +293,7 @@ mod listener {
     use crate::console::{HEADER_READ_TIMEOUT, refuse_unusable};
     use crate::control::socket::Peers;
     use crate::control::{bind_socket, serve_http1};
-    use crate::notice::Notices;
+    use crate::notice::{ListenerAddress, Notices};
 
     /// Serve `hooks` to `console_uid` alone; `path`'s directory is not created,
     /// and the overflow uid is refused.
@@ -306,6 +306,8 @@ mod listener {
     ) -> Result<(), ServeError> {
         refuse_unusable(&path, console_uid)?;
         let (listener, _unlink) = bind_socket(&path, &notices)?;
+        let notices = notices.at(ListenerAddress::Local(path.clone()));
+        notices.listening(None);
         let console = ConsoleOnly {
             peers: Peers {
                 listener,

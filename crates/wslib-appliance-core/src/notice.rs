@@ -1,6 +1,8 @@
 //! What the appliance has to tell its app and nothing returns: the [`Notice`]s
 //! handed to the callback the app builds its server with.
 
+use std::fmt::Display;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,7 +12,7 @@ use wslib_appliance_auth::{Ceremony, NotRehashed, PasskeyRefusal, UnreadableHash
 /// Re-exported, because [`Notice::severity`] answers with one.
 pub use wslib_appliance_config::Severity;
 use wslib_appliance_store::StoreError;
-use wslib_appliance_types::{AuditRecord, User};
+use wslib_appliance_types::{AuditRecord, Role, User};
 use wslib_crypto_x509::SubjectAltName;
 use wslib_http_server::AcceptError;
 use wslib_service::Fault;
@@ -22,23 +24,38 @@ pub(crate) type Cause = Box<dyn std::error::Error + Send + Sync>;
 ///
 /// `Display` says what happened and `source()` is why, raw: a URL in it keeps
 /// its credentials, and a database driver's text may quote a row. Render the
-/// cause by its `Display`, never its `Debug`, and strip it:
+/// cause by its `Display`, never its `Debug`, and strip it. One function logs
+/// everything the family has to tell:
 ///
 /// ```
 /// use std::error::Error;
-/// use wslib_appliance_core::{Notice, Severity};
+/// use wslib_appliance_core::{Notice, Severity, SweepEvent};
 ///
-/// fn log(notice: Notice) {
-///     let cause = notice
+/// fn log_told(severity: Severity, told: &(dyn Error + 'static)) {
+///     let cause = told
 ///         .source()
 ///         .map(|cause| wslib_telemetry::foreign_error(&wslib_error::Chain::new(cause)));
-///     match notice.severity() {
-///         Severity::Error => tracing::error!(cause, "{notice}"),
-///         Severity::Warning => tracing::warn!(cause, "{notice}"),
-///         Severity::Info => tracing::info!(cause, "{notice}"),
+///     match severity {
+///         Severity::Error => tracing::error!(cause, "{told}"),
+///         Severity::Warning => tracing::warn!(cause, "{told}"),
+///         Severity::Info => tracing::info!(cause, "{told}"),
 ///     }
 /// }
+///
+/// // For a server and its daemon, for `spawn_sweeper`, and for what
+/// // `Resolver::resolve` returned.
+/// # use wslib_appliance_config::ConfigWarning;
+/// # fn example(warnings: Vec<ConfigWarning>) -> (impl Fn(Notice), impl Fn(SweepEvent)) {
+/// let on_notice = |notice: Notice| log_told(notice.severity(), &notice);
+/// let on_sweep = |event: SweepEvent| log_told(event.severity(), &event);
+/// for warning in &warnings {
+///     log_told(warning.severity(), warning);
+/// }
+/// # (on_notice, on_sweep)
+/// # }
 /// ```
+///
+/// wslib-appliance-backup's `ScheduleEvent` is logged as a `SweepEvent` is.
 ///
 /// The callback runs where the thing happened, on a request's task or an
 /// accept loop, so it must not block, and a panic in it unwinds into that
@@ -61,7 +78,7 @@ pub enum Notice {
 
     /// Rows from `audit` events that are not in the audit log: the queue was
     /// full, or the store refused a row the callback itself caused.
-    #[error("{rows} audit rows were lost")]
+    #[error("lost {}", counted(rows, "audit row"))]
     AuditRowsLost { rows: u64 },
 
     /// Two servers were built on one [`Logs`](crate::Logs); the first writes
@@ -69,13 +86,34 @@ pub enum Notice {
     #[error("the audit bridge was started twice; the second is ignored")]
     AuditBridgeStartedTwice,
 
+    /// A listener is bound, and accepts nothing before this is told.
+    #[error("listening on {listener}{}", bound_as(access, ceiling))]
+    Listening {
+        listener: ListenerAddress,
+        /// Of a Unix socket's file; `None` too where it could not be read.
+        access: Option<SocketAccess>,
+        /// The highest role a control endpoint grants; no other listener has one.
+        ceiling: Option<Role>,
+    },
+
     /// The listener goes on accepting.
-    #[error(transparent)]
-    Accept(AcceptError),
+    #[error("the listener at {listener} did not take a connection")]
+    Accept {
+        listener: ListenerAddress,
+        source: AcceptError,
+    },
 
     /// Connections closed for outlasting the grace period.
-    #[error("closed {connections} connections still open after {grace:?}")]
-    OpenAtGrace { connections: usize, grace: Duration },
+    #[error(
+        "closed {} at {listener} still open after {} s",
+        counted(connections, "connection"),
+        grace.as_secs()
+    )]
+    OpenAtGrace {
+        listener: ListenerAddress,
+        connections: usize,
+        grace: Duration,
+    },
 
     /// The service manager could not be told something, or a signal not
     /// listened for.
@@ -99,7 +137,7 @@ pub enum Notice {
     #[error("the lookup of the account behind {peer} panicked")]
     AccountLookupPanicked { peer: String, source: JoinError },
 
-    #[error("minted a serving pair at {} for {names:?}", cert.display())]
+    #[error("minted a serving pair at {} for {}", cert.display(), listed(names))]
     PairMinted {
         cert: PathBuf,
         names: Vec<SubjectAltName>,
@@ -107,9 +145,10 @@ pub enum Notice {
 
     /// [`PairSetAside`](Self::PairSetAside) came before it, with why.
     #[error(
-        "minted a serving pair at {} for {names:?} in place of the unusable one; its key is new, \
+        "minted a serving pair at {} for {} in place of the unusable one; its key is new, \
          so a client that pinned the old one refuses it",
-        cert.display()
+        cert.display(),
+        listed(names)
     )]
     PairReplaced {
         cert: PathBuf,
@@ -118,7 +157,11 @@ pub enum Notice {
 
     /// Files of the serving pair at `cert` that could not be used are now at
     /// `paths`.
-    #[error("moved unusable files of the serving pair at {} aside to {paths:?}", cert.display())]
+    #[error(
+        "moved what was unusable of the serving pair at {} aside to {}",
+        cert.display(),
+        listed(paths.iter().map(|path| path.display()))
+    )]
     PairSetAside {
         cert: PathBuf,
         paths: Vec<PathBuf>,
@@ -162,11 +205,15 @@ pub enum Notice {
     #[error("a registered task panicked")]
     TaskPanicked(#[source] JoinError),
 
-    #[error("{tasks} registered tasks had not ended after {grace:?} and were not waited for")]
+    #[error(
+        "stopped waiting for {} after {} s",
+        counted(tasks, "registered task"),
+        grace.as_secs()
+    )]
     TasksOutlastedGrace { tasks: usize, grace: Duration },
 
     /// Work a disconnected client does not cut short, such as a restore.
-    #[error("work run to completion had not ended after {grace:?} and was not waited for")]
+    #[error("stopped waiting for work run to completion after {} s", grace.as_secs())]
     WorkOutlastedGrace { grace: Duration },
 
     #[error("could not read {}, so the page answers 404", path.display())]
@@ -285,7 +332,7 @@ impl Notice {
             Self::RequestFailed(_)
             | Self::AuditRowRefused { .. }
             | Self::AuditBridgeStartedTwice
-            | Self::Accept(_)
+            | Self::Accept { .. }
             | Self::Service(Fault::Signal { .. })
             | Self::TaskPanicked(_)
             | Self::LogoType { .. }
@@ -297,13 +344,86 @@ impl Notice {
             | Self::TotpKeyUnreadable { .. } => Severity::Error,
             #[cfg(windows)]
             Self::PipeInstance { .. } => Severity::Error,
-            Self::PairMinted { .. }
+            Self::Listening { .. }
+            | Self::PairMinted { .. }
             | Self::PasswordNotRehashed {
                 source: NotRehashed::PasswordChanged,
                 ..
             }
             | Self::EndedSessionRefused { .. } => Severity::Info,
             _ => Severity::Warning,
+        }
+    }
+}
+
+fn counted<N: Display + PartialEq + From<u8>>(count: &N, noun: &str) -> String {
+    let plural = if *count == N::from(1) { "" } else { "s" };
+    format!("{count} {noun}{plural}")
+}
+
+fn listed(items: impl IntoIterator<Item: ToString>) -> String {
+    let items: Vec<_> = items.into_iter().map(|item| item.to_string()).collect();
+    items.join(", ")
+}
+
+fn bound_as(access: &Option<SocketAccess>, ceiling: &Option<Role>) -> String {
+    let access = access.map(|access| format!(", {access}"));
+    let ceiling = ceiling.map(|ceiling| format!(", for roles up to {ceiling}"));
+    access.into_iter().chain(ceiling).collect()
+}
+
+/// Who may open a Unix socket, as read back from its file: its group is its
+/// directory's on macOS, and on Linux the process's unless the directory is
+/// setgid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SocketAccess {
+    pub gid: u32,
+    /// The permission bits alone.
+    pub mode: u32,
+}
+
+impl SocketAccess {
+    #[cfg(unix)]
+    fn of(listener: &ListenerAddress) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let ListenerAddress::Local(path) = listener else {
+            return None;
+        };
+        let bound = std::fs::metadata(path).ok()?;
+        Some(Self {
+            gid: bound.gid(),
+            mode: bound.mode() & 0o7777,
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn of(_: &ListenerAddress) -> Option<Self> {
+        None
+    }
+}
+
+impl Display for SocketAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "mode {:04o}, gid {}", self.mode, self.gid)
+    }
+}
+
+/// Where a listener listens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ListenerAddress {
+    /// As bound, with the port the OS picked for port 0.
+    Tcp(SocketAddr),
+    /// A Unix socket's path, or a named pipe's.
+    Local(PathBuf),
+}
+
+impl Display for ListenerAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tcp(address) => address.fmt(f),
+            Self::Local(path) => path.display().fmt(f),
         }
     }
 }
@@ -359,6 +479,50 @@ impl Notices {
     pub fn tell(&self, notice: Notice) {
         (self.0)(notice);
     }
+
+    pub fn at(&self, listener: ListenerAddress) -> ListenerNotices {
+        ListenerNotices {
+            notices: self.clone(),
+            listener,
+        }
+    }
+}
+
+/// The app's callback, for what one listener has to tell.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct ListenerNotices {
+    notices: Notices,
+    listener: ListenerAddress,
+}
+
+impl ListenerNotices {
+    /// Call once bound and before accepting; `ceiling` is a control endpoint's.
+    pub fn listening(&self, ceiling: Option<Role>) {
+        self.notices.tell(Notice::Listening {
+            listener: self.listener.clone(),
+            access: SocketAccess::of(&self.listener),
+            ceiling,
+        });
+    }
+
+    pub fn not_accepted(&self, source: AcceptError) {
+        self.notices.tell(Notice::Accept {
+            listener: self.listener.clone(),
+            source,
+        });
+    }
+
+    /// Nothing is told of no connections.
+    pub fn open_at_grace(&self, connections: usize, grace: Duration) {
+        if connections > 0 {
+            self.notices.tell(Notice::OpenAtGrace {
+                listener: self.listener.clone(),
+                connections,
+                grace,
+            });
+        }
+    }
 }
 
 impl std::fmt::Debug for Notices {
@@ -387,9 +551,12 @@ mod tests {
                 "could not notify",
             ),
             (
-                Notice::Accept(AcceptError::Accept(io())),
+                Notice::Accept {
+                    listener: ListenerAddress::Tcp(([127, 0, 0, 1], 8443).into()),
+                    source: AcceptError::Accept(io()),
+                },
                 Severity::Error,
-                "could not accept a connection",
+                "the listener at 127.0.0.1:8443 did not take a connection",
             ),
             (
                 Notice::TaskPanicked(panicked),
@@ -410,6 +577,128 @@ mod tests {
             let cause = notice.source().expect("a cause").to_string();
             assert!(!said.contains(&cause), "{said}: {cause}");
         }
+    }
+
+    #[test]
+    fn a_count_reads_right_for_one_and_for_many() {
+        let grace = Duration::from_secs(10);
+        let open = |connections| Notice::OpenAtGrace {
+            listener: ListenerAddress::Local("/run/box/control.sock".into()),
+            connections,
+            grace,
+        };
+        let tasks = |tasks| Notice::TasksOutlastedGrace { tasks, grace };
+        for (notice, said) in [
+            (Notice::AuditRowsLost { rows: 1 }, "lost 1 audit row"),
+            (Notice::AuditRowsLost { rows: 2 }, "lost 2 audit rows"),
+            (
+                open(1),
+                "closed 1 connection at /run/box/control.sock still open after 10 s",
+            ),
+            (
+                open(3),
+                "closed 3 connections at /run/box/control.sock still open after 10 s",
+            ),
+            (tasks(1), "stopped waiting for 1 registered task after 10 s"),
+            (
+                tasks(2),
+                "stopped waiting for 2 registered tasks after 10 s",
+            ),
+            (
+                Notice::WorkOutlastedGrace { grace },
+                "stopped waiting for work run to completion after 10 s",
+            ),
+        ] {
+            assert_eq!(notice.to_string(), said);
+        }
+    }
+
+    #[test]
+    fn a_bound_listener_reads_as_one_line_with_its_mode_in_octal() {
+        let access = Some(SocketAccess {
+            gid: 20,
+            mode: 0o660,
+        });
+        let socket = || ListenerAddress::Local("/run/box.sock".into());
+        for (listener, access, ceiling, said) in [
+            (
+                ListenerAddress::Tcp(([0, 0, 0, 0], 8443).into()),
+                None,
+                None,
+                "listening on 0.0.0.0:8443",
+            ),
+            (
+                socket(),
+                access,
+                None,
+                "listening on /run/box.sock, mode 0660, gid 20",
+            ),
+            (
+                socket(),
+                access,
+                Some(Role::Admin),
+                "listening on /run/box.sock, mode 0660, gid 20, for roles up to admin",
+            ),
+        ] {
+            let notice = Notice::Listening {
+                listener,
+                access,
+                ceiling,
+            };
+            assert_eq!(notice.to_string(), said);
+            assert_eq!(notice.severity(), Severity::Info);
+        }
+    }
+
+    #[test]
+    fn names_and_paths_are_listed_plainly() {
+        let cert = || PathBuf::from("/srv/cert.pem");
+        let names = || {
+            vec![
+                SubjectAltName::Dns("box.local".to_string()),
+                SubjectAltName::Ip([127, 0, 0, 1].into()),
+            ]
+        };
+        let (minted, replaced) = (
+            Notice::PairMinted {
+                cert: cert(),
+                names: names(),
+            },
+            Notice::PairReplaced {
+                cert: cert(),
+                names: names(),
+            },
+        );
+        let said = "minted a serving pair at /srv/cert.pem for box.local, 127.0.0.1";
+        assert_eq!(minted.to_string(), said);
+        let replaced = replaced.to_string();
+        assert!(
+            replaced.starts_with(&format!("{said} in place")),
+            "{replaced}"
+        );
+
+        let aside = Notice::PairSetAside {
+            cert: cert(),
+            paths: vec!["/srv/a.unusable".into(), "/srv/b.unusable".into()],
+            source: ServingError::Mismatched,
+        };
+        assert_eq!(
+            aside.to_string(),
+            "moved what was unusable of the serving pair at /srv/cert.pem aside to \
+             /srv/a.unusable, /srv/b.unusable"
+        );
+    }
+
+    #[test]
+    fn a_name_from_outside_is_escaped() {
+        let left_out = Notice::NameLeftOut {
+            name: "box\nforged".to_string(),
+            source: "box\nforged".parse::<SubjectAltName>().unwrap_err(),
+        };
+        assert!(
+            left_out.to_string().contains(r#""box\nforged""#),
+            "{left_out}"
+        );
     }
 
     #[test]

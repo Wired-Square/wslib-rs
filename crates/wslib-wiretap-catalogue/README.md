@@ -66,10 +66,11 @@ fn show(text: &str, bytes: &[u8]) -> Result<(), CatalogueError> {
   text to the current schema. The typed ops (`SetFrame`, `UpsertSignal`,
   `SetTunnel`, `SetUdsEntry` and the rest) take form values and own the keys
   they model: one left unset is removed, and one they do not model is never
-  touched. A renamed Modbus frame, signal or enum label takes `[device]`'s
-  references to it along. An op that would make one mean another signal or
-  number is refused, so send a swap of two labels as one op, and swap two signal
-  names through a temporary one.
+  touched. A renamed frame, signal or enum label takes `[device]`'s references
+  to it along, and a renamed CAN frame its mirrors' and copies'. An op that would
+  make one mean another frame, signal or number, or may do so, is refused: send a
+  swap of two labels as one op, swap two signal names through a temporary one,
+  and move or rename signals one at a time.
 - `mirror::MirrorTracker`: does a mirrored frame still agree with its source?
   Frames go in as `wslib_wiretap_protocol::FrameKey`, as a standard and an
   extended frame can share a number.
@@ -83,9 +84,18 @@ fn show(text: &str, bytes: &[u8]) -> Result<(), CatalogueError> {
 
 ## Driving a device
 
-A catalogue's `[device]` says which model a product is, what it can handle and
-the commands that drive it over Modbus. A command is planned whole, before
-anything is sent, and only for a device whose model is known:
+A catalogue's `[device]` says which model a product is, where its readings are,
+what it can handle and the commands that drive it. Its `protocol`, `"modbus"` or
+`"can"`, says which frames it means, and can be left out where the file has
+frames of only one. `Catalogue::resolve` gives the frame and signal that a
+reading, or any other reference, means, the mux cases the signal is in and how
+often the frame comes.
+
+This version only listens to a device on CAN: it plans no command for one and
+asks it for no value. That is a limit of this version, not of CAN.
+
+A command is planned whole, before anything is sent, and only for a device whose
+model is known:
 
 ```rust
 use std::collections::BTreeMap;
@@ -116,6 +126,9 @@ fn charge(
 bear, so an amount with no limit of the caller's own is an error and never
 `highest`. An amount below `lowest` is left as it is and refused: raising it
 would send more than was asked for.
+
+A `WriteRequest` is an enum with a variant for each protocol, `Modbus` so far,
+and more can be added. Refuse one you don't know, and send none of its command.
 
 Nothing here sends. Send one `WriteRequest` per call, in order, and stop at the
 first failure. Never hand several to `wslib_modbus`'s `write_verified` at once:

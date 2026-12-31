@@ -131,6 +131,7 @@ fn every_edit_op_is_tagged_on_op() {
          key: number, entry?: UdsEntryFields | null, \
          } | { \"op\": \"SetDevice\", device: DeviceFields, \
          } | { \"op\": \"SetDeviceModbus\", modbus?: DeviceModbus | null, \
+         } | { \"op\": \"SetDeviceCan\", can?: DeviceCan | null, \
          } | { \"op\": \"SetDeviceIdentify\", identify?: SignalRef | null, \
          } | { \"op\": \"SetDeviceModel\", name: string, renameFrom?: string | null, \
          model?: DeviceModel | null, } | { \"op\": \"SetDeviceBattery\", \
@@ -152,7 +153,8 @@ fn every_edit_op_is_tagged_on_op() {
 fn the_device_field_sets_are_optional_throughout() {
     assert_eq!(
         decl::<DeviceFields>(),
-        "type DeviceFields = { kind?: string | null, make?: string | null, };"
+        "type DeviceFields = { kind?: string | null, make?: string | null, \
+         protocol?: DeviceProtocol | null, };"
     );
     assert_eq!(
         decl::<SolarFields>(),

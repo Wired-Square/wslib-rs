@@ -1,27 +1,59 @@
-//! `[device]` names the frames, signals and enum labels of `[frame.modbus]`, so
-//! an op that renames one takes its references along. An op that would leave a
-//! reference meaning another signal or number is refused, as a command would go
-//! there with nothing to say so. All are compared as the parser compares them:
-//! exactly.
+//! `[device]` names the frames, signals and enum labels of its protocol, so an
+//! op that renames one takes its references along. An op that would leave a
+//! reference meaning another frame, signal or number is refused, as a command
+//! would go there, or a reading come from there, with nothing to say so. All are
+//! compared as the parser compares them: exactly, but for a CAN frame, which is
+//! its number. A frame that mirrors another has that one's signals too, so a
+//! signal is followed from where it is written to every frame that has it.
 
 use std::collections::BTreeMap;
 
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
+use super::sources::{CanFrames, Numbers, moved_frame};
 use super::typed::{val, write_field};
-use super::{EditOp, norm};
-use crate::model::Protocol;
-use crate::parse::enum_labels;
+use super::{EditOp, edit_table, key_list, norm};
+use crate::device::{
+    DeviceProtocol, ProtocolError, ReferenceError, frame_sections, pick_can_frame, protocol_in_use,
+};
+use crate::model::{Protocol, RegisterType};
+use crate::mux_case::is_mux_case_key;
+use crate::parse::{
+    as_i64, as_str, enum_labels, get, id_ref_to_string, parse_enum_map, parse_id, raw_signals,
+};
 
-/// What `[device]` refers to, and the Modbus signals, before an op.
+/// What `[device]` refers to, and the frames of its protocol, before an op.
 pub(super) struct References {
     used: Vec<Reference>,
     frames: Frames,
     renamed_frame: Option<(String, String)>,
-    edited: Option<(String, Edit)>,
+    renamed_case: Option<RenamedCase>,
+    edited: Option<(Owner, Edit)>,
 }
 
-type Frames = BTreeMap<String, Vec<Signal>>;
+/// The frames of one protocol.
+#[derive(PartialEq)]
+struct Frames {
+    protocol: DeviceProtocol,
+    numbers: Numbers,
+    /// Every frame's own signals, in its mux cases too, by its key.
+    own: BTreeMap<String, Vec<Signal>>,
+    /// For a frame that mirrors another, that one's key, and where each signal it
+    /// has is.
+    mirrored: BTreeMap<String, (String, Vec<Place>)>,
+}
+
+/// A frame's key, and an index into its own signals.
+type Place = (String, usize);
+
+/// A frame's key, and the mux cases that lead to a list of signals in it.
+type Owner = (String, Vec<String>);
+
+struct RenamedCase {
+    frame: String,
+    from: Vec<String>,
+    to: Vec<String>,
+}
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Reference {
@@ -30,7 +62,7 @@ struct Reference {
     label: Option<String>,
 }
 
-/// What an op does to one entry of a frame's `signals`.
+/// What an op does to one entry of a list of signals.
 #[derive(Clone, Copy)]
 enum Edit {
     /// Writes the entry at an index, or a new one, wherever the order puts it.
@@ -38,41 +70,56 @@ enum Edit {
     Remove(usize),
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Signal {
     name: Option<String>,
-    place: Place,
+    /// The mux cases it is in, outermost first.
+    cases: Vec<String>,
+    /// Made by a frame's own decoding keys, which only show while it lists none.
+    own: bool,
+    start_bit: Option<i64>,
+    bit_length: Option<i64>,
     labels: BTreeMap<i64, String>,
 }
 
+/// Which signal from before an op one after it is.
 #[derive(Clone, Copy, PartialEq)]
-enum Place {
-    Bits(Option<i64>, Option<i64>),
-    /// The one signal a frame's own decoding keys make.
-    WholeFrame,
+enum Origin {
+    Was(usize),
+    Added,
+    /// It was there, or its bits were another's, and not the one of its name.
+    Another,
+    /// Either the one of its name, moved, or another renamed to it.
+    MovedOrRenamed,
+    /// Another frame's, which this one didn't mirror.
+    Elsewhere,
+    /// The frame's or its source's, which the frame's own signals or mux hid.
+    Hidden,
 }
 
 impl References {
-    /// `None` where `[device]` refers to nothing.
+    /// `None` where `[device]` refers to nothing that can be told.
     pub fn of(doc: &DocumentMut, op: &EditOp) -> Option<Self> {
-        let mut device = doc.get("device")?.clone();
-        let mut used = Vec::new();
-        each_reference(device.as_table_like_mut()?, &mut |reference| {
-            used.push(reference.clone());
-            reference.clone()
-        });
-        let frames = frames(doc);
-        (!used.is_empty()).then(|| Self {
-            used,
-            renamed_frame: renamed_frame(op).filter(|(from, _)| frames.contains_key(from)),
-            frames,
-            edited: edited(op),
+        let used = references(doc);
+        let protocol = protocol_in_use(given_protocol(doc).as_deref(), sections(doc)).ok()?;
+        (!used.is_empty()).then(|| {
+            let frames = Frames::of(doc, protocol);
+            let section = protocol.frames();
+            Self {
+                used,
+                renamed_frame: renamed_frame(op, section)
+                    .filter(|(from, _)| frames.own.contains_key(from)),
+                renamed_case: renamed_case(op, section),
+                edited: edited(op, section),
+                frames,
+            }
         })
     }
 
     /// Takes the references along after the op, or says why it is refused.
     pub fn follow(self, doc: &mut DocumentMut) -> Result<(), String> {
-        let after = frames(doc);
+        self.keep_protocol(doc)?;
+        let after = Frames::of(doc, self.frames.protocol);
         if after == self.frames {
             return Ok(());
         }
@@ -94,27 +141,32 @@ impl References {
     /// and number as before, one the op added, or nothing.
     fn moved(&self, reference: &Reference, after: &Frames) -> Result<Reference, String> {
         let mut moved = reference.clone();
-        let renamed = self.renamed_frame.as_ref();
-        if let Some((_, to)) = renamed.filter(|(from, _)| *from == reference.frame) {
-            moved.frame = to.clone();
-        }
-        let (Some(name), Some(new)) = (&reference.signal, after.get(&moved.frame)) else {
+        let was = self.frames.find(&reference.frame).ok();
+        let Some(is) = self.moved_to(&mut moved, was, after)? else {
+            return Ok(moved);
+        };
+        let Some(name) = &reference.signal else {
             return Ok(moved);
         };
         let frame = &moved.frame;
-        let source = renamed
-            .filter(|(_, to)| to == frame)
-            .map_or(frame, |(from, _)| from);
-        let old = self.frames.get(source).map_or(&[][..], Vec::as_slice);
-        let origins = self.origins(source, old, new);
+        let renamed = self.renamed_frame.as_ref();
+        let source = was.unwrap_or_else(|| {
+            let renamed = renamed.filter(|(_, to)| to == is);
+            renamed.map_or(is, |(from, _)| from)
+        });
+        let (old, new) = (&self.frames.signals(source), &after.signals(is));
+        let origins = self.origins(source, is, after);
 
-        let meant = if *source == reference.frame {
+        let was_said = self.frames.is_spelt(source, &reference.frame);
+        let meant = if was_said {
             named(old, name)
         } else {
             Vec::new()
         };
         let kept = match meant[..] {
-            [one] => origins.iter().position(|origin| *origin == Some(one)),
+            [one] => origins
+                .iter()
+                .position(|origin| *origin == Origin::Was(one)),
             _ => None,
         };
         let name = kept.and_then(|at| new[at].name.as_ref()).unwrap_or(name);
@@ -124,11 +176,40 @@ impl References {
                 "frame '{frame}' would have two signals called '{name}', and [device] refers to one of them; rename one to something else first"
             ));
         }
-        let mut origins = means.iter().filter_map(|at| origins[*at]);
-        if origins.any(|origin| !meant.contains(&origin)) {
-            return Err(format!(
-                "[device] refers to a signal '{name}' of frame '{frame}', and this would make that a different signal; use another name, or change [device] first"
-            ));
+        for at in means {
+            match origins[at] {
+                Origin::Added => {}
+                Origin::Elsewhere if meant.is_empty() => {}
+                Origin::Was(was) if meant.contains(&was) => {}
+                _ if !was_said => {
+                    return Err(format!(
+                        "[device] refers to a frame '{frame}', which no frame was called; {}",
+                        way_out(source)
+                    ));
+                }
+                Origin::MovedOrRenamed => {
+                    return Err(format!(
+                        "it can't be told whether signal '{name}' of frame '{frame}' was moved or renamed, and [device] refers to it; change the signals one at a time"
+                    ));
+                }
+                Origin::Hidden if meant.is_empty() => {
+                    return Err(format!(
+                        "[device] refers to a signal '{name}' of frame '{frame}', which it didn't have, and this would uncover one called that, which the frame's own signals or mux hid; rename that one, or take the reference out, first"
+                    ));
+                }
+                Origin::Was(was) if meant.is_empty() && is_only_one_called(old, was) => {
+                    let present = old[was].name.as_deref().unwrap_or_default();
+                    return Err(format!(
+                        "[device] refers to a signal '{name}' of frame '{frame}', which no signal was called; {}",
+                        way_out(present)
+                    ));
+                }
+                _ => {
+                    return Err(format!(
+                        "[device] refers to a signal '{name}' of frame '{frame}', and this would make that a different signal; use another name, or change [device] first"
+                    ));
+                }
+            }
         }
         if let (Some(label), [was], Some(is)) = (&reference.label, &meant[..], kept) {
             let signal = format!("signal '{name}' of frame '{frame}'");
@@ -143,36 +224,353 @@ impl References {
         Ok(moved)
     }
 
-    /// The index in `old` of each signal of `new`, `None` for an added one.
-    fn origins(&self, frame: &str, old: &[Signal], new: &[Signal]) -> Vec<Option<usize>> {
-        if old == new {
-            return (0..old.len()).map(Some).collect();
+    /// The key `moved`'s frame has after the op, `None` where it names none, with
+    /// `moved` spelt to match. `was` is the key it had.
+    fn moved_to<'a>(
+        &'a self,
+        moved: &mut Reference,
+        was: Option<&'a str>,
+        after: &'a Frames,
+    ) -> Result<Option<&'a str>, String> {
+        let names = after.find(&moved.frame).ok();
+        let Some(was) = was else {
+            return Ok(names);
+        };
+        let renamed = self.renamed_frame.as_ref();
+        let Some(is) = moved_frame(was, renamed, &self.frames.numbers, &after.numbers) else {
+            // With two others left it names neither, until one of them goes.
+            let mut left = after.numbers.keys();
+            return match left.find(|key| after.is_spelt(key, &moved.frame)) {
+                None => Ok(None),
+                Some(other) => Err(format!(
+                    "[device] refers to frame '{}', and this would leave that to '{other}'; change [device] first",
+                    moved.frame
+                )),
+            };
+        };
+        if names != Some(is) || moved.frame == was {
+            moved.frame = is.to_string();
+        }
+        match after.find(is) {
+            Ok(_) => Ok(Some(is)),
+            Err(_) => Err(format!(
+                "frame '{is}' would be in the file twice, spelt differently, and [device] refers to it; give one of them another id first"
+            )),
+        }
+    }
+
+    /// Keeps `[device]` on the protocol its references are in, by writing down
+    /// one that was only worked out. An op that names another is refused while a
+    /// reference would then mean something else.
+    fn keep_protocol(&self, doc: &mut DocumentMut) -> Result<(), String> {
+        let was = self.frames.protocol;
+        let given = given_protocol(doc);
+        let is = protocol_in_use(given.as_deref(), sections(doc));
+        if is == Ok(was) || is == Err(ProtocolError::NoFrames) {
+            return Ok(());
+        }
+        let left = references(doc);
+        let mut kept = left.iter().filter(|r| self.frames.has(r));
+        let Some(given) = given else {
+            if kept.next().is_some()
+                && let Some(device) = doc.get_mut("device")
+            {
+                edit_table(device, |d| write_field(d, "protocol", val(was.as_str())));
+            }
+            return Ok(());
+        };
+        let new = is.ok().map(|protocol| Frames::of(doc, protocol));
+        let changed =
+            kept.find(|r| self.used.contains(r) && new.as_ref().is_none_or(|new| new.has(r)));
+        match changed {
+            Some(Reference { frame, signal, .. }) => Err(format!(
+                "[device] refers to signal '{}' of frame '{frame}' over {was}, and protocol '{given}' would change what that is; take the reference out first",
+                signal.as_deref().unwrap_or_default()
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Which signal the old frame `source` had, each the new frame `is` has is.
+    fn origins(&self, source: &str, is: &str, after: &Frames) -> Vec<Origin> {
+        let (had, has) = (self.frames.places(source), after.places(is));
+        let mirrored = self.frames.mirrored.get(source).map(|(of, _)| of.as_str());
+        let mut own = BTreeMap::new();
+        for (frame, _) in &has {
+            own.entry(frame)
+                .or_insert_with(|| (self.old_key(frame, after), self.own_origins(frame, after)));
+        }
+        let mut origins: Vec<Origin> = has
+            .iter()
+            .map(|(frame, at)| {
+                let (old_key, origins) = &own[frame];
+                match origins[*at] {
+                    Origin::Was(was) => {
+                        match had.iter().position(|(f, at)| f == old_key && *at == was) {
+                            Some(at) => Origin::Was(at),
+                            None if old_key == source || Some(old_key.as_str()) == mirrored => {
+                                Origin::Hidden
+                            }
+                            None => Origin::Elsewhere,
+                        }
+                    }
+                    origin => origin,
+                }
+            })
+            .collect();
+        // A mirror's own signal can stand in for the one it mirrors, or stop to.
+        let (old, new) = (self.frames.signals(source), after.signals(is));
+        for at in 0..new.len() {
+            if matches!(
+                origins[at],
+                Origin::Elsewhere | Origin::Hidden | Origin::Added
+            ) {
+                let same = |was: &usize| {
+                    old[*was].name == new[at].name
+                        && old[*was].same_bits(new[at])
+                        && !origins.contains(&Origin::Was(*was))
+                };
+                if let Some(was) = (0..old.len()).find(same) {
+                    origins[at] = Origin::Was(was);
+                }
+            }
+        }
+        origins
+    }
+
+    fn old_key(&self, frame: &str, after: &Frames) -> String {
+        let renamed = self.renamed_frame.as_ref();
+        let (before, after) = (&self.frames.numbers, &after.numbers);
+        let was = before
+            .keys()
+            .find(|was| moved_frame(was, renamed, before, after) == Some(frame));
+        was.map_or(frame, String::as_str).to_string()
+    }
+
+    /// Which of its own signals from before the op each of `frame`'s own is.
+    fn own_origins(&self, frame: &str, after: &Frames) -> Vec<Origin> {
+        let source = self.old_key(frame, after);
+        let mut old = self.frames.own.get(&source).cloned().unwrap_or_default();
+        if let Some(renamed) = self.renamed_case.as_ref().filter(|r| r.frame == source) {
+            old.iter_mut().for_each(|signal| renamed.apply(signal));
+        }
+        let new = &after.own[frame];
+        if old == *new {
+            return (0..old.len()).map(Origin::Was).collect();
         }
         self.edited
             .as_ref()
-            .filter(|(edited, _)| edited == frame)
-            .and_then(|(_, edit)| edit.origins(old, new))
-            .unwrap_or_else(|| origins_by_place(old, new))
+            .filter(|((edited, _), _)| *edited == source)
+            .and_then(|((_, cases), edit)| edit.origins_in(cases, &old, new))
+            .unwrap_or_else(|| origins_by_place(&old, new))
     }
 }
 
+impl RenamedCase {
+    fn apply(&self, signal: &mut Signal) {
+        let depth = self.from.len();
+        if signal.cases.starts_with(&self.from) {
+            signal.cases[..depth].clone_from_slice(&self.to);
+        } else if signal.cases.starts_with(&self.to) {
+            // The renamed case took the place of this one's. No case has this key.
+            signal.cases[depth - 1].clear();
+        }
+    }
+}
+
+impl Frames {
+    fn of(doc: &DocumentMut, protocol: DeviceProtocol) -> Self {
+        let mut frames = Self {
+            protocol,
+            numbers: Numbers::new(),
+            own: BTreeMap::new(),
+            mirrored: BTreeMap::new(),
+        };
+        if protocol != DeviceProtocol::Can {
+            let section = doc.get("frame").and_then(|f| f.get(protocol.as_str()));
+            let section = section.and_then(Item::as_table_like);
+            for (key, frame) in section.into_iter().flat_map(|frames| frames.iter()) {
+                frames.numbers.insert(key.to_string(), None);
+                frames.own.insert(key.to_string(), signals(key, frame));
+            }
+            return frames;
+        }
+        let can = CanFrames::of(doc);
+        frames.numbers = can.numbers();
+        for key in frames.numbers.keys() {
+            let mut own = Vec::new();
+            push_can_signals(&can.frames[key], &[], &mut own);
+            frames.own.insert(key.clone(), own);
+        }
+        for key in frames.numbers.keys() {
+            let body = &can.frames[key];
+            let mirrored = get(body, "mirror_of").and_then(id_ref_to_string);
+            if let Some(source) = mirrored.and_then(|reference| can.source(key, &reference)) {
+                let has_mux = get(body, "mux").is_some();
+                let has = frames.mirror(key, source, has_mux);
+                let mirrored = (source.to_string(), has);
+                frames.mirrored.insert(key.clone(), mirrored);
+            }
+        }
+        frames
+    }
+
+    /// Where the signals of `key`, which mirrors `source`, are, as the parser
+    /// merges them: its own stand in for those of the same bits, and its mux
+    /// for the whole of the other.
+    fn mirror(&self, key: &str, source: &str, has_mux: bool) -> Vec<Place> {
+        let listed = |frame: &str, in_mux: bool| -> Vec<Place> {
+            let own = self.own[frame].iter().enumerate();
+            own.filter(|(_, signal)| signal.cases.is_empty() != in_mux)
+                .map(|(at, _)| (frame.to_string(), at))
+                .collect()
+        };
+        let bits = |(frame, at): &Place| {
+            let signal = &self.own[frame][*at];
+            let or_0 = |bits: Option<i64>| bits.unwrap_or(0);
+            (or_0(signal.start_bit), or_0(signal.bit_length))
+        };
+        let mine = listed(key, false);
+        let theirs = listed(source, false);
+        let stands_in = |place: &Place| mine.iter().rfind(|own| bits(own) == bits(place));
+        let added = |own: &&Place| !theirs.iter().any(|place| bits(place) == bits(own));
+        let inherited = theirs.iter().map(|p| stands_in(p).unwrap_or(p));
+        inherited
+            .chain(mine.iter().filter(added))
+            .cloned()
+            .chain(listed(if has_mux { key } else { source }, true))
+            .collect()
+    }
+
+    /// Where the signals `key` has are, those it mirrors included.
+    fn places(&self, key: &str) -> Vec<Place> {
+        if let Some((_, places)) = self.mirrored.get(key) {
+            return places.clone();
+        }
+        let own = self.own.get(key).map_or(0, Vec::len);
+        (0..own).map(|at| (key.to_string(), at)).collect()
+    }
+
+    fn signals(&self, key: &str) -> Vec<&Signal> {
+        let places = self.places(key).into_iter();
+        places.map(|(frame, at)| &self.own[&frame][at]).collect()
+    }
+
+    /// The key of the frame a reference spells `frame`.
+    fn find(&self, frame: &str) -> Result<&str, ReferenceError> {
+        let same: Vec<_> = (self.numbers.iter())
+            .filter(|(key, _)| self.is_spelt(key, frame))
+            .map(|(key, number)| (key.as_str(), number.is_some_and(|(_, extended)| extended)))
+            .collect();
+        pick_can_frame(frame, &same)
+    }
+
+    /// Whether `frame` spells the frame `key`: exactly, or for CAN by its number.
+    fn is_spelt(&self, key: &str, frame: &str) -> bool {
+        match self.numbers.get(key) {
+            Some(Some((id, _))) => parse_id(frame) == Some(*id),
+            _ => key == frame,
+        }
+    }
+
+    fn has(&self, reference: &Reference) -> bool {
+        let name = reference.signal.as_deref();
+        name.zip(self.find(&reference.frame).ok())
+            .is_some_and(|(name, frame)| !named(&self.signals(frame), name).is_empty())
+    }
+}
+
+fn push_can_signals(owner: &toml::Value, cases: &[String], own: &mut Vec<Signal>) {
+    own.extend(raw_signals(owner).iter().map(|signal| Signal {
+        name: as_str(signal, "name").map(str::to_string),
+        cases: cases.to_vec(),
+        own: false,
+        start_bit: as_i64(signal, "start_bit"),
+        bit_length: as_i64(signal, "bit_length"),
+        labels: parse_enum_map(get(signal, "enum")).unwrap_or_default(),
+    }));
+    let mux = get(owner, "mux").and_then(toml::Value::as_table);
+    for (key, case) in mux.into_iter().flatten() {
+        if is_mux_case_key(key) {
+            push_can_signals(case, &[cases, std::slice::from_ref(key)].concat(), own);
+        }
+    }
+}
+
+/// Every reference in `[device]`, by its frame.
+fn references(doc: &DocumentMut) -> Vec<Reference> {
+    let mut used = Vec::new();
+    let mut device = doc.get("device").cloned();
+    if let Some(device) = device.as_mut().and_then(Item::as_table_like_mut) {
+        each_reference(device, &mut |reference| {
+            used.push(reference.clone());
+            reference.clone()
+        });
+    }
+    used
+}
+
+fn given_protocol(doc: &DocumentMut) -> Option<String> {
+    let given = doc.get("device")?.get("protocol")?;
+    Some(given.as_str().unwrap_or(given.type_name()).to_string())
+}
+
+/// The protocols the file has frames of.
+fn sections(doc: &DocumentMut) -> impl Iterator<Item = &'static str> {
+    frame_sections(|section| {
+        let frames = doc.get("frame").and_then(|f| f.get(section));
+        frames
+            .and_then(Item::as_table_like)
+            .map_or_else(Vec::new, key_list)
+    })
+}
+
 impl Edit {
+    /// [`Self::origins`] where the edit is of the list in `cases`, and the others
+    /// are as they were.
+    fn origins_in(self, cases: &[String], old: &[Signal], new: &[Signal]) -> Option<Vec<Origin>> {
+        let split = |signals: &[Signal]| -> (Vec<usize>, Vec<usize>) {
+            (0..signals.len()).partition(|at| signals[*at].cases == cases)
+        };
+        let ((old_in, old_out), (new_in, new_out)) = (split(old), split(new));
+        let pick = |signals: &[Signal], at: &[usize]| -> Vec<Signal> {
+            at.iter().map(|at| signals[*at].clone()).collect()
+        };
+        if pick(old, &old_out) != pick(new, &new_out) {
+            return None;
+        }
+        let edited = self.origins(&pick(old, &old_in), &pick(new, &new_in))?;
+        let mut origins = vec![Origin::Added; new.len()];
+        for (at, was) in new_out.iter().zip(&old_out) {
+            origins[*at] = Origin::Was(*was);
+        }
+        for (at, origin) in new_in.iter().zip(edited) {
+            origins[*at] = match origin {
+                Origin::Was(was) => Origin::Was(old_in[was]),
+                origin => origin,
+            };
+        }
+        Some(origins)
+    }
+
     /// `None` where the op did more than this edit.
-    fn origins(self, old: &[Signal], new: &[Signal]) -> Option<Vec<Option<usize>>> {
+    fn origins(self, old: &[Signal], new: &[Signal]) -> Option<Vec<Origin>> {
         let edited = match self {
-            Edit::Put(at) => at.filter(|at| *at < old.len()),
-            Edit::Remove(at) => Some(at),
+            Edit::Put(Some(at)) if at < old.len() => Origin::Was(at),
+            Edit::Put(_) => Origin::Added,
+            Edit::Remove(at) => Origin::Was(at),
         };
         let rest: Vec<_> = (0..old.len())
-            .map(Some)
-            .filter(|at| *at != edited)
+            .map(Origin::Was)
+            .filter(|origin| *origin != edited)
             .collect();
-        let fits = |origins: &Vec<Option<usize>>| {
+        let fits = |origins: &Vec<Origin>| {
+            let mut pairs = origins.iter().zip(new);
             origins.len() == new.len()
-                && origins
-                    .iter()
-                    .zip(new)
-                    .all(|(at, new)| *at == edited || at.is_none_or(|at| old[at] == *new))
+                && pairs.all(|(origin, new)| match origin {
+                    Origin::Was(at) if *origin != edited => old[*at] == *new,
+                    _ => true,
+                })
         };
         match self {
             Edit::Remove(_) => Some(rest).filter(fits),
@@ -187,31 +585,100 @@ impl Edit {
     }
 }
 
-/// For an op that rewrites a frame's signals whole. The bits tell a renamed
-/// signal from a moved one: the same bits are the same signal, whatever its
-/// name, and only then does a name tell.
-fn origins_by_place(old: &[Signal], new: &[Signal]) -> Vec<Option<usize>> {
-    let one = |signals: &[Signal], is: &dyn Fn(&Signal) -> bool| {
-        only(
-            signals
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| is(s))
-                .map(|(at, _)| at),
-        )
-    };
-    let matched = |is: &dyn Fn(&Signal) -> bool| one(new, is).and_then(|_| one(old, is));
-    let mut origins: Vec<_> = new
-        .iter()
-        .map(|signal| matched(&|s| s.place == signal.place))
-        .collect();
-    for (at, signal) in new.iter().enumerate() {
-        if origins[at].is_none() && signal.name.is_some() {
-            origins[at] =
-                matched(&|s| s.name == signal.name).filter(|was| !origins.contains(&Some(*was)));
-        }
+/// For an op that rewrites a frame's signals whole, where only names and bits
+/// tell which is which. A new name on a signal's bits is a rename, and a name on
+/// bits nobody had is a move, unless the rest of the rewrite fits the other.
+fn origins_by_place(old: &[Signal], new: &[Signal]) -> Vec<Origin> {
+    if let [Signal { own: true, .. }] = new {
+        return vec![match old {
+            [] => Origin::Added,
+            [Signal { own: true, .. }] => Origin::Was(0),
+            _ => Origin::Another,
+        }];
     }
-    origins
+    let mut stayed: Vec<Option<usize>> = Vec::new();
+    for signal in new {
+        let same = |was: &usize| old[*was].name == signal.name && old[*was].same_bits(signal);
+        let was = (0..old.len()).find(|was| same(was) && !stayed.contains(&Some(*was)));
+        stayed.push(was);
+    }
+    let left: Vec<usize> = (0..old.len())
+        .filter(|was| !stayed.contains(&Some(*was)))
+        .collect();
+    let came_to = |place: &Signal| {
+        let came = new.iter().zip(&stayed).filter(|(_, was)| was.is_none());
+        came.filter(|(signal, _)| signal.same_bits(place)).count()
+    };
+    let moved = |signal: &Signal, was: usize| {
+        let from = &old[was];
+        let had = |other: &Signal| {
+            signal.same_bits(other) || !signal.starts_with(from) && signal.overlaps(other)
+        };
+        let mut others = old.iter().enumerate().filter(|(at, _)| *at != was);
+        if from.own {
+            Origin::Another
+        } else if came_to(from) > 0 || others.any(|(_, other)| had(other)) {
+            Origin::MovedOrRenamed
+        } else {
+            Origin::Was(was)
+        }
+    };
+    let renamed = |signal: &Signal| {
+        let there: Vec<_> = left
+            .iter()
+            .filter(|was| old[**was].same_bits(signal))
+            .collect();
+        match there[..] {
+            [was] if came_to(signal) == 1 && new.iter().all(|s| s.name != old[*was].name) => {
+                Origin::Was(*was)
+            }
+            _ if left.iter().any(|was| old[*was].overlaps(signal)) => Origin::Another,
+            _ => Origin::Added,
+        }
+    };
+    let origin = |(signal, stayed): (&Signal, &Option<usize>)| {
+        if let Some(was) = stayed {
+            return Origin::Was(*was);
+        }
+        let named = |was: &&usize| signal.name.is_some() && old[**was].name == signal.name;
+        match left.iter().find(named) {
+            Some(was) => moved(signal, *was),
+            None => renamed(signal),
+        }
+    };
+    new.iter().zip(&stayed).map(origin).collect()
+}
+
+impl Signal {
+    fn same_bits(&self, other: &Self) -> bool {
+        self.starts_with(other) && self.bit_length == other.bit_length
+    }
+
+    fn starts_with(&self, other: &Self) -> bool {
+        self.start_bit == other.start_bit && self.cases == other.cases
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        let span = |signal: &Self| Some((signal.start_bit?, signal.bit_length?));
+        let spans = span(self).zip(span(other));
+        self.same_bits(other)
+            || self.cases == other.cases
+                && spans.is_some_and(|((a, a_length), (b, b_length))| {
+                    a < b.saturating_add(b_length) && b < a.saturating_add(a_length)
+                })
+    }
+}
+
+/// How to rename `present` to a name only `[device]` says.
+fn way_out(present: &str) -> String {
+    format!(
+        "to rename '{present}' to that, point [device] at '{present}' first, and the reference follows"
+    )
+}
+
+fn is_only_one_called(signals: &[&Signal], at: usize) -> bool {
+    let name = signals[at].name.as_deref();
+    name.is_some_and(|name| named(signals, name).len() == 1)
 }
 
 /// `label` as it is spelt after an op, so it names the number it named, one
@@ -239,6 +706,13 @@ fn moved_label(
     }
     let other = |number: &&i64| old.contains_key(number) && !meant.contains(number);
     if let Some(number) = means.iter().find(other) {
+        let present = &old[number];
+        if meant.is_empty() && on(old, present).len() == 1 {
+            return Err(format!(
+                "[device] uses the label '{label}' of {signal}, which no number had; {}",
+                way_out(present)
+            ));
+        }
         return Err(format!(
             "[device] uses the label '{label}' of {signal}, and this would put it on {number}, which had a different one; give {number} another label, or change [device] first"
         ));
@@ -246,47 +720,45 @@ fn moved_label(
     Ok(label.to_string())
 }
 
-fn named(signals: &[Signal], name: &str) -> Vec<usize> {
+fn named(signals: &[&Signal], name: &str) -> Vec<usize> {
     (0..signals.len())
         .filter(|at| signals[*at].name.as_deref() == Some(name))
         .collect()
-}
-
-fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
-    items.next().filter(|_| items.next().is_none())
 }
 
 fn segments(path: &[String]) -> Vec<&str> {
     path.iter().map(|s| norm(s)).collect()
 }
 
-fn renamed_frame(op: &EditOp) -> Option<(String, String)> {
+/// The frame of `protocol` that `op` renames, and its new key.
+pub(super) fn renamed_frame(op: &EditOp, protocol: Protocol) -> Option<(String, String)> {
+    let section = protocol.as_str();
     let (from, to) = match op {
         EditOp::UpsertFrame {
             protocol,
             key,
             rename_from,
             ..
-        } if norm(protocol) == "modbus" => (rename_from.as_deref()?, norm(key)),
+        } if norm(protocol) == section => (rename_from.as_deref()?, norm(key)),
         EditOp::SetFrame {
-            protocol: Protocol::Modbus,
+            protocol: of,
             key,
             rename_from,
             ..
-        } => (rename_from.as_deref()?, norm(key).trim()),
+        } if *of == protocol => (rename_from.as_deref()?, norm(key).trim()),
         EditOp::RenameKey {
             parent_path,
             old,
             new,
             ..
-        } if segments(parent_path) == ["frame", "modbus"] => (old.as_str(), norm(new)),
+        } if segments(parent_path) == ["frame", section] => (old.as_str(), norm(new)),
         _ => return None,
     };
     let from = norm(from);
     (from != to).then(|| (from.to_string(), to.to_string()))
 }
 
-fn edited(op: &EditOp) -> Option<(String, Edit)> {
+fn edited(op: &EditOp, protocol: Protocol) -> Option<(Owner, Edit)> {
     let (path, edit) = match op {
         EditOp::UpsertSignal {
             owner_path, index, ..
@@ -299,27 +771,44 @@ fn edited(op: &EditOp) -> Option<(String, Edit)> {
         } => (signals_owner(array_path)?, Edit::Remove(*index)),
         _ => return None,
     };
-    match path[..] {
-        ["frame", "modbus", key] => Some((key.to_string(), edit)),
+    Some((owner(&path, protocol)?, edit))
+}
+
+/// The frame of `protocol`, and the mux cases in it, that `path` leads to.
+fn owner(path: &[&str], protocol: Protocol) -> Option<Owner> {
+    let ["frame", section, key, cases @ ..] = path else {
+        return None;
+    };
+    let cases = cases.chunks(2).map(|step| match step {
+        ["mux", case] => Some(case.to_string()),
         _ => None,
-    }
+    });
+    (*section == protocol.as_str())
+        .then(|| Some((key.to_string(), cases.collect::<Option<_>>()?)))?
 }
 
 fn signals_owner(array_path: &[String]) -> Option<Vec<&str>> {
     let mut path = segments(array_path);
-    (path.pop()? == "signals").then_some(path)
+    matches!(path.pop()?, "signals" | "signal").then_some(path)
 }
 
-fn frames(doc: &DocumentMut) -> Frames {
-    let modbus = doc
-        .get("frame")
-        .and_then(|f| f.get("modbus"))
-        .and_then(Item::as_table_like);
-    modbus
-        .into_iter()
-        .flat_map(|frames| frames.iter())
-        .map(|(key, frame)| (key.to_string(), signals(key, frame)))
-        .collect()
+fn renamed_case(op: &EditOp, protocol: Protocol) -> Option<RenamedCase> {
+    let EditOp::RenameKey {
+        parent_path,
+        old,
+        new,
+        ..
+    } = op
+    else {
+        return None;
+    };
+    let case = |key: &str| {
+        let mut path = segments(parent_path);
+        path.push(norm(key));
+        owner(&path, protocol).filter(|(_, cases)| !cases.is_empty())
+    };
+    let ((frame, from), (_, to)) = case(old).zip(case(new))?;
+    (from != to).then_some(RenamedCase { frame, from, to })
 }
 
 fn signals(key: &str, frame: &Item) -> Vec<Signal> {
@@ -332,16 +821,25 @@ fn signals(key: &str, frame: &Item) -> Vec<Signal> {
             let bits = |key| signal.and_then(|s| s.get(key)?.as_integer());
             Signal {
                 name: signal.and_then(|s| text(s, "name")),
-                place: Place::Bits(bits("start_bit"), bits("bit_length")),
+                cases: Vec::new(),
+                own: false,
+                start_bit: bits("start_bit"),
+                bit_length: bits("bit_length"),
                 labels: signal.map(labels).unwrap_or_default(),
             }
         })
         .collect();
     match frame.as_table_like() {
         Some(frame) if listed.is_empty() && DECODING.iter().any(|k| frame.contains_key(k)) => {
+            let bank = text(frame, "register_type").and_then(|t| t.parse::<RegisterType>().ok());
+            let length = frame.get("length").and_then(Item::as_integer).unwrap_or(1);
+            let bits = i64::from(bank.unwrap_or_default().bits_per_address());
             vec![Signal {
                 name: text(frame, "name").or_else(|| Some(key.to_string())),
-                place: Place::WholeFrame,
+                cases: Vec::new(),
+                own: true,
+                start_bit: Some(0),
+                bit_length: Some(length.saturating_mul(bits)),
                 labels: labels(frame),
             }]
         }
@@ -430,8 +928,12 @@ fn each_reference(device: &mut dyn TableLike, respell: Respell) {
     }
 }
 
-/// The reference `table` held, `None` where it names no frame.
+/// The reference `table` held, `None` where it names no frame, or names a
+/// protocol of its own, as a later version may read.
 fn respell_table(table: &mut dyn TableLike, respell: Respell) -> Option<Reference> {
+    if table.contains_key("protocol") {
+        return None;
+    }
     let reference = Reference {
         frame: text(table, "frame")?,
         signal: text(table, "signal"),

@@ -19,9 +19,10 @@
 //! rules here instead: a caller sends form values and the op decides what is
 //! written. Notes are tidied by one rule wherever they are written, generic ops too.
 //!
-//! Whichever op renames a Modbus frame or signal, `[device]`'s references to it
-//! follow, unless another signal in the frame still has the old name. Deleting
-//! one leaves them, for [`crate::validate::validate`] to report.
+//! Whichever op renames a frame or signal of the protocol `[device]` uses, its
+//! references follow, unless another signal in the frame still has the old name.
+//! A CAN frame's `mirror_of` and `copy` follow the frame they name. Deleting one
+//! leaves them, for [`crate::validate::validate`] to report.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -32,17 +33,19 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Tab
 
 use crate::DocumentError;
 use crate::device::{
-    CapabilityName, CapabilitySource, CommandStep, DeviceLimits, DeviceModbus, DeviceModel,
-    DeviceReadings, SignalRef, TriedOn,
+    CapabilityName, CapabilitySource, CommandStep, DeviceCan, DeviceLimits, DeviceModbus,
+    DeviceModel, DeviceReadings, SignalRef, TriedOn,
 };
 use crate::model::Protocol;
 
 mod device;
 mod list;
 mod references;
+mod sources;
 mod typed;
 pub use device::{DeviceFields, SolarFields};
 use references::References;
+use sources::Sources;
 pub use typed::{
     CanConfigFields, FrameFields, HeaderFieldFields, Mask, MetaFields, ModbusConfigFields,
     MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields, TunnelFields,
@@ -248,6 +251,12 @@ pub enum EditOp {
         #[serde(default)]
         modbus: Option<DeviceModbus>,
     },
+    /// Set `[device.can]`, or remove it when `can` is absent.
+    SetDeviceCan {
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        can: Option<DeviceCan>,
+    },
     /// Set `[device.identify]`, or remove it when `identify` is absent.
     SetDeviceIdentify {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
@@ -451,15 +460,19 @@ pub fn apply_edit(text: &str, op: EditOp) -> Result<String, DocumentError> {
 /// failing op's `Err` is returned. A new catalogue is `apply_edits("", ops)`.
 /// The output keeps the line ending of the input's first line.
 ///
-/// An op that would make `[device]` mean another signal or number is refused.
+/// An op that would make `[device]` mean another frame, signal or number is
+/// refused, and so is one that would make a `mirror_of` or `copy` mean another
+/// frame. One that leaves `[device]`'s protocol in doubt writes it down.
 /// Each op is judged alone, so a batch that passes through a duplicate name or
 /// label is refused even where it ends well: swap two names through a temporary
 /// one, and two labels in one op.
 pub fn apply_edits(text: &str, ops: &[EditOp]) -> Result<String, DocumentError> {
     let mut doc = text.parse::<DocumentMut>()?;
     for op in ops {
+        let sources = Sources::of(&doc, op);
         let references = References::of(&doc, op);
         apply_op(&mut doc, op)
+            .and_then(|()| sources.map_or(Ok(()), |s| s.follow(&mut doc)))
             .and_then(|()| references.map_or(Ok(()), |r| r.follow(&mut doc)))
             .map_err(DocumentError::Refused)?;
     }
@@ -604,6 +617,7 @@ fn apply_op(doc: &mut DocumentMut, op: &EditOp) -> Result<(), String> {
         } => typed::set_uds_entry(doc, node.as_deref(), *table, *key, entry.as_ref())?,
         EditOp::SetDevice { device } => device::set_device(doc, device)?,
         EditOp::SetDeviceModbus { modbus } => device::set_modbus(doc, modbus.as_ref())?,
+        EditOp::SetDeviceCan { can } => device::set_can(doc, can.as_ref())?,
         EditOp::SetDeviceIdentify { identify } => device::set_identify(doc, identify.as_ref())?,
         EditOp::SetDeviceModel {
             name,

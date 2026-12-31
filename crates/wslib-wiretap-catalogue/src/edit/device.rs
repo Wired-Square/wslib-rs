@@ -12,8 +12,9 @@ use super::list::{List, edit_list};
 use super::typed::{Field, Record, opt, text, uint, val, write_record};
 use super::{edit_table, item_at_mut, key_list, navigate_create, norm};
 use crate::device::{
-    CapabilityName, CapabilitySource, CommandStep, CommandWrite, DeviceLimits, DeviceModbus,
-    DeviceModel, DeviceReadings, FlowDirection, IdentifyValue, SignalRef, TriedOn, WriteValue,
+    CapabilityName, CapabilitySource, CommandStep, CommandWrite, DeviceCan, DeviceLimits,
+    DeviceModbus, DeviceModel, DeviceProtocol, DeviceReadings, FlowDirection, IdentifyValue,
+    SignalRef, TriedOn, WriteValue,
 };
 
 /// `[device]`'s own keys, for [`super::EditOp::SetDevice`].
@@ -24,6 +25,9 @@ use crate::device::{
 pub struct DeviceFields {
     pub kind: Option<String>,
     pub make: Option<String>,
+    /// Left out, the key is removed, unless what it holds is no protocol this
+    /// version knows.
+    pub protocol: Option<DeviceProtocol>,
 }
 
 /// One solar input, for [`super::EditOp::SetDeviceSolar`]: a battery's readings
@@ -109,8 +113,15 @@ fn set_part(doc: &mut DocumentMut, part: &str, record: Option<Record>) -> Result
 }
 
 pub(super) fn set_device(doc: &mut DocumentMut, device: &DeviceFields) -> Result<(), String> {
-    let record = vec![("kind", text(&device.kind)), ("make", text(&device.make))];
+    let mut record = vec![("kind", text(&device.kind)), ("make", text(&device.make))];
     edit_table(section(doc, &["device"], true)?, |t| {
+        let is_known = t.get("protocol").is_none_or(|given| {
+            let given = given.as_str();
+            given.and_then(DeviceProtocol::parse).is_some()
+        });
+        if device.protocol.is_some() || is_known {
+            record.push(("protocol", opt(device.protocol.map(DeviceProtocol::as_str))));
+        }
         write_record(t, record)
     });
     Ok(())
@@ -124,6 +135,19 @@ pub(super) fn set_modbus(
         .map(|m| Ok::<_, String>(vec![("port", above_zero("port", m.port.map(u32::from))?)]))
         .transpose()?;
     set_part(doc, "modbus", record)
+}
+
+pub(super) fn set_can(doc: &mut DocumentMut, can: Option<&DeviceCan>) -> Result<(), String> {
+    let record = can
+        .map(|c| {
+            let rate = |key, rate| Ok::<_, String>((key, above_zero(key, rate)?));
+            Ok::<_, String>(vec![
+                rate("bitrate", c.bitrate)?,
+                rate("data_bitrate", c.data_bitrate)?,
+            ])
+        })
+        .transpose()?;
+    set_part(doc, "can", record)
 }
 
 pub(super) fn set_identify(

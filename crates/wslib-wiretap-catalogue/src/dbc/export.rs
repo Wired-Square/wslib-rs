@@ -807,7 +807,7 @@ fn render(
                 let named_by = |key| {
                     let id = frame_value.get(key).and_then(id_ref_to_string)?;
                     find_source_frame(&id, id_str, extended, can_frames, can_config.as_ref())
-                        .and_then(CanFrameDoc::from_toml)
+                        .and_then(|(_, body)| CanFrameDoc::from_toml(body))
                 };
 
                 // Handle mirror_of: merge signals from primary frame

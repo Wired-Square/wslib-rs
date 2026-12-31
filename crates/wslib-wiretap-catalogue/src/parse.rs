@@ -84,7 +84,7 @@ pub(crate) fn as_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     get(v, key).and_then(Value::as_str)
 }
 
-fn as_i64(v: &Value, key: &str) -> Option<i64> {
+pub(crate) fn as_i64(v: &Value, key: &str) -> Option<i64> {
     get(v, key).and_then(Value::as_integer)
 }
 
@@ -237,16 +237,16 @@ fn reference_rank(reference: &str, referring_key: &str, key: &str, own_kind: boo
     }
 }
 
-/// The body of the CAN frame that a `mirror_of` or `copy` on the `extended` or
-/// standard frame `referring_key` names. [`Catalogue::source_frame`] is its
-/// parsed counterpart.
+/// The CAN frame, by key and body, that a `mirror_of` or `copy` on the
+/// `extended` or standard frame `referring_key` names.
+/// [`Catalogue::source_frame`] is its parsed counterpart.
 pub(crate) fn find_source_frame<'a>(
     reference: &str,
     referring_key: &str,
     extended: bool,
     can_frames: &'a Value,
     can: Option<&CanConfig>,
-) -> Option<&'a Value> {
+) -> Option<(&'a String, &'a Value)> {
     let id = parse_id(reference)?;
     (can_frames.as_table()?.iter())
         .filter(|(key, _)| parse_id(key) == Some(id))
@@ -254,7 +254,6 @@ pub(crate) fn find_source_frame<'a>(
             let own_kind = is_extended_frame(id, body, can) == extended;
             reference_rank(reference, referring_key, key, own_kind)
         })
-        .map(|(_, body)| body)
 }
 
 /// `value` may be a number (`copy = 291`) or a string (`copy = "0x123"`).
@@ -311,7 +310,7 @@ fn read_limits(signal: &mut Signal, raw: &Value) {
     signal.writable = as_bool(raw, "writable").filter(|_| signal.unreadable_limit.is_none());
 }
 
-fn parse_enum_map(v: Option<&Value>) -> Option<BTreeMap<i64, String>> {
+pub(crate) fn parse_enum_map(v: Option<&Value>) -> Option<BTreeMap<i64, String>> {
     let entries = v?.as_table()?.iter();
     let labels =
         enum_labels(entries.filter_map(|(number, label)| Some((number.as_str(), label.as_str()?))));
@@ -640,6 +639,7 @@ fn resolve_mirror_inheritance(
 ) -> Resolution {
     let source = |reference: &Option<String>| {
         find_source_frame(reference.as_deref()?, key, extended, all_frames, can)
+            .map(|(_, body)| body)
     };
     let copy_from = get(body, "copy").and_then(id_ref_to_string);
     let mirror_of = get(body, "mirror_of").and_then(id_ref_to_string);

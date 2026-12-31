@@ -115,8 +115,11 @@ mod whole {
 
     fn parts(device: &Device) -> Vec<Json> {
         let mut ops = vec![
-            json!({ "op": "SetDevice", "device": { "kind": device.kind, "make": device.make } }),
+            json!({ "op": "SetDevice", "device": {
+                "kind": device.kind, "make": device.make, "protocol": device.protocol
+            } }),
             json!({ "op": "SetDeviceModbus", "modbus": device.modbus }),
+            json!({ "op": "SetDeviceCan", "can": device.can }),
             json!({ "op": "SetDeviceIdentify", "identify": device.identify }),
         ];
         for (name, model) in &device.models {
@@ -204,7 +207,8 @@ mod whole {
 
     #[test]
     fn a_part_is_written_in_an_inline_device_too() {
-        let wanted = Catalogue::parse(HYBRID).unwrap().device.unwrap();
+        let mut wanted = Catalogue::parse(HYBRID).unwrap().device.unwrap();
+        wanted.protocol = wanted.protocol_in_use;
         let text = apply("device = {}\n", parts(&wanted));
         assert_eq!(text.lines().count(), 1, "{text}");
         assert!(text.starts_with("device = { kind = \"inverter\""), "{text}");
@@ -235,6 +239,65 @@ scale = 2
         assert_eq!(
             text,
             "[device] # the product\nkind = \"heat pump\" # hybrid\nvendor = 1\n"
+        );
+    }
+
+    #[test]
+    fn the_protocol_is_set_and_removed_but_one_this_version_does_not_know_is_kept() {
+        let set = |text: &str, protocol: Json| {
+            let device = json!({ "protocol": protocol });
+            edit(text, json!({ "op": "SetDevice", "device": device }))
+        };
+        assert_eq!(
+            set("[device]\n", "can".into()),
+            "[device]\nprotocol = \"can\"\n"
+        );
+        assert_eq!(
+            set("[device]\nprotocol = \"can\"\n", Json::Null),
+            "[device]\n"
+        );
+        let unreadable = "[device]\nprotocol = 5 # what?\n";
+        assert_eq!(set(unreadable, Json::Null), unreadable);
+        let later = "[device]\nprotocol = \"uds\" # later\n";
+        assert_eq!(set(later, Json::Null), later);
+        assert_eq!(
+            set(later, "modbus".into()),
+            "[device]\nprotocol = \"modbus\" # later\n"
+        );
+    }
+
+    #[test]
+    fn the_can_part_is_set_and_removed_and_keeps_its_other_keys() {
+        let text = edit(
+            "[device.can]\nbitrate = 250000 # slow\nvendor = 1\n",
+            json!({ "op": "SetDeviceCan", "can": { "bitrate": 500000, "dataBitrate": 2000000 } }),
+        );
+        assert_eq!(
+            text,
+            "[device.can]\nbitrate = 500000 # slow\nvendor = 1\ndata_bitrate = 2000000\n"
+        );
+        assert_eq!(edit(&text, json!({ "op": "SetDeviceCan" })), "");
+    }
+
+    #[test]
+    fn a_key_this_version_does_not_know_outlives_an_edit() {
+        let text = "[device.battery]\n\
+             level = { protocol = \"uds\", frame = \"a\", signal = \"SoC\" }\n\
+             power = { frame = \"b\", signal = \"P\" }\n\
+             [device.command.charge]\n\
+             step = [{ frame = \"b\", repeat_ms = 9, write = [{ signal = \"P\", value = 1, ramp = 2 }] }]\n";
+        let mut battery = device(text).battery.unwrap();
+        assert_eq!(battery.level.as_ref().unwrap().unknown_keys, ["protocol"]);
+        battery.power.as_mut().unwrap().signal = Some("Q".into());
+        let step = &device(text).commands["charge"].steps[0];
+        let ops = json!([
+            { "op": "SetDeviceBattery", "battery": battery },
+            { "op": "SetDeviceStep", "command": "charge", "index": 0, "step": step },
+        ]);
+        let ops: Vec<EditOp> = serde_json::from_value(ops).unwrap();
+        assert_eq!(
+            apply_edits(text, &ops).unwrap(),
+            text.replacen("\"P\" }", "\"Q\" }", 1)
         );
     }
 
@@ -308,6 +371,10 @@ scale = 2
             (
                 json!({ "op": "SetDeviceModbus", "modbus": { "port": 0 } }),
                 "port must be above zero",
+            ),
+            (
+                json!({ "op": "SetDeviceCan", "can": { "bitrate": 0 } }),
+                "bitrate must be above zero",
             ),
             (
                 json!({ "op": "SetDeviceLimits", "limits": { "writes_per_register_per_day": 0 } }),

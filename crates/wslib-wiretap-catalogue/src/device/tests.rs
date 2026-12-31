@@ -1132,6 +1132,107 @@ mod findings {
                 from: FromName::MaxChargePower
             })
         );
+        for amount in [dec!(100), dec!(200)] {
+            assert_eq!(
+                plan(
+                    &text,
+                    CommandName::Charge,
+                    &[(FromName::MaxChargePower, amount)]
+                ),
+                Err(PlanError::NoCommonRange {
+                    command: CommandName::Charge,
+                    from: FromName::MaxChargePower
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_used_signal_name_on_two_signals_by_hand_is_reported_and_not_planned() {
+        let text = small(
+            r#"{ name = "A", start_bit = 0, bit_length = 16, writable = true },
+               { name = "A", start_bit = 16, bit_length = 16, writable = true }"#,
+            r#"{ signal = "A", value = 1 }"#,
+        );
+        assert_eq!(
+            fields(&validate(&text)),
+            [
+                "device.command.charge.step[0].write[0].signal",
+                "device.command.self_consume.step[0].write[0].signal"
+            ]
+        );
+        assert!(matches!(
+            refusal(&text, &[]),
+            WriteError::Reference(ReferenceError::Repeated { .. })
+        ));
+
+        let text = small(
+            r#"{ name = "A", start_bit = 0, bit_length = 16, writable = true }"#,
+            r#"{ signal = "A", value = 1 }"#,
+        )
+        .replace(
+            r#"{ name = "Code", start_bit = 0, bit_length = 16 }"#,
+            r#"{ name = "Code", start_bit = 0, bit_length = 16 }, { name = "Code", start_bit = 16, bit_length = 16 }"#,
+        );
+        assert!(fields(&validate(&text)).contains(&"device.identify.signal"));
+        assert!(matches!(
+            Catalogue::parse(&text)
+                .unwrap()
+                .identify(&IdentifyValue::Number(1)),
+            Err(IdentifyError::Reference(ReferenceError::Repeated { .. }))
+        ));
+    }
+
+    #[test]
+    fn a_used_label_on_two_numbers_by_hand_is_reported_and_not_planned() {
+        let text = small(
+            r#"{ name = "A", start_bit = 0, bit_length = 16, format = "enum", enum = { 1 = "On", 2 = "On" }, writable = true }"#,
+            r#"{ signal = "A", value = "On" }"#,
+        );
+        assert_eq!(
+            fields(&validate(&text)),
+            [
+                "device.command.charge.step[0].write[0].value",
+                "device.command.self_consume.step[0].write[0].value"
+            ]
+        );
+        assert_eq!(
+            refusal(&text, &[]),
+            WriteError::AmbiguousEnumName("On".into())
+        );
+
+        let text = small(
+            r#"{ name = "A", start_bit = 0, bit_length = 16, writable = true }"#,
+            r#"{ signal = "A", value = 1 }"#,
+        )
+        .replace("identify = 1", "identify = \"Small\"")
+        .replace(
+            r#"{ name = "Code", start_bit = 0, bit_length = 16 }"#,
+            r#"{ name = "Code", start_bit = 0, bit_length = 16, format = "enum", enum = { 1 = "Small", 2 = "Small" } }"#,
+        );
+        one_finding(
+            &text,
+            "device.model.A.identify",
+            "More than one value is named 'Small'",
+        );
+        let catalogue = Catalogue::parse(&text).unwrap();
+        for read in [
+            IdentifyValue::Number(1),
+            IdentifyValue::Number(2),
+            IdentifyValue::Text("Small".into()),
+        ] {
+            assert_eq!(
+                catalogue.identify(&read),
+                Err(IdentifyError::AmbiguousLabel("Small".into()))
+            );
+        }
+        let by_number =
+            Catalogue::parse(&text.replace("identify = \"Small\"", "identify = 1")).unwrap();
+        assert!(by_number.identify(&IdentifyValue::Number(1)).is_ok());
+        assert_eq!(
+            by_number.identify(&IdentifyValue::Text("Small".into())),
+            Err(IdentifyError::AmbiguousLabel("Small".into()))
+        );
     }
 
     #[test]
@@ -1618,6 +1719,49 @@ mod planning {
                 "max_charge_power of 30 W is outside 50 to 10000 W",
             ]
         );
+    }
+
+    #[test]
+    fn an_amount_that_fills_two_signals_is_held_to_the_range_both_accept() {
+        let two = |second: &str| {
+            small(
+                &format!(
+                    r#"{{ name = "A", start_bit = 0, bit_length = 16, factor = 10, unit = "W", max = 100, writable = true }},
+                       {{ name = "B", start_bit = 16, bit_length = 16, unit = "W", {second}, writable = true }}"#
+                ),
+                r#"{ signal = "A", from = "max_charge_power" }, { signal = "B", from = "max_charge_power" }"#,
+            )
+        };
+        let given = |amount| [(FromName::MaxChargePower, amount)];
+        let apart = two("min = 105, max = 200");
+        assert!(matches!(
+            plan(&apart, CommandName::Charge, &given(dec!(107))),
+            Err(PlanError::NoCommonRange { .. })
+        ));
+
+        let text = two("min = 95, max = 200");
+        let limits = Catalogue::parse(&text)
+            .unwrap()
+            .command_limits(CommandName::Charge)
+            .unwrap()[&FromName::MaxChargePower];
+        assert_eq!((limits.lowest, limits.highest), (dec!(95), dec!(100)));
+        assert_eq!(sent(&text, &given(dec!(95))), [9, 95]);
+        assert_eq!(sent(&text, &given(dec!(100))), [10, 100]);
+        for amount in [dec!(94), dec!(101), dec!(107)] {
+            assert_eq!(
+                refusal(&text, &given(amount)),
+                WriteError::AmountOutOfRange {
+                    from: FromName::MaxChargePower,
+                    amount,
+                    limits
+                }
+            );
+        }
+        let unused = [
+            (FromName::MaxChargePower, dec!(100)),
+            (FromName::Power, dec!(-1)),
+        ];
+        assert_eq!(sent(&text, &unused), [10, 100]);
     }
 
     #[test]

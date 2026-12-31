@@ -50,7 +50,8 @@
   gives the first reason none may be sent. `Catalogue::command_limits` gives
   the lowest and highest of each amount a command needs, in watts or percent,
   and `Catalogue::capability` where to read what the device can handle. An
-  amount outside its limits is refused, never brought inside them.
+  amount outside its limits is refused, never brought inside them. One that
+  fills two signals is held to the range both accept.
 - `Capability::watts` turns a capability's reading into watts. A reading
   outside the signal's own `min` and `max` is `None`, which is how a device
   says "not available".
@@ -68,14 +69,20 @@
   the parts as `Device` serves them. A part left out is removed. A moved step
   takes its comments along.
 - Every op that renames a `[frame.modbus]` frame or signal, the generic ones
-  too, updates `[device]`'s references to it. Where another signal in the
-  frame still has the old name they are left alone. Deleting a frame or signal
-  leaves its references, and `validate` reports them.
+  too, updates `[device]`'s references to it. Deleting a frame or signal leaves
+  its references, and `validate` reports them.
 - The same ops update a step's `value` and a model's `identify` where a number
   of the signal's `enum` gets a new label, so a command sends the same number as
   before. Where two labels swap, each step takes the label its number has now.
-  A label whose number is gone from the `enum` is left alone, as is one that is
-  on two numbers or whose number's new label is.
+  A label whose number is gone from the `enum` is left alone.
+- An op is refused where it would make `[device]` mean another signal or number:
+  one that puts a name or label `[device]` uses on a second signal or number, or
+  gives one that is gone to another that was already there. Each op is judged
+  alone, so an editor sends a swap of two labels as one op, and swaps two signal
+  names through a temporary one. A file that already has such a duplicate can
+  still be edited.
+- `validate` reports a model whose `identify` is a label on two numbers, and
+  `Catalogue::identify` refuses it with `IdentifyError::AmbiguousLabel`.
 - A message counts steps, solar inputs and `tried_on` entries from 1. A
   finding's `field`, an op's `index` and `PlanError::Step`'s `step` count from 0.
 

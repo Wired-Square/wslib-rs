@@ -36,6 +36,8 @@ pub enum IdentifyError {
     NoMatch,
     #[error("more than one model's identify value matches the device: {}", .0.join(", "))]
     Ambiguous(Vec<String>),
+    #[error("more than one value of the identify signal is named '{0}'")]
+    AmbiguousLabel(String),
 }
 
 fn unpadded(text: &str) -> &str {
@@ -44,6 +46,15 @@ fn unpadded(text: &str) -> &str {
 
 fn label(signal: &Signal, value: i64) -> Option<&str> {
     signal.enum_map.as_ref()?.get(&value).map(String::as_str)
+}
+
+/// The name `value` gives, where the signal has it on two numbers.
+pub(super) fn ambiguous<'a>(signal: &Signal, value: &'a IdentifyValue) -> Option<&'a str> {
+    let IdentifyValue::Text(name) = value else {
+        return None;
+    };
+    let labels = signal.enum_map.iter().flat_map(|labels| labels.values());
+    (labels.filter(|label| *label == name).count() > 1).then_some(name)
 }
 
 /// Whether two identify values are one: whole numbers exactly, an enum's by
@@ -81,14 +92,16 @@ impl Catalogue {
         let device = self.device.as_ref().ok_or(IdentifyError::NotDeclared)?;
         let reference = device.identify.as_ref().ok_or(IdentifyError::NotDeclared)?;
         let (_, signal) = reference.find(self).map_err(IdentifyError::Reference)?;
-        let mut models: Vec<String> = device
-            .models
-            .iter()
-            .filter(|(_, model)| {
-                (model.identify.as_ref()).is_some_and(|value| matches(Some(signal), value, read))
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
+        let mut models = Vec::new();
+        for (name, model) in &device.models {
+            let value = model.identify.as_ref();
+            if let Some(value) = value.filter(|value| matches(Some(signal), value, read)) {
+                if let Some(label) = ambiguous(signal, value).or_else(|| ambiguous(signal, read)) {
+                    return Err(IdentifyError::AmbiguousLabel(label.to_string()));
+                }
+                models.push(name.clone());
+            }
+        }
         match models.len() {
             0 => Err(IdentifyError::NoMatch),
             1 => Ok(IdentifiedDevice {

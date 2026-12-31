@@ -295,13 +295,14 @@ impl IdentifiedDevice {
         amounts: &BTreeMap<FromName, Decimal>,
     ) -> Result<Vec<WriteRequest>, PlanError> {
         let catalogue = self.catalogue();
+        let limits = catalogue.command_limits(command)?;
         let request = |step| {
             let (frame, writes) = resolve(catalogue, command, step)?;
             let mut words = Vec::new();
             for write in &writes {
                 let encoded = write
                     .target
-                    .raw(&write.source, amounts)
+                    .raw(&write.source, amounts, &limits)
                     .and_then(|raw| write.target.encode(raw))
                     .map_err(|e| refused(write.name, e))?;
                 words.extend(encoded);

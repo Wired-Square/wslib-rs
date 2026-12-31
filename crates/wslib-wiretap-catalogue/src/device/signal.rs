@@ -476,11 +476,13 @@ impl<'a> Target<'a> {
             .ok_or(WriteError::NoRange(from))
     }
 
-    /// The raw value to send, for a source [`Self::faults`] finds nothing wrong with.
+    /// The raw value to send, for a source [`Self::faults`] finds nothing wrong
+    /// with. `limits` are the command's, which every signal an amount fills accepts.
     pub fn raw(
         &self,
         source: &Source,
         amounts: &BTreeMap<FromName, Decimal>,
+        limits: &BTreeMap<FromName, AmountLimits>,
     ) -> Result<i128, WriteError> {
         let Some((from, unit)) = source.amount() else {
             return self.fixed(source);
@@ -489,12 +491,12 @@ impl<'a> Target<'a> {
         if amount < Decimal::ZERO {
             return Err(WriteError::NegativeAmount { from, amount });
         }
-        let limits = self.limits(from, unit)?;
+        let limits = *limits.get(&from).ok_or(WriteError::NoRange(from))?;
         let grid = self.grid_in(from, unit)?;
+        // Another signal's lowest may lie between two of this one's steps.
         grid.at_or_below(amount)
             .filter(|raw| {
-                grid.value(*raw)
-                    .is_some_and(|v| (limits.lowest..=limits.highest).contains(&v))
+                amount >= limits.lowest && grid.value(*raw).is_some_and(|v| v <= limits.highest)
             })
             .ok_or(WriteError::AmountOutOfRange {
                 from,
@@ -630,7 +632,8 @@ impl Capability<'_> {
     /// [`scaled`](crate::decode::Decoded::scaled), in the signal's own unit, or
     /// `None` where the read failed. A fixed number needs no reading and is
     /// itself. `None` is "not read", as is a reading outside the signal's `min`
-    /// and `max`, which is how a device says "not available".
+    /// and `max`, which is how a device says "not available". A reading below 0
+    /// comes back negative where the signal has no `min`.
     pub fn watts(&self, reading: Option<f64>) -> Option<Decimal> {
         match self {
             Capability::Watts(watts) => Some(*watts),

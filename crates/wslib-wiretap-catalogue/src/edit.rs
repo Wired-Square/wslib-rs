@@ -42,7 +42,7 @@ mod list;
 mod references;
 mod typed;
 pub use device::{DeviceFields, SolarFields};
-use references::Renames;
+use references::References;
 pub use typed::{
     CanConfigFields, FrameFields, HeaderFieldFields, Mask, MetaFields, ModbusConfigFields,
     MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields, TunnelFields,
@@ -450,14 +450,18 @@ pub fn apply_edit(text: &str, op: EditOp) -> Result<String, DocumentError> {
 /// Apply `ops` in order, parsing and printing once. All or nothing: the first
 /// failing op's `Err` is returned. A new catalogue is `apply_edits("", ops)`.
 /// The output keeps the line ending of the input's first line.
+///
+/// An op that would make `[device]` mean another signal or number is refused.
+/// Each op is judged alone, so a batch that passes through a duplicate name or
+/// label is refused even where it ends well: swap two names through a temporary
+/// one, and two labels in one op.
 pub fn apply_edits(text: &str, ops: &[EditOp]) -> Result<String, DocumentError> {
     let mut doc = text.parse::<DocumentMut>()?;
     for op in ops {
-        let renames = Renames::of(&doc, op);
-        apply_op(&mut doc, op).map_err(DocumentError::Refused)?;
-        if let Some(renames) = renames {
-            renames.follow(&mut doc);
-        }
+        let references = References::of(&doc, op);
+        apply_op(&mut doc, op)
+            .and_then(|()| references.map_or(Ok(()), |r| r.follow(&mut doc)))
+            .map_err(DocumentError::Refused)?;
     }
     let out = doc.to_string();
     Ok(if first_line_ends_crlf(text) {

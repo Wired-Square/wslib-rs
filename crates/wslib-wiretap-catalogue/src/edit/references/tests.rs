@@ -1,5 +1,6 @@
 use serde_json::{Value as Json, json};
 
+use crate::DocumentError;
 use crate::edit::{EditOp, apply_edits};
 use crate::validate::validate;
 
@@ -70,6 +71,16 @@ fn apply(text: &str, ops: &[Json]) -> String {
         .map(|op| serde_json::from_value(op.clone()).unwrap())
         .collect();
     apply_edits(text, &ops).unwrap()
+}
+
+/// Why `op` is refused.
+#[track_caller]
+fn refused(text: &str, op: &Json) -> String {
+    let op: EditOp = serde_json::from_value(op.clone()).unwrap();
+    match apply_edits(text, &[op]) {
+        Err(DocumentError::Refused(reason)) => reason,
+        other => panic!("{other:?}"),
+    }
 }
 
 /// `[device]` alone, as JSON.
@@ -255,13 +266,124 @@ fn a_numeric_key_is_matched_as_it_is_spelt() {
 }
 
 #[test]
-fn references_stay_while_another_signal_in_the_frame_has_the_old_name() {
-    let twice = set_signal(OUT, 1, "A", 16);
-    let text = apply(FILE, &[twice]);
-    for index in [0, 1] {
-        let after = apply(&text, &[set_signal(OUT, index, "New", 16 * index as u32)]);
-        assert_eq!(device(&after), device(&text));
+fn a_file_with_a_used_name_twice_can_still_be_edited_and_put_right() {
+    let twice = FILE.replacen("name = \"B\"", "name = \"A\"", 1).replacen(
+        "[frame.modbus.other]",
+        "[[ frame.modbus.out.signals ]]\nname = \"C\"\nstart_bit = 32\nbit_length = 16\n\n[frame.modbus.other]",
+        1,
+    );
+    let remove = |index: usize| {
+        json!({
+            "op": "RemoveArrayItem", "arrayPath": ["frame", "modbus", "out", "signals"],
+            "index": index
+        })
+    };
+    for op in [
+        set_signal(OUT, 0, "New", 0),
+        set_signal(OUT, 1, "New", 16),
+        remove(0),
+        remove(1),
+        set_signal(OUT, 2, "New", 32),
+        json!({
+            "op": "SetFrame", "protocol": "modbus", "key": "out",
+            "frame": { "registerNumber": 101 }
+        }),
+    ] {
+        assert_eq!(device(&apply(&twice, &[op])), device(&twice));
     }
+    refused(&twice, &set_signal(OUT, 2, "A", 32));
+}
+
+#[test]
+fn a_used_name_is_refused_on_a_second_signal() {
+    let whole = json!({ "signals": signals(["B", "B"]) });
+    let added = json!({
+        "op": "UpsertSignal", "ownerPath": OUT,
+        "signal": { "name": "B", "startBit": 32, "bitLength": 16 }
+    });
+    let item = json!({
+        "op": "UpsertArrayItem", "arrayPath": ["frame", "modbus", "out", "signals"],
+        "value": { "name": "B", "start_bit": 32, "bit_length": 16 }
+    });
+    for op in [
+        set_signal(OUT, 0, "B", 0),
+        set_signal(OUT, 0, "B", 48),
+        added,
+        item,
+        json!({ "op": "SetTable", "path": OUT, "value": whole }),
+        json!({ "op": "UpsertFrame", "protocol": "modbus", "key": "out", "value": whole }),
+        json!({
+            "op": "UpsertFrame", "protocol": "modbus", "key": "new", "renameFrom": "out",
+            "value": whole
+        }),
+        json!({
+            "op": "RenameKey", "parentPath": ["frame", "modbus"], "old": "out", "new": "out",
+            "setValue": whole
+        }),
+    ] {
+        let frame = if op["key"] == "new" { "new" } else { "out" };
+        for text in [FILE, INLINE] {
+            assert_eq!(
+                refused(text, &op),
+                format!(
+                    "frame '{frame}' would have two signals called 'B', and [device] refers to one of them; rename one to something else first"
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn a_name_the_device_does_not_use_may_be_on_two_signals() {
+    let unused = FILE.replace("signal = \"B\"", "signal = \"A\"");
+    apply(
+        &unused,
+        &[json!({
+            "op": "UpsertSignal", "ownerPath": OUT,
+            "signal": { "name": "B", "startBit": 32, "bitLength": 16 }
+        })],
+    );
+}
+
+#[test]
+fn a_name_that_is_gone_can_be_added_again_but_not_given_to_another_signal() {
+    let gone = apply(
+        FILE,
+        &[json!({
+            "op": "RemoveArrayItem", "arrayPath": ["frame", "modbus", "out", "signals"], "index": 1
+        })],
+    );
+    let added = json!({
+        "op": "UpsertSignal", "ownerPath": OUT,
+        "signal": { "name": "B", "startBit": 32, "bitLength": 16 }
+    });
+    assert_eq!(device(&apply(&gone, &[added])), device(FILE));
+    let reason = "[device] refers to a signal 'B' of frame 'out', and this would make that a different signal; use another name, or change [device] first";
+    assert_eq!(refused(&gone, &set_signal(OUT, 0, "B", 0)), reason);
+
+    let moved = json!([{ "name": "B", "start_bit": 0, "bit_length": 16 }]);
+    let whole = json!({ "op": "SetTable", "path": OUT, "value": { "signals": moved } });
+    assert_eq!(refused(FILE, &whole), reason);
+
+    let deleted = apply(FILE, &[json!({ "op": "DeleteAtPath", "path": OUT })]);
+    let rename = json!({
+        "op": "RenameKey", "parentPath": ["frame", "modbus"], "old": "other", "new": "out"
+    });
+    assert!(refused(&deleted, &rename).contains("of frame 'out'"));
+}
+
+#[test]
+fn two_names_swapped_in_one_whole_rewrite_are_followed_by_their_bits() {
+    let swap =
+        json!({ "op": "SetTable", "path": OUT, "value": { "signals": signals(["B", "A"]) } });
+    let after = device(&apply(FILE, &[swap]));
+    assert_eq!(after["identify"]["signal"], "B");
+    assert_eq!(after["capability"]["rated"]["signal"], "A");
+    let reordered = json!({ "op": "SetTable", "path": OUT, "value": { "signals": [
+        { "name": "B", "start_bit": 16, "bit_length": 16 },
+        { "name": "A", "start_bit": 0, "bit_length": 16 },
+    ] } });
+    stays(&[reordered]);
 }
 
 #[test]
@@ -511,12 +633,8 @@ signals = [{ name = "Mode", start_bit = 0, bit_length = 16, format = "enum", enu
     }
 
     #[test]
-    fn a_label_whose_number_is_gone_or_has_one_on_two_numbers_changes_nothing() {
-        for labels in [
-            json!({ "1": "Auto", "2": "Hold" }),
-            json!({ "2": "Hold" }),
-            json!({ "0": "Normal", "1": "Normal", "2": "Hold" }),
-        ] {
+    fn a_label_that_is_gone_or_on_a_number_not_there_before_changes_nothing() {
+        for labels in [json!({ "1": "Auto", "2": "Hold" }), json!({ "2": "Hold" })] {
             for op in relabels("out", &mode(labels)) {
                 assert_eq!(device(&apply(MODES, &[op])), device(MODES));
             }
@@ -524,13 +642,74 @@ signals = [{ name = "Mode", start_bit = 0, bit_length = 16, format = "enum", enu
     }
 
     #[test]
-    fn a_label_on_two_numbers_before_is_not_followed() {
+    fn a_file_with_a_used_label_twice_can_still_be_edited_and_put_right() {
         let twice = MODES.replace("0 = \"Auto\"", "0 = \"Auto\", 1 = \"Auto\"");
-        for op in relabels(
-            "out",
-            &mode(json!({ "0": "Normal", "1": "Idle", "2": "Hold" })),
-        ) {
-            assert_eq!(device(&apply(&twice, &[op])), device(&twice));
+        for labels in [
+            json!({ "0": "Normal", "1": "Idle", "2": "Hold" }),
+            json!({ "0": "Normal", "1": "Auto", "2": "Hold" }),
+            json!({ "0": "Auto", "1": "Normal", "2": "Hold" }),
+            json!({ "0": "Auto", "2": "Hold" }),
+            json!({ "1": "Auto", "2": "Hold" }),
+            json!({ "0": "Auto", "1": "Auto", "2": "Hold", "3": "Off" }),
+        ] {
+            for op in relabels("out", &mode(labels)) {
+                assert_eq!(device(&apply(&twice, &[op])), device(&twice));
+            }
+        }
+    }
+
+    #[test]
+    fn a_used_label_on_two_numbers_or_moved_to_another_is_refused() {
+        let three = MODES.replace("2 = \"Hold\" }", "2 = \"Hold\", 5 = \"Off\" }");
+        let twice = |label: &str, numbers: &str| {
+            format!(
+                "signal 'Mode' of frame 'out' would have the label '{label}' on {numbers}, and [device] uses it; give each number its own label in one save"
+            )
+        };
+        let moved = |label: &str, number: i64| {
+            format!(
+                "[device] uses the label '{label}' of signal 'Mode' of frame 'out', and this would put it on {number}, which had a different one; give {number} another label, or change [device] first"
+            )
+        };
+        for (labels, reason) in [
+            (json!({ "0": "Hold", "5": "Off" }), moved("Hold", 0)),
+            (json!({ "2": "Hold", "5": "Auto" }), moved("Auto", 5)),
+            (
+                json!({ "0": "X", "2": "X", "5": "Auto" }),
+                twice("X", "0 and 2"),
+            ),
+            (
+                json!({ "0": "Hold", "2": "Hold", "5": "Off" }),
+                twice("Hold", "0 and 2"),
+            ),
+            (
+                json!({ "0": "Auto", "2": "Hold", "7": "Auto" }),
+                twice("Auto", "0 and 7"),
+            ),
+        ] {
+            for op in relabels("out", &mode(labels)) {
+                assert_eq!(refused(&three, &op), reason);
+            }
+        }
+        let model = json!({
+            "name": "Model", "start_bit": 0, "bit_length": 16, "format": "enum",
+            "enum": { "2": "Small" }
+        });
+        for op in relabels("id", &model) {
+            assert!(refused(&three, &op).contains("'Small' of signal 'Model'"));
+        }
+    }
+
+    #[test]
+    fn a_number_spelt_twice_has_the_label_the_parser_reads() {
+        for spelling in [
+            "0 = \"Auto\", \"+0\" = \"Zed\"",
+            "\"+0\" = \"Zed\", 0 = \"Auto\"",
+        ] {
+            let text = MODES.replace("0 = \"Auto\"", spelling);
+            for op in relabels("out", &mode(json!({ "0": "Hold", "2": "Auto" }))) {
+                assert_eq!(sent(&apply(&text, &[op])), sent(&text));
+            }
         }
     }
 
@@ -586,4 +765,302 @@ fn two_names_swapped_through_a_third_in_one_batch_end_swapped() {
     assert_eq!(after["battery"]["power"]["frame"], "out");
     assert_eq!(after["command"]["charge"]["step"][0]["frame"], "other");
     assert_eq!(after["command"]["charge"]["step"][1]["frame"], "out");
+}
+
+/// Edits one after another, checked against where each command went at the
+/// start. A signal's bit offset tells which it is, as none of these moves one.
+mod series {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::*;
+    use crate::device::{CommandName, IdentifyValue};
+    use crate::model::{Protocol, Signal};
+    use crate::{Catalogue, SignalFormat};
+
+    const START: &str = r#"[device.identify]
+frame = "id"
+signal = "Model"
+
+[device.model]
+S = { identify = "Small" }
+L = { identify = "Large" }
+
+[device.command.self_consume]
+step = [{ frame = "out", write = [{ signal = "A", value = "Auto" }] }]
+
+[device.command.preserve]
+step = [{ frame = "out", write = [{ signal = "A", value = "Hold" }] }]
+
+[device.command.charge_only]
+step = [{ frame = "out", write = [{ signal = "B", value = 7 }] }]
+
+[frame.modbus.id]
+register_number = 1
+signals = [{ name = "Model", start_bit = 0, bit_length = 16, format = "enum", enum = { 0 = "Small", 2 = "Large", 5 = "Off" } }]
+
+[frame.modbus.out]
+register_number = 100
+signals = [{ name = "A", start_bit = 0, bit_length = 16, format = "enum", enum = { 0 = "Auto", 2 = "Hold", 5 = "Off" }, writable = true }, { name = "B", start_bit = 16, bit_length = 16, writable = true }, { name = "C", start_bit = 32, bit_length = 16, writable = true }]
+"#;
+
+    const COMMANDS: [(CommandName, (u16, u16)); 3] = [
+        (CommandName::SelfConsume, (100, 0)),
+        (CommandName::Preserve, (100, 2)),
+        (CommandName::ChargeOnly, (101, 7)),
+    ];
+    const ADDED: u32 = 48;
+
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct State {
+        text: String,
+        /// The numbers `A`'s and the identify signal's enums have been without:
+        /// a label put on one of them later is a correction.
+        absent: [BTreeSet<i64>; 2],
+    }
+
+    fn signals(text: &str, frame: &str) -> Vec<Signal> {
+        let catalogue = Catalogue::parse(text).unwrap();
+        let found = catalogue.frame_by_key(Protocol::Modbus, frame);
+        found.map(|f| f.signals.clone()).unwrap_or_default()
+    }
+
+    fn numbers(text: &str, frame: &str) -> BTreeSet<i64> {
+        let first = signals(text, frame)
+            .into_iter()
+            .find(|s| s.start_bit == Some(0));
+        let labels = first.and_then(|s| s.enum_map).unwrap_or_default();
+        labels.into_keys().collect()
+    }
+
+    impl State {
+        fn start() -> Self {
+            Self {
+                text: START.to_string(),
+                absent: Default::default(),
+            }
+            .noted()
+        }
+
+        fn noted(mut self) -> Self {
+            for (absent, frame) in self.absent.iter_mut().zip(["out", "id"]) {
+                let there = numbers(&self.text, frame);
+                absent.extend([0, 2, 5, 7].into_iter().filter(|n| !there.contains(n)));
+            }
+            self
+        }
+
+        fn after(&self, op: &Json) -> Option<Self> {
+            let op: EditOp = serde_json::from_value(op.clone()).unwrap();
+            let text = match apply_edits(&self.text, &[op]) {
+                Ok(text) => text,
+                Err(DocumentError::Refused(_)) => return None,
+                Err(other) => panic!("{other}"),
+            };
+            let absent = self.absent.clone();
+            Some(Self { text, absent }.noted())
+        }
+
+        fn check(&self) {
+            let text = &self.text;
+            let findings = validate(text);
+            let reported = |field: &str| findings.iter().any(|f| f.field.starts_with(field));
+            let catalogue = Catalogue::parse(text).unwrap();
+            let mut any = None;
+            for (number, model) in [(0, "S"), (2, "L"), (5, ""), (7, "")] {
+                if let Ok(device) = catalogue.identify(&IdentifyValue::Number(number)) {
+                    let sound = device.model() == model || self.absent[1].contains(&number);
+                    assert!(sound, "{number} is {}\n{text}", device.model());
+                    any = Some(device);
+                } else if !model.is_empty() {
+                    let field = format!("device.model.{model}.identify");
+                    assert!(
+                        reported(&field)
+                            || reported("device.identify")
+                            || self.absent[1].contains(&number),
+                        "{findings:?}\n{text}"
+                    );
+                }
+            }
+            let Some(device) = any else { return };
+            for (command, (register, value)) in COMMANDS {
+                match device.plan(command, &BTreeMap::new()) {
+                    Ok(requests) => {
+                        let sent = (requests[0].start, requests[0].values[0]);
+                        let corrected = command != CommandName::ChargeOnly
+                            && self.absent[0].contains(&sent.1.into());
+                        assert!(
+                            u32::from(sent.0) >= 100 + ADDED / 16
+                                || sent.0 == register && (sent.1 == value || corrected),
+                            "{command} sends {sent:?}\n{text}"
+                        );
+                    }
+                    Err(_) => assert!(
+                        reported(&format!("device.command.{command}")),
+                        "{command}: {findings:?}\n{text}"
+                    ),
+                }
+            }
+        }
+    }
+
+    /// Checks every state `length` edits can reach, by a form's ops and whole
+    /// rewrites in turn, each going first once. Returns how many there are.
+    fn run(length: usize, edits: impl Fn(&State, By) -> Vec<Json>) -> usize {
+        let mut seen = BTreeSet::new();
+        for turns in [[By::Form, By::Rewrite], [By::Rewrite, By::Form]] {
+            let mut states = BTreeSet::from([State::start()]);
+            for by in turns.into_iter().cycle().take(length) {
+                let mut next = BTreeSet::new();
+                for state in &states {
+                    next.extend(edits(state, by).iter().filter_map(|op| state.after(op)));
+                }
+                next.difference(&seen).for_each(State::check);
+                seen.extend(next.iter().cloned());
+                states = next;
+            }
+        }
+        seen.len()
+    }
+
+    #[derive(Clone, Copy)]
+    enum By {
+        Form,
+        Rewrite,
+    }
+
+    fn enum_json(labels: &BTreeMap<i64, String>) -> Json {
+        labels
+            .iter()
+            .map(|(number, label)| (number.to_string(), json!(label)))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    }
+
+    /// `signal` as the file spells it.
+    fn raw(signal: &Signal) -> Json {
+        let mut raw = json!({
+            "name": signal.name, "start_bit": signal.start_bit, "bit_length": 16,
+            "writable": signal.writable == Some(true)
+        });
+        if let Some(labels) = &signal.enum_map {
+            raw["format"] = json!("enum");
+            raw["enum"] = enum_json(labels);
+        }
+        raw
+    }
+
+    /// `signal` put at `index`, or added.
+    fn put(state: &State, by: By, frame: &str, index: Option<usize>, signal: &Signal) -> Json {
+        let owner = ["frame", "modbus", frame];
+        if let By::Rewrite = by {
+            let mut whole: Vec<Json> = signals(&state.text, frame).iter().map(raw).collect();
+            match index {
+                Some(index) => whole[index] = raw(signal),
+                None => whole.push(raw(signal)),
+            }
+            return json!({ "op": "SetTable", "path": owner, "value": { "signals": whole } });
+        }
+        let mut form = json!({
+            "name": signal.name, "startBit": signal.start_bit, "bitLength": 16,
+            "writable": signal.writable == Some(true)
+        });
+        if signal.format == Some(SignalFormat::Enum) {
+            form["format"] = json!("enum");
+            form["enum"] = raw(signal)["enum"].clone();
+        }
+        json!({ "op": "UpsertSignal", "ownerPath": owner, "index": index, "signal": form })
+    }
+
+    fn relabel(state: &State, by: By, frame: &str, labels: &[(i64, &str)]) -> Option<Json> {
+        let labels: BTreeMap<_, _> = labels.iter().map(|(n, l)| (*n, l.to_string())).collect();
+        let (index, mut signal) = signals(&state.text, frame)
+            .into_iter()
+            .enumerate()
+            .find(|(_, signal)| signal.start_bit == Some(0))?;
+        signal.format = (!labels.is_empty()).then_some(SignalFormat::Enum);
+        signal.enum_map = Some(labels).filter(|labels| !labels.is_empty());
+        Some(put(state, by, frame, Some(index), &signal))
+    }
+
+    /// Every way to put `labels`, or none, on 0, 2 and 5.
+    fn labellings(labels: &[&'static str]) -> Vec<Vec<(i64, &'static str)>> {
+        [0, 2, 5].into_iter().fold(vec![Vec::new()], |all, number| {
+            all.into_iter()
+                .flat_map(|some| {
+                    let with = labels.iter().map(|label| {
+                        let mut some = some.clone();
+                        some.push((number, *label));
+                        some
+                    });
+                    with.chain([some.clone()]).collect::<Vec<_>>()
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn two_relabellings_send_the_same_or_say_so() {
+        for (frame, labels) in [
+            ("out", ["Auto", "Hold", "Off"]),
+            ("id", ["Small", "Large", "Off"]),
+        ] {
+            let all = labellings(&labels);
+            let reached = run(2, |state, by| {
+                all.iter()
+                    .filter_map(|l| relabel(state, by, frame, l))
+                    .collect()
+            });
+            assert!(reached > 30, "{reached}");
+        }
+    }
+
+    #[test]
+    fn three_edits_of_any_kind_send_the_same_or_say_so() {
+        const LABELS: [&[(i64, &str)]; 6] = [
+            &[(0, "Hold"), (2, "Auto"), (5, "Off")],
+            &[(0, "Auto"), (2, "Auto"), (5, "Off")],
+            &[(0, "X"), (2, "Hold"), (5, "Auto")],
+            &[(2, "Hold"), (5, "Off")],
+            &[(0, "Auto"), (7, "Hold")],
+            &[],
+        ];
+        let reached = run(3, |state, by| {
+            let there = signals(&state.text, "out");
+            let mut ops: Vec<Json> = LABELS
+                .iter()
+                .filter_map(|labels| relabel(state, by, "out", labels))
+                .collect();
+            for (index, signal) in there.iter().enumerate() {
+                for name in ["A", "B", "C", "D"] {
+                    let mut renamed = signal.clone();
+                    renamed.name = Some(name.to_string());
+                    ops.push(put(state, by, "out", Some(index), &renamed));
+                }
+                ops.push(json!({
+                    "op": "RemoveArrayItem", "arrayPath": ["frame", "modbus", "out", "signals"],
+                    "index": index
+                }));
+            }
+            let last = there.iter().filter_map(|s| s.start_bit).max();
+            for name in ["A", "B", "D"] {
+                let added = Signal {
+                    name: Some(name.to_string()),
+                    start_bit: Some(last.map_or(ADDED, |bit| ADDED.max(bit + 16))),
+                    bit_length: Some(16),
+                    writable: Some(true),
+                    format: Some(SignalFormat::Enum),
+                    enum_map: Some([(3, "Auto".to_string()), (4, "Hold".to_string())].into()),
+                    ..Default::default()
+                };
+                ops.push(put(state, by, "out", None, &added));
+            }
+            for (old, new) in [("out", "new"), ("new", "out")] {
+                ops.push(json!({
+                    "op": "RenameKey", "parentPath": ["frame", "modbus"], "old": old, "new": new
+                }));
+            }
+            ops
+        });
+        assert!(reached > 500, "{reached}");
+    }
 }

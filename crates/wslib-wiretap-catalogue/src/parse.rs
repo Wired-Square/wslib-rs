@@ -312,14 +312,22 @@ fn read_limits(signal: &mut Signal, raw: &Value) {
 }
 
 fn parse_enum_map(v: Option<&Value>) -> Option<BTreeMap<i64, String>> {
-    let table = v?.as_table()?;
-    let mut out = BTreeMap::new();
-    for (k, val) in table {
-        if let (Ok(key), Some(label)) = (k.parse::<i64>(), val.as_str()) {
-            out.insert(key, label.to_string());
-        }
-    }
-    if out.is_empty() { None } else { Some(out) }
+    let entries = v?.as_table()?.iter();
+    let labels =
+        enum_labels(entries.filter_map(|(number, label)| Some((number.as_str(), label.as_str()?))));
+    Some(labels).filter(|labels| !labels.is_empty())
+}
+
+/// A number spelt twice has the label of the spelling that sorts last, whatever
+/// order the file has them in.
+pub(crate) fn enum_labels<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a str)>,
+) -> BTreeMap<i64, String> {
+    let sorted: BTreeMap<_, _> = entries.collect();
+    let labels = sorted.into_iter();
+    labels
+        .filter_map(|(number, label)| Some((number.parse().ok()?, label.to_string())))
+        .collect()
 }
 
 fn normalise_signals(body: &Value, inherited: bool) -> Vec<Signal> {
@@ -858,11 +866,10 @@ fn map_modbus_signal(
     base_register: u32,
     register_type: RegisterType,
 ) -> Signal {
-    let enum_map = s.enum_map.as_ref().map(|m| {
-        m.iter()
-            .filter_map(|(k, v)| k.parse::<i64>().ok().map(|n| (n, v.clone())))
-            .collect::<BTreeMap<i64, String>>()
-    });
+    let enum_map = s
+        .enum_map
+        .as_ref()
+        .map(|m| enum_labels(m.iter().map(|(k, v)| (k.as_str(), v.as_str()))));
     Signal {
         name: Some(s.name.clone()),
         start_bit: Some(s.start_bit),

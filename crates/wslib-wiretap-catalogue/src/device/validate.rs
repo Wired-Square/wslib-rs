@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use toml::{Table, Value};
 
-use super::identify::{fits, matches};
+use super::identify::{ambiguous, fits, matches};
 use super::plan::{is_broadcast, join};
 use super::signal::{Source, Span, Target, find};
 use super::*;
@@ -343,6 +343,12 @@ impl<'a> Check<'a> {
                 continue;
             };
             let field = format!("device.model.{name}.identify");
+            if let Some(label) = signal.and_then(|signal| ambiguous(signal, value)) {
+                self.push(
+                    &field,
+                    WriteError::AmbiguousEnumName(label.to_string()).to_string(),
+                );
+            }
             match signal.map(|signal| fits(signal, value)) {
                 Some(true) => usable = true,
                 Some(false) => self.push(&field, "The identify signal can never read this value"),

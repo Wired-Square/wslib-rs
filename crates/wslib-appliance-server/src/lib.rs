@@ -4,11 +4,15 @@
 //! behind Home Assistant's ingress proxy. Most of it is
 //! `wslib-appliance-core`'s, re-exported here.
 //!
+//! Nothing here logs. `log_notice` below is the function in [`Notice`]'s docs,
+//! which logs what the appliance has to tell.
+//!
 //! ```no_run
 //! # #[cfg(unix)]
 //! # fn example() -> std::process::ExitCode {
 //! # use wslib_appliance_config::{ApplianceArgs, Resolver};
 //! # use wslib_appliance_server::{AppSocket, Server};
+//! # fn log_notice(_: wslib_appliance_server::Notice) {}
 //! # use wslib_appliance_store::Store;
 //! # use wslib_appliance_types::Branding;
 //! # let args = ApplianceArgs::default();
@@ -16,14 +20,15 @@
 //! let _ = rustls::crypto::ring::default_provider().install_default();
 //! let logs = wslib_appliance_server::logs(&["myappliance"]);
 //! logs.feed(wslib_telemetry::Telemetry::new("info").journald()).init();
-//! wslib_appliance_server::daemon("myappliance")
+//! wslib_appliance_server::daemon("myappliance", log_notice)
 //!     .run(|stop| async move {
 //!         let bootstrap = Resolver::new("myappliance", "MYAPPLIANCE").resolve(&args)?;
 //!         let store = Store::open(&bootstrap.db, None).await?;
 //!         let proxied = bootstrap.proxied.as_ref().ok_or("not behind a console")?;
 //!         let socket = AppSocket::new(&proxied.app_socket, proxied.console_uid);
 //!
-//!         let server = Server::new(store.clone(), Branding::unbranded(), "1.0.0 (abc1234)", logs);
+//!         let branding = Branding::unbranded();
+//!         let server = Server::new(store.clone(), branding, "1.0.0 (abc1234)", logs, log_notice);
 //!         let polling = tokio::spawn(poll(store, server.shutdown()));
 //!         let served = server.ui(bootstrap.ui.clone()).serve(&bootstrap, socket, stop).await;
 //!         polling.await?;
@@ -99,10 +104,11 @@ use wslib_homeassistant::ingress::Peers;
 pub use wslib_appliance_core::CancellationToken;
 pub use wslib_appliance_core::{
     About, Actor, Admin, ApiError, ApplianceState, BackupHooks, Clock, HookCaller, HostAdmin,
-    INGRESS_SOURCE, Identity, LOCAL_ACTOR, Logs, Mount, Notes, Operator, Principal, ProductAbout,
-    REAUTHENTICATION_WINDOW, Reached, Reconciled, RequestBase, ResolveCaller, ServeError,
-    SessionAdmin, TaskTable, Unclaimed, Uncompressed, Viewer, audit, boottime, box_id, clean_name,
-    daemon, feed, host_admin_only, hostname, logs, reauthenticate, spawn_sweeper, sse, tls,
+    INGRESS_SOURCE, Identity, LOCAL_ACTOR, Logs, Mount, Notes, Notice, Operator, Panicked,
+    Principal, ProductAbout, REAUTHENTICATION_WINDOW, Reached, Reconciled, RequestBase,
+    ResolveCaller, ServeError, SessionAdmin, Severity, SweepEvent, TaskTable, Unclaimed,
+    Uncompressed, Viewer, audit, boottime, box_id, clean_name, daemon, feed, host_admin_only,
+    hostname, logs, reauthenticate, spawn_sweeper, sse, tls,
 };
 
 #[doc(hidden)]
@@ -117,10 +123,17 @@ impl Server {
     /// `version` is the product's `wslib_build_id::build_version!()`,
     /// expanded in its own crate; `logs` is the ring the subscriber fills, and
     /// a subscriber of the product's own adds its [`layer`](Logs::layer).
-    /// `branding` is served to anybody, before sign-in.
-    pub fn new(store: Store, branding: Branding, version: &str, logs: Logs) -> Self {
+    /// `branding` is served to anybody, before sign-in. `on_notice` hears what
+    /// happens outside any answer; see [`Notice`] for what it must not do.
+    pub fn new(
+        store: Store,
+        branding: Branding,
+        version: &str,
+        logs: Logs,
+        on_notice: impl Fn(Notice) + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            chassis: Chassis::new(store, branding, version, logs),
+            chassis: Chassis::new(store, branding, version, logs, on_notice),
         }
     }
 
@@ -138,8 +151,8 @@ impl Server {
     }
 
     /// The image `GET /api/branding/logo` answers with, typically
-    /// `include_bytes!`. An unusable `content_type` is logged and served as
-    /// `application/octet-stream`.
+    /// `include_bytes!`. An unusable `content_type` is served as
+    /// `application/octet-stream`, with a [`Notice`].
     pub fn logo(self, bytes: impl Into<Bytes>, content_type: &str) -> Self {
         self.with(|chassis| chassis.logo(bytes, content_type))
     }
@@ -230,7 +243,8 @@ impl Server {
             .build(Arc::new(backend::no_tls()), base_path, Front::Console)
             .await?;
         let hooks = backend::hooks(&built.state);
-        let served = serve::run(built.https, hooks, socket, built.stop, stop).await;
+        let notices = backend::notices(&built.state).clone();
+        let served = serve::run(built.https, hooks, socket, built.stop, stop, notices).await;
         backend::wind_down(&built.state, built.tasks).await;
         served
     }
@@ -276,7 +290,8 @@ impl Server {
                 Front::Ingress(ingress),
             )
             .await?;
-        let served = serve::ingress(built.https, listener, peers, built.stop, stop).await;
+        let notices = backend::notices(&built.state).clone();
+        let served = serve::ingress(built.https, listener, peers, built.stop, stop, notices).await;
         backend::wind_down(&built.state, built.tasks).await;
         served
     }
@@ -287,8 +302,8 @@ impl Server {
     ///
     /// Spawned once the state exists, handed a stop handle that fires as
     /// [`shutdown`](Self::shutdown)'s do, and waited for after the listeners
-    /// drain, for the same grace; one still running then is abandoned with a
-    /// warning.
+    /// drain, for the same grace; one still running then is abandoned. That,
+    /// and a panic in it, is a [`Notice`].
     pub fn task<F, Fut>(self, task: F) -> Self
     where
         F: FnOnce(ApplianceState, CancellationToken) -> Fut + Send + 'static,

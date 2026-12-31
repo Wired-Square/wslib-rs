@@ -7,6 +7,8 @@ mod extract;
 mod hooks;
 mod ingress;
 #[cfg(unix)]
+mod notices;
+#[cfg(unix)]
 mod proxied;
 mod reauth;
 mod routes;

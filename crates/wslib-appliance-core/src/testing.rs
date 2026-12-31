@@ -6,6 +6,7 @@
 //! installed by another test in the same process hides a missing one.
 
 use std::convert::Infallible;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// A host to dial, for a product that dials out.
 pub use crate::tls::outbound::peer::{Authority, TlsPeer, self_signed};
@@ -26,7 +27,8 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{Stream, StreamExt};
 use tower::ServiceExt;
 
-use crate::{ApplianceState, ControlRouter, Logs, Unclaimed};
+use crate::notice::Notices;
+use crate::{ApplianceState, ControlRouter, Logs, Notice, Unclaimed};
 
 /// One request, built up and sent through a router.
 pub struct Req {
@@ -191,6 +193,31 @@ pub async fn body_json(response: Response) -> serde_json::Value {
             String::from_utf8_lossy(&bytes)
         )
     })
+}
+
+/// Keeps every [`Notice`] a server tells: hand it `told.callback()`.
+#[derive(Clone, Debug, Default)]
+pub struct Told(Arc<Mutex<Vec<Notice>>>);
+
+impl Told {
+    pub fn callback(&self) -> impl Fn(Notice) + Send + Sync + 'static {
+        let told = self.clone();
+        move |notice| told.kept().push(notice)
+    }
+
+    #[doc(hidden)]
+    pub fn notices(&self) -> Notices {
+        Notices::new(self.callback())
+    }
+
+    /// Those told since the last call, oldest first.
+    pub fn take(&self) -> Vec<Notice> {
+        std::mem::take(&mut *self.kept())
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Vec<Notice>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Run `body` with a capture layer installed for the duration.

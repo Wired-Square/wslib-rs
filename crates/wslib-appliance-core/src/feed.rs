@@ -14,10 +14,27 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 use wslib_appliance_types::log::FEED_HEARTBEAT_S;
 
+use crate::ApplianceState;
+use crate::notice::{Notice, Notices};
+
 /// Each message on `rx` as an event called `name`, its data `W`'s JSON; one that
-/// does not serialise is logged and skipped. A receiver that fell behind skips
-/// to the oldest message still held, and ending the channel ends the stream.
+/// does not serialise is skipped and told as a [`Notice`]. A receiver that fell
+/// behind skips to the oldest message still held, and ending the channel ends
+/// the stream.
 pub fn feed<T, W>(
+    app: &ApplianceState,
+    rx: broadcast::Receiver<T>,
+    name: &'static str,
+) -> impl Stream<Item = Result<Event, Infallible>> + Send + 'static + use<T, W>
+where
+    T: Clone + Send + 'static,
+    W: Serialize + From<T> + 'static,
+{
+    telling::<T, W>(app.notices.clone(), rx, name)
+}
+
+pub(crate) fn telling<T, W>(
+    notices: Notices,
     rx: broadcast::Receiver<T>,
     name: &'static str,
 ) -> impl Stream<Item = Result<Event, Infallible>> + Send + 'static
@@ -25,17 +42,13 @@ where
     T: Clone + Send + 'static,
     W: Serialize + From<T> + 'static,
 {
-    futures_util::stream::unfold(rx, move |mut rx| async move {
+    futures_util::stream::unfold((rx, notices), move |(mut rx, notices)| async move {
         loop {
             match rx.recv().await {
                 Ok(message) => match Event::default().event(name).json_data(W::from(message)) {
-                    Ok(event) => return Some((Ok(event), rx)),
-                    Err(e) => {
-                        tracing::warn!(
-                            feed = name,
-                            error = &e as &dyn std::error::Error,
-                            "could not serialise an event"
-                        )
+                    Ok(event) => return Some((Ok(event), (rx, notices))),
+                    Err(source) => {
+                        notices.tell(Notice::EventUnserialisable { feed: name, source });
                     }
                 },
                 Err(RecvError::Lagged(_)) => {}
@@ -71,7 +84,51 @@ fn heartbeat() -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::first_frame;
+    use crate::testing::{Told, first_frame};
+
+    fn ticks<W: Serialize + From<u32> + 'static>(
+        rx: broadcast::Receiver<u32>,
+    ) -> impl Stream<Item = Result<Event, Infallible>> + Send + 'static {
+        telling::<u32, W>(Notices::new(drop), rx, "tick")
+    }
+
+    /// Serialises an even number alone.
+    struct Even(u32);
+
+    impl From<u32> for Even {
+        fn from(n: u32) -> Self {
+            Self(n)
+        }
+    }
+
+    impl Serialize for Even {
+        fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+            match self.0 % 2 {
+                0 => out.serialize_u32(self.0),
+                _ => Err(serde::ser::Error::custom("odd")),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_event_that_will_not_serialise_is_told_and_skipped() {
+        let (tx, rx) = broadcast::channel(4);
+        tx.send(1).unwrap();
+        tx.send(2).unwrap();
+        let told = Told::default();
+        let feed = telling::<u32, Even>(told.notices(), rx, "tick");
+        let frame = first_frame(Sse::new(feed)).await;
+        assert_eq!(frame, "event: tick\ndata: 2\n\n");
+
+        let told = told.take();
+        let [notice @ Notice::EventUnserialisable { feed: "tick", .. }] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(notice.severity(), crate::Severity::Warning);
+        let source = std::error::Error::source(notice).expect("a cause");
+        assert!(source.is::<axum::Error>());
+        assert_eq!(source.to_string(), "odd");
+    }
 
     #[derive(Serialize)]
     struct Doubled(u32);
@@ -85,7 +142,7 @@ mod tests {
     #[tokio::test]
     async fn each_message_is_a_named_event_of_its_wire_type() {
         let (tx, rx) = broadcast::channel(4);
-        let mut stream = std::pin::pin!(feed::<u32, Doubled>(rx, "tick"));
+        let mut stream = std::pin::pin!(ticks::<Doubled>(rx));
         tx.send(21).unwrap();
         drop(tx);
 
@@ -104,7 +161,7 @@ mod tests {
         for n in 0..5 {
             tx.send(n).unwrap();
         }
-        let frame = first_frame(Sse::new(feed::<u32, u32>(rx, "tick"))).await;
+        let frame = first_frame(Sse::new(ticks::<u32>(rx))).await;
         assert_eq!(frame, "event: tick\ndata: 3\n\n");
     }
 
@@ -123,7 +180,7 @@ mod tests {
         use axum::response::IntoResponse;
         let (_tx, rx) = broadcast::channel::<u32>(1);
         let stop = CancellationToken::new();
-        let response = sse(feed::<u32, u32>(rx, "tick"), stop.clone()).into_response();
+        let response = sse(ticks::<u32>(rx), stop.clone()).into_response();
         let mut body = response.into_body().into_data_stream();
 
         let frame = body.next().await.expect("a frame").expect("bytes");

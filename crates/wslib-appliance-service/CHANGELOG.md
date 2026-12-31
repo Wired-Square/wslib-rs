@@ -4,6 +4,11 @@
 
 - **Breaking:** on wslib-appliance-core 0.5.0. `audit!(warn: ..)` writes a
   refusal of the product's own.
+- **Breaking:** `Service::new` and `daemon` take a callback as their last
+  argument, handed a `Notice` for each thing wslib-appliance-core logged. An
+  app that wants those lines logs them there: see wslib-appliance-core 0.5.0,
+  which has the function to do it. `Notice` and `Severity` are exported, and
+  `testing::Told` keeps the notices of a test.
 - `serve_local` waits, within its grace period, for work that outlives its
   request, such as a restore or a refusal's audit row, as the other backends
   do.

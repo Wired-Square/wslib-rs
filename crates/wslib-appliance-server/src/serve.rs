@@ -5,7 +5,7 @@
 use axum::Router;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
-use wslib_appliance_core::backend;
+use wslib_appliance_core::backend::{self, Notices};
 use wslib_homeassistant::ingress::Peers;
 
 #[cfg(unix)]
@@ -18,9 +18,10 @@ pub(crate) async fn ingress(
     peers: Peers,
     root: CancellationToken,
     stop: impl Future<Output = ()>,
+    notices: Notices,
 ) -> Result<(), ServeError> {
     let _stopped = root.clone().drop_guard();
-    let serving = backend::serve_ingress(app, listener, peers, root.clone());
+    let serving = backend::serve_ingress(app, listener, peers, root.clone(), notices);
     backend::until_stop(serving, &root, stop).await
 }
 
@@ -31,20 +32,21 @@ pub(crate) async fn run(
     socket: AppSocket,
     root: CancellationToken,
     stop: impl Future<Output = ()>,
+    notices: Notices,
 ) -> Result<(), ServeError> {
     // First, so that a socket that will not bind takes the consumer's tasks down too.
     let _stopped = root.clone().drop_guard();
     let console_uid = socket.console_uid;
     let hooks = async {
-        match socket.hooks {
-            Some(path) => backend::serve_hooks_socket(hooks, path, console_uid, root.clone()).await,
-            None => Ok(()),
-        }
+        let Some(path) = socket.hooks else {
+            return Ok(());
+        };
+        backend::serve_hooks_socket(hooks, path, console_uid, root.clone(), notices.clone()).await
     };
     // Joined, not spawned: one socket failing stops the appliance rather than leaving it half up.
     let serving = async {
         tokio::try_join!(
-            backend::serve_app_socket(app, socket.path, console_uid, root.clone()),
+            backend::serve_app_socket(app, socket.path, console_uid, root.clone(), notices.clone()),
             hooks,
         )
         .map(drop)
@@ -75,6 +77,7 @@ mod tests {
             unbindable_socket(&dir),
             stop,
             std::future::pending(),
+            Notices::new(drop),
         )
         .await;
 

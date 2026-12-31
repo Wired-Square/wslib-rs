@@ -50,7 +50,7 @@ async fn events<R>(
     State(app): State<ApplianceState>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     sse(
-        feed::<_, Arc<LogRecord>>(app.logs.ring().subscribe(), "log"),
+        feed::<_, Arc<LogRecord>>(&app, app.logs.ring().subscribe(), "log"),
         app.shutdown(),
     )
 }
@@ -58,6 +58,8 @@ async fn events<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::feed::telling;
+    use crate::notice::Notices;
     use crate::probe::Probe;
     use crate::testing::{captured, first_frame};
     use axum::http::StatusCode;
@@ -107,7 +109,8 @@ mod tests {
             }
         });
 
-        let frame = first_frame(Sse::new(feed::<_, Arc<LogRecord>>(rx, "log"))).await;
+        let feed = telling::<_, Arc<LogRecord>>(Notices::new(drop), rx, "log");
+        let frame = first_frame(Sse::new(feed)).await;
         assert!(
             frame.starts_with("event: log\ndata: {\"seq\":89,"),
             "{frame}"

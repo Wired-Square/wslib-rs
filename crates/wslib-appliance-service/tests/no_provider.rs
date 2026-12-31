@@ -58,7 +58,7 @@ async fn serving_with_no_crypto_provider_is_refused_and_fires_the_handle() {
         service: None,
     };
     let store = bootstrap.open_store(None).await.expect("store");
-    let service = Service::new(store, Branding::unbranded(), "0.0.0", logs(&[]));
+    let service = Service::new(store, Branding::unbranded(), "0.0.0", logs(&[]), drop);
     let stopped = service.shutdown();
 
     let serving = service.serve_local(&bootstrap, std::future::pending());

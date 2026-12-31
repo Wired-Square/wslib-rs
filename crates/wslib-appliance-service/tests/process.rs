@@ -84,7 +84,7 @@ async fn serving_locally_holds_no_network_socket_and_names_its_log_file() {
     let store: Store = bootstrap.open_store(None).await.expect("store");
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let serving = tokio::spawn(async move {
-        Service::new(store, Branding::unbranded(), "0.0.0", logs)
+        Service::new(store, Branding::unbranded(), "0.0.0", logs, drop)
             .serve_local(&bootstrap, async {
                 stopped.await.ok();
             })

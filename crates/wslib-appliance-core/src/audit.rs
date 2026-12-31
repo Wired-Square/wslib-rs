@@ -1,10 +1,12 @@
 //! The durable audit record. Call [`audit!`](crate::audit!), not [`record`]; a failed
-//! write is logged at `ERROR` and does not fail the request, whose change usually stands.
+//! write is a [`Notice`] and does not fail the request, whose change usually stands.
 
+use wslib_appliance_store::Store;
 use wslib_appliance_types::AuditRecord;
 use wslib_telemetry::log::{LOG_TEXT_MAX, TRUNCATED};
 use wslib_telemetry::{strip_userinfo, truncate};
 
+use crate::notice::{Notice, Notices};
 use crate::state::ApplianceState;
 
 /// Record one event under the caller's `module_path!()`: `audit!(&app, &who, "msg", "k" => v)`.
@@ -40,7 +42,8 @@ pub async fn record(
     message: impl Into<String>,
     fields: &[(&str, &str)],
 ) {
-    write(&app.store, &row("INFO", who, target, message, fields)).await;
+    let record = row("INFO", who, target, message, fields);
+    write(&app.store, &app.notices, record).await;
 }
 
 /// As [`record`], for `audit!(warn: ..)`; exported only as `__audit_refusal`.
@@ -55,10 +58,10 @@ pub async fn refusal(
         actor: legible(who.actor()),
         ..row("WARN", who, target, message, fields)
     };
-    let store = app.store.clone();
+    let (store, notices) = (app.store.clone(), app.notices.clone());
     let written = app
         .unfinished
-        .spawn(async move { write(&store, &record).await });
+        .spawn(async move { write(&store, &notices, record).await });
     written.await.ok();
 }
 
@@ -96,14 +99,57 @@ fn legible(name: &str) -> String {
     truncate(escaped, LOG_TEXT_MAX, TRUNCATED)
 }
 
-/// Append one row; if the store refuses it, the log line carries the record instead.
-pub(crate) async fn write(store: &wslib_appliance_store::Store, record: &AuditRecord) {
-    if let Err(e) = store.record_audit(record).await {
-        tracing::error!(
-            error = %crate::redact::foreign(&e),
-            actor = %record.actor,
-            recorded = %record.message,
-            "could not write an audit record; what it records stands"
-        );
+async fn write(store: &Store, notices: &Notices, record: AuditRecord) {
+    if let Some(refused) = append(store, record).await {
+        notices.tell(refused);
+    }
+}
+
+/// Append one row; if the store refuses it, the notice returned carries the record instead.
+pub(crate) async fn append(store: &Store, record: AuditRecord) -> Option<Notice> {
+    let source = store.record_audit(&record).await.err()?;
+    let record = Box::new(record);
+    Some(Notice::AuditRowRefused { record, source })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::*;
+    use crate::Severity;
+    use crate::probe::Probe;
+
+    struct Named(&'static str);
+
+    impl Actor for Named {
+        fn actor(&self) -> &str {
+            self.0
+        }
+    }
+
+    #[tokio::test]
+    async fn a_row_the_store_refused_is_told_with_who_and_what() {
+        let probe = Probe::new().await;
+        probe.store().close().await;
+        crate::audit!(&probe.state, &Named("admin"), "reset the box", "why" => "sold").await;
+        crate::audit!(warn: &probe.state, &Named("mallory"), "refused a restart").await;
+
+        let told = probe.told.take();
+        assert_eq!(told.len(), 2, "{told:?}");
+        for (notice, who, what) in [
+            (&told[0], "admin", "reset the box"),
+            (&told[1], "mallory", "refused a restart"),
+        ] {
+            let Notice::AuditRowRefused { record, .. } = notice else {
+                panic!("{notice:?}");
+            };
+            assert_eq!((&*record.actor, &*record.message), (who, what));
+            let said = notice.to_string();
+            assert!(said.contains(who) && said.contains(what), "{said}");
+            assert_eq!(notice.severity(), Severity::Error);
+            let source = notice.source().expect("a cause");
+            assert!(source.is::<wslib_appliance_store::StoreError>());
+        }
     }
 }

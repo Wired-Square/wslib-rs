@@ -56,6 +56,7 @@ async fn a_genuine_session_cookie_is_refused_by_every_rung_where_nobody_signs_in
         Branding::unbranded(),
         "0.0.0",
         crate::logs(&[]),
+        drop,
     )
     .api(rungs())
     .build(Backend {

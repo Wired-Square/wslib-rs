@@ -10,7 +10,8 @@ use axum::http::request::Parts;
 use axum::http::uri::Authority;
 use wslib_appliance_auth::{AuthError, RelyingParty};
 
-use crate::ApiError;
+use crate::notice::{Notice, Notices};
+use crate::{ApiError, ApplianceState};
 
 /// A request extension the listener inserts: the port a browser's address for
 /// it carries. An address with no port reads as 443.
@@ -25,16 +26,18 @@ pub struct Reached {
 }
 
 impl Reached {
-    /// Refused for no name, an IP address, or a port the listener does not serve.
-    pub fn relying_party(&self) -> Result<RelyingParty, ApiError> {
+    /// Refused for no name, an IP address, or a port the listener does not
+    /// serve, which `app` is told of too, as [`Notice::PasskeyOnWrongPort`].
+    pub fn relying_party(&self, app: &ApplianceState) -> Result<RelyingParty, ApiError> {
+        self.telling(&app.notices)
+    }
+
+    fn telling(&self, notices: &Notices) -> Result<RelyingParty, ApiError> {
         let authority = self.authority.as_ref().ok_or(AuthError::BadHost)?;
         let port = authority.port_u16().unwrap_or(443);
         if self.serving != Some(ServingPort(port)) {
-            tracing::warn!(
-                port,
-                serving = ?self.serving,
-                "passkey refused: reached on a port this listener does not serve"
-            );
+            let serving = self.serving.map(|ServingPort(serving)| serving);
+            notices.tell(Notice::PasskeyOnWrongPort { port, serving });
             return Err(AuthError::BadHost.into());
         }
         Ok(
@@ -70,24 +73,40 @@ impl<S: Send + Sync> FromRequestParts<S> for Reached {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Told;
 
-    fn refused(reached: Reached) -> String {
-        reached.relying_party().expect_err("refused").to_string()
+    /// Why it was refused, and the ports of each notice.
+    fn refused(reached: Reached) -> (String, Vec<(u16, Option<u16>)>) {
+        let told = Told::default();
+        let refused = reached.telling(&told.notices()).expect_err("refused");
+        let ports = told.take().into_iter().map(|notice| match notice {
+            Notice::PasskeyOnWrongPort { port, serving } => {
+                assert_eq!(notice.severity(), crate::Severity::Warning);
+                (port, serving)
+            }
+            other => panic!("{other:?}"),
+        });
+        (refused.to_string(), ports.collect())
     }
 
     #[test]
     fn the_port_is_the_listeners_whatever_host_says() {
-        assert!(Reached::at("box.local:8443", 8443).relying_party().is_ok());
-        assert!(Reached::at("box.local", 443).relying_party().is_ok());
+        let told = Told::default();
+        for (authority, serving) in [("box.local:8443", 8443), ("box.local", 443)] {
+            let reached = Reached::at(authority, serving);
+            assert!(reached.telling(&told.notices()).is_ok(), "{authority}");
+        }
+        assert!(told.take().is_empty());
+
         let bad_host = AuthError::BadHost.to_string();
-        for (authority, serving) in [
-            ("box.local:9443", 8443),
-            ("box.local", 8443),
-            ("box.local:443", 8443),
+        for (authority, port) in [
+            ("box.local:9443", 9443),
+            ("box.local", 443),
+            ("box.local:443", 443),
         ] {
             assert_eq!(
-                refused(Reached::at(authority, serving)),
-                bad_host,
+                refused(Reached::at(authority, 8443)),
+                (bad_host.clone(), vec![(port, Some(8443))]),
                 "{authority}"
             );
         }
@@ -95,16 +114,17 @@ mod tests {
             serving: None,
             ..Reached::at("box.local:8443", 8443)
         };
-        assert_eq!(refused(unmarked), bad_host, "no listener said");
+        assert_eq!(refused(unmarked), (bad_host, vec![(8443, None)]));
     }
 
     #[test]
     fn no_name_or_an_address_runs_no_ceremony() {
-        assert_eq!(refused(Reached::default()), AuthError::BadHost.to_string());
+        let unnamed = refused(Reached::default());
+        assert_eq!(unnamed, (AuthError::BadHost.to_string(), vec![]));
         for address in ["192.168.1.20:8443", "[fe80::1]:8443"] {
             assert_eq!(
                 refused(Reached::at(address, 8443)),
-                AuthError::NotOnAnIpAddress.to_string(),
+                (AuthError::NotOnAnIpAddress.to_string(), vec![]),
                 "{address}"
             );
         }

@@ -4,7 +4,11 @@
 //! product behind a console takes `wslib-appliance-server` instead, from the
 //! same [`Mount`]s. Most of it is `wslib-appliance-core`'s, re-exported here.
 //!
+//! `log_notice` below is the function in [`Notice`]'s docs, which logs what the
+//! appliance has to tell.
+//!
 //! ```no_run
+//! # fn log_notice(_: wslib_appliance_https::Notice) {}
 //! # fn example() -> std::process::ExitCode {
 //! # use wslib_appliance_config::{ApplianceArgs, Resolver, ServingArgs};
 //! # use wslib_appliance_https::Server;
@@ -14,7 +18,7 @@
 //! let _ = rustls::crypto::ring::default_provider().install_default();
 //! let logs = wslib_appliance_https::logs(&["myappliance"]);
 //! logs.feed(wslib_telemetry::Telemetry::new("info").journald()).init();
-//! wslib_appliance_https::daemon("myappliance")
+//! wslib_appliance_https::daemon("myappliance", log_notice)
 //!     .run(|stop| async move {
 //!         let bootstrap = Resolver::new("myappliance", "MYAPPLIANCE")
 //!             .serving(&serving)
@@ -22,7 +26,8 @@
 //!         let store = Store::open(&bootstrap.db, None).await?;
 //!
 //!         // `wslib_build_id::build_version!()` in a real product.
-//!         let server = Server::new(store, Branding::unbranded(), "1.0.0 (abc1234)", logs);
+//!         let branding = Branding::unbranded();
+//!         let server = Server::new(store, branding, "1.0.0 (abc1234)", logs, log_notice);
 //!         server.ui(bootstrap.ui.clone()).serve(&bootstrap, stop).await?;
 //!         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
 //!     })
@@ -73,11 +78,11 @@ use wslib_appliance_types::Branding;
 pub use wslib_appliance_core::CancellationToken;
 pub use wslib_appliance_core::{
     About, Actor, Admin, ApiError, ApplianceState, Clock, HostAdmin, INGRESS_SOURCE, Identity,
-    LOCAL_ACTOR, Logs, Mount, Operator, Principal, ProductAbout, REAUTHENTICATION_WINDOW, Reached,
-    Reconciled, RequestBase, ResolveCaller, ServeError, SessionAdmin, TaskTable, Unclaimed, Viewer,
-    audit, boottime, box_id, clean_name, daemon, feed, host_admin_only, hostname, issue_session,
-    logs, reauthenticate, session_cookie, session_token_in, sign_in_failed, spawn_sweeper, sse,
-    tls,
+    LOCAL_ACTOR, Logs, Mount, Notice, Operator, Panicked, Principal, ProductAbout,
+    REAUTHENTICATION_WINDOW, Reached, Reconciled, RequestBase, ResolveCaller, ServeError,
+    SessionAdmin, Severity, SweepEvent, TaskTable, Unclaimed, Viewer, audit, boottime, box_id,
+    clean_name, daemon, feed, host_admin_only, hostname, issue_session, logs, reauthenticate,
+    session_cookie, session_token_in, sign_in_failed, spawn_sweeper, sse, tls,
 };
 
 #[doc(hidden)]
@@ -94,9 +99,17 @@ pub struct Server {
 impl Server {
     /// `version` is the product's `wslib_build_id::build_version!()`,
     /// expanded in its own crate; `logs` is the ring the subscriber fills.
-    pub fn new(store: Store, branding: Branding, version: &str, logs: Logs) -> Self {
+    /// `on_notice` hears what happens outside any answer; see [`Notice`] for
+    /// what it must not do.
+    pub fn new(
+        store: Store,
+        branding: Branding,
+        version: &str,
+        logs: Logs,
+        on_notice: impl Fn(Notice) + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            chassis: Chassis::new(store.clone(), branding, version, logs),
+            chassis: Chassis::new(store.clone(), branding, version, logs, on_notice),
             store,
             users: false,
             origin_port: None,
@@ -124,7 +137,7 @@ impl Server {
     }
 
     /// The image `GET /api/branding/logo` answers with. An unusable
-    /// `content_type` is logged and served as `application/octet-stream`.
+    /// `content_type` is served as `application/octet-stream`, with a [`Notice`].
     pub fn logo(self, bytes: impl Into<Bytes>, content_type: &str) -> Self {
         self.with(|chassis| chassis.logo(bytes, content_type))
     }
@@ -184,7 +197,8 @@ impl Server {
     /// A task that runs for as long as the appliance serves, against the
     /// assembled [`ApplianceState`], handed a stop handle as
     /// [`shutdown`](Self::shutdown)'s and waited for after the drain, for the
-    /// same grace; one still running then is abandoned with a warning.
+    /// same grace; one still running then is abandoned. That, and a panic in
+    /// it, is a [`Notice`].
     pub fn task<F, Fut>(self, task: F) -> Self
     where
         F: FnOnce(ApplianceState, CancellationToken) -> Fut + Send + 'static,
@@ -211,7 +225,8 @@ impl Server {
     ) -> Result<(), ServeError> {
         #[cfg(test)]
         install_test_provider();
-        let tls = Arc::new(backend::load_or_mint(&bootstrap.tls, None).await?.tls);
+        let notices = self.chassis.notices();
+        let tls = Arc::new(backend::load_or_mint(&bootstrap.tls, None, notices).await?);
         let serving_tls = backend::serving_tls(&tls);
         serve::moved_port(&self.store, bootstrap.https_port).await;
 

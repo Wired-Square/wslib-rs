@@ -519,7 +519,7 @@ impl<S: Sections, H: HostHalf> Engine<S, H> {
             warnings.extend(reload_outbound_trust(app, "restored").await);
         }
         if applied.settings {
-            let said = switch_off_an_unusable_schedule(&app.store, self.schedule_runs())
+            let said = switch_off_an_unusable_schedule(app, self.schedule_runs())
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(
@@ -795,7 +795,7 @@ fn pair_not_installed(e: &TlsError) -> String {
 }
 
 fn unjoined(what: &'static str, e: tokio::task::JoinError) -> ApiError {
-    ApiError::internal(what, &BackupError::unjoined(e))
+    ApiError::internal(what, BackupError::unjoined(e))
 }
 
 fn none_ours<'a>(
@@ -816,30 +816,39 @@ pub(crate) async fn to_completion<T: Send + 'static>(
         .map_err(|e| unjoined("run the restore", e))?
 }
 
-pub(crate) async fn stored_schedule(store: &Store) -> Result<BackupSchedule, StoreError> {
-    let schedule = store.setting_doc(SCHEDULE_SETTING).await?;
-    Ok(backend::value_or_logged_default(SCHEDULE_SETTING, schedule))
+pub(crate) async fn stored_schedule(app: &ApplianceState) -> Result<BackupSchedule, StoreError> {
+    let schedule = app.store.setting_doc(SCHEDULE_SETTING).await?;
+    let notices = backend::notices(app);
+    Ok(backend::value_or_default(
+        notices,
+        SCHEDULE_SETTING,
+        schedule,
+    ))
 }
 
-pub(crate) async fn stored_state(store: &Store) -> Result<BackupState, StoreError> {
-    let state = store.box_state_doc(STATE_KEY).await?;
-    Ok(backend::value_or_logged_default(STATE_KEY, state))
+pub(crate) async fn stored_state(app: &ApplianceState) -> Result<BackupState, StoreError> {
+    let state = app.store.box_state_doc(STATE_KEY).await?;
+    Ok(backend::value_or_default(
+        backend::notices(app),
+        STATE_KEY,
+        state,
+    ))
 }
 
 /// A restored schedule the schedule route would refuse, such as one whose
 /// passphrase did not travel, is switched off and the reason handed back.
 async fn switch_off_an_unusable_schedule(
-    store: &Store,
+    app: &ApplianceState,
     schedule_runs: bool,
 ) -> Result<Option<String>, StoreError> {
-    let schedule = stored_schedule(store).await?;
-    let has_passphrase = store.secret(PASSPHRASE_SECRET).await?.is_some();
+    let schedule = stored_schedule(app).await?;
+    let has_passphrase = app.store.secret(PASSPHRASE_SECRET).await?.is_some();
     let why = match schedule::validate(&schedule, has_passphrase) {
         _ if schedule.enabled && !schedule_runs => NOT_RUN.to_string(),
         Err(why) => why,
         Ok(()) => return Ok(None),
     };
-    store
+    app.store
         .set_setting_doc(
             SCHEDULE_SETTING,
             &BackupSchedule {
@@ -1182,7 +1191,7 @@ async fn schedule_forget<S: Sections, H: HostHalf, R: Caller>(
     if app.store.secret(PASSPHRASE_SECRET).await?.is_some() {
         let off = BackupSchedule {
             enabled: false,
-            ..stored_schedule(&app.store).await?
+            ..stored_schedule(&app).await?
         };
         // Off first, so a tick between the writes finds nothing to do.
         app.store.set_setting_doc(SCHEDULE_SETTING, &off).await?;
@@ -1208,7 +1217,7 @@ async fn download<S: Sections, H: HostHalf, R: Caller>(
         .ok_or_else(|| ApiError::NotFound(format!("no such backup: {file}")))?;
     let sealed = tokio::fs::read(&path).await.map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => ApiError::NotFound(format!("no such backup: {file}")),
-        _ => ApiError::internal("read the backup", &e),
+        _ => ApiError::internal("read the backup", e),
     })?;
     Ok(attachment("application/json", &file, sealed))
 }
@@ -1224,7 +1233,7 @@ async fn remove<S: Sections, H: HostHalf, R: Caller>(
     let removed = tokio::task::spawn_blocking(move || this.remove(&doomed))
         .await
         .map_err(|e| unjoined("run the backup deletion", e))?
-        .map_err(|e| ApiError::internal("delete the backup", &e))?;
+        .map_err(|e| ApiError::internal("delete the backup", e))?;
     if !removed {
         return Err(ApiError::NotFound(format!("no such backup: {file}")));
     }
@@ -1237,12 +1246,12 @@ async fn view<S, H>(
     app: &ApplianceState,
 ) -> Result<ScheduleView, ApiError> {
     Ok(ScheduleView {
-        schedule: stored_schedule(&app.store).await?,
+        schedule: stored_schedule(app).await?,
         passphrase_set: app.store.secret(PASSPHRASE_SECRET).await?.is_some(),
         runs: backups.schedule_runs(),
-        state: stored_state(&app.store).await?,
+        state: stored_state(app).await?,
         files: schedule::list(&backups.dir, &backups.name)
-            .map_err(|e| ApiError::internal("read the backup directory", &e))?,
+            .map_err(|e| ApiError::internal("read the backup directory", e))?,
     })
 }
 
@@ -1259,7 +1268,7 @@ impl<S, H> Engine<S, H> {
                 .clone()
                 .acquire_owned()
                 .await
-                .map_err(|e| ApiError::internal(what, &e))?
+                .map_err(|e| ApiError::internal(what, e))?
         } else {
             self.kdf.clone().try_acquire_owned().map_err(|_| {
                 ApiError::Unsupported(

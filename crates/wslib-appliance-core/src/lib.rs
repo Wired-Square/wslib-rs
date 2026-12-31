@@ -15,6 +15,7 @@ mod feed;
 mod hooks;
 mod ingress;
 mod logs;
+mod notice;
 #[cfg(test)]
 mod probe;
 mod reached;
@@ -24,7 +25,6 @@ mod retention;
 mod routes;
 mod spa;
 mod state;
-mod tasks;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tls;
@@ -70,15 +70,17 @@ pub use feed::{feed, sse};
 pub use hooks::{BackupHooks, HookCaller, Notes};
 pub use ingress::{INGRESS_SOURCE, RequestBase};
 pub use logs::{Logs, logs};
+pub use notice::{BadFingerprint, Notice, OsTrustError, Severity};
 pub use reached::{Reached, ServingPort};
 pub use reauth::{Proved, REAUTHENTICATION_WINDOW, reauthenticate};
-pub use retention::{Clock, spawn_sweeper};
+pub use retention::{Clock, SweepEvent, spawn_sweeper};
 pub use routes::clean_name;
 pub use state::ApplianceState;
-pub use tasks::{Reconciled, TaskTable};
 pub use wslib_auth::Proof;
 pub use wslib_host::hostname;
+pub use wslib_tasks::{Panicked, Reconciled, TaskTable};
 
+use notice::Notices;
 use state::{Assets, BrandingBody, Listening, Logo};
 
 /// What the serving crates build their backends from; a product never names it.
@@ -98,6 +100,7 @@ pub mod backend {
     pub use crate::ingress::gate as gate_ingress;
     pub use crate::ingress::serve_ingress;
     pub use crate::logs::{close_audit_queue, logs_writing_to};
+    pub use crate::notice::Notices;
     pub use crate::reauth::prove_password;
     pub use crate::redact::{chain, foreign};
     pub use crate::routes::logs::LogsRung;
@@ -107,8 +110,8 @@ pub mod backend {
     use wslib_appliance_store::Document;
     use wslib_appliance_types::User;
 
-    use crate::tls::{Started, Tls};
-    use crate::{ApiError, ApplianceState, Identity, Logs, ServeError};
+    use crate::tls::Tls;
+    use crate::{ApiError, ApplianceState, Identity, Logs, Notice, ServeError};
 
     /// For routes that must never reach a backend whose callers are accounts:
     /// `Chassis::build` refuses one that has sessions or a resolver.
@@ -129,7 +132,7 @@ pub mod backend {
         state.sessions.get().ok_or_else(|| {
             ApiError::internal(
                 "issue a session",
-                &crate::error::Fault("this backend keeps no sessions"),
+                crate::error::Fault("this backend keeps no sessions"),
             )
         })
     }
@@ -140,6 +143,10 @@ pub mod backend {
 
     pub fn logs(state: &ApplianceState) -> &Logs {
         &state.logs
+    }
+
+    pub fn notices(state: &ApplianceState) -> &Notices {
+        &state.notices
     }
 
     pub fn ring(logs: &Logs) -> &wslib_telemetry::Logs {
@@ -168,19 +175,22 @@ pub mod backend {
     pub async fn join_tasks(
         tasks: Vec<tokio::task::JoinHandle<()>>,
         deadline: tokio::time::Instant,
+        notices: &Notices,
     ) {
-        let joined = async {
-            for task in tasks {
-                if let Err(e) = task.await {
-                    tracing::error!(
-                        error = &e as &dyn std::error::Error,
-                        "a registered task panicked"
-                    );
-                }
+        let joined = tasks.into_iter().map(|task| async move {
+            match tokio::time::timeout_at(deadline, task).await {
+                Ok(Err(e)) if e.is_panic() => notices.tell(Notice::TaskPanicked(e)),
+                Ok(_) => {}
+                Err(_) => return 1,
             }
-        };
-        if tokio::time::timeout_at(deadline, joined).await.is_err() {
-            tracing::warn!(grace = ?GRACE, "a registered task had not ended; not waiting");
+            0
+        });
+        let tasks = futures_util::future::join_all(joined).await.iter().sum();
+        if tasks > 0 {
+            notices.tell(Notice::TasksOutlastedGrace {
+                tasks,
+                grace: GRACE,
+            });
         }
     }
 
@@ -197,7 +207,8 @@ pub mod backend {
     pub async fn join_unfinished(state: &ApplianceState, deadline: tokio::time::Instant) {
         let finished = state.unfinished.finished();
         if tokio::time::timeout_at(deadline, finished).await.is_err() {
-            tracing::warn!(grace = ?GRACE, "work run to completion had not ended; not waiting");
+            let notice = Notice::WorkOutlastedGrace { grace: GRACE };
+            state.notices.tell(notice);
         }
     }
 
@@ -206,26 +217,26 @@ pub mod backend {
         let deadline = tokio::time::Instant::now() + GRACE;
         join_unfinished(state, deadline).await;
         close_audit_queue(&state.logs);
-        join_tasks(tasks, deadline).await;
+        join_tasks(tasks, deadline, &state.notices).await;
     }
 
-    /// `document`'s value, logging why it is the default where the stored one would not parse.
-    pub fn value_or_logged_default<T>(key: &str, document: Document<T>) -> T {
-        if let Some(e) = &document.unparseable {
-            tracing::warn!(
-                key,
-                error = e as &dyn std::error::Error,
-                "a stored document will not parse; using its default"
-            );
+    /// `document`'s value, with a [`Notice`] where the stored one would not
+    /// parse and it is the default.
+    pub fn value_or_default<T>(notices: &Notices, key: &str, document: Document<T>) -> T {
+        if let Some(source) = document.unparseable {
+            let key = key.to_string();
+            notices.tell(Notice::DocumentUnparseable { key, source });
         }
         document.value
     }
 
+    /// What it minted, replaced or moved aside is told to `notices`.
     pub async fn load_or_mint(
         settings: &wslib_appliance_config::Tls,
         alias: Option<&str>,
-    ) -> Result<Started, ServeError> {
-        Tls::start(settings, alias).await
+        notices: &Notices,
+    ) -> Result<Tls, ServeError> {
+        Tls::start(settings, alias, notices).await
     }
 
     pub fn no_tls() -> Tls {
@@ -292,6 +303,7 @@ pub struct Chassis {
     front: Option<Front>,
     tasks: Vec<Task>,
     os_store: tls::outbound::OsStore,
+    notices: Notices,
     /// A guard, so dropping this unbuilt still fires every [`shutdown`](Self::shutdown) handle.
     stop: DropGuard,
 }
@@ -425,17 +437,17 @@ pub struct Built {
 }
 
 impl Chassis {
-    pub fn new(store: Store, branding: Branding, version: &str, logs: Logs) -> Self {
-        for file in store.unrestricted() {
-            tracing::warn!(
-                path = %file.path.display(),
-                error = &file.source as &dyn std::error::Error,
-                "could not restrict the database to its owner"
-            );
-        }
+    pub fn new(
+        store: Store,
+        branding: Branding,
+        version: &str,
+        logs: Logs,
+        on_notice: impl Fn(Notice) + Send + Sync + 'static,
+    ) -> Self {
         Self {
             store,
             logs,
+            notices: Notices::new(on_notice),
             about: about::Source {
                 product: branding.app_name.clone(),
                 version: version.to_string(),
@@ -453,6 +465,7 @@ impl Chassis {
                 tokio::spawn(logs::write_audit_rows(
                     state.logs.ring(),
                     state.store.clone(),
+                    state.notices.clone(),
                 ))
             })],
             os_store: wslib_tls::Outbound::new,
@@ -473,16 +486,21 @@ impl Chassis {
         &self.store
     }
 
+    pub fn notices(&self) -> &Notices {
+        &self.notices
+    }
+
     pub fn shutdown(&self) -> CancellationToken {
         self.stop.token().child_token()
     }
 
     pub fn logo(mut self, bytes: impl Into<Bytes>, content_type: &str) -> Self {
-        let content_type = HeaderValue::from_str(content_type).unwrap_or_else(|_| {
-            tracing::error!(
+        let content_type = HeaderValue::from_str(content_type).unwrap_or_else(|source| {
+            let content_type = content_type.to_string();
+            self.notices.tell(Notice::LogoType {
                 content_type,
-                "the logo's content type is not a usable header value"
-            );
+                source,
+            });
             HeaderValue::from_static("application/octet-stream")
         });
         self.logo = Some(Logo::new(bytes.into(), content_type));
@@ -580,7 +598,8 @@ impl Chassis {
         if self.local && (sessions.0.is_some() || resolver.is_some()) {
             return Err(ServeError::LocalRoutesWithResolver);
         }
-        let outbound = Arc::new(tls::Outbound::load(&self.store, self.os_store).await?);
+        let outbound = tls::Outbound::load(&self.store, self.os_store, self.notices.clone());
+        let outbound = Arc::new(outbound.await?);
 
         let tasks = std::mem::take(&mut self.tasks);
         let (ui, mut root) = match self.front.take() {
@@ -591,11 +610,7 @@ impl Chassis {
         let page = ui.as_ref().and_then(|dir| {
             let path = dir.join(spa::INDEX);
             std::fs::read(&path)
-                .inspect_err(|error| {
-                    let path = path.display();
-                    let why = "the bundle's index.html is unreadable, so its page answers 404";
-                    tracing::warn!(%path, error = error as &dyn std::error::Error, "{why}");
-                })
+                .map_err(|source| self.notices.tell(Notice::BundleUnreadable { path, source }))
                 .ok()
         });
         let build = build_id(&self.about.version, page.as_deref());
@@ -620,6 +635,7 @@ impl Chassis {
             tls: backend.tls,
             outbound,
             logs: self.logs,
+            notices: self.notices,
             about: Arc::new(self.about),
             hooks: Arc::new(self.hooks),
             stop: self.stop.token().child_token(),
@@ -703,11 +719,18 @@ impl Chassis {
         Ok(Built {
             https: spa::under(self.base_path.prefix(), https.with_state(state.clone()))
                 .layer(axum::middleware::from_fn(error::as_page))
-                .layer(axum::middleware::map_response(error::record_cause)),
+                .layer(axum::middleware::map_response_with_state(
+                    state.notices.clone(),
+                    error::record_cause,
+                )),
             control: ControlRouter::new(
                 local
                     .with_state(state.clone())
-                    .layer(axum::middleware::map_response(error::record_cause)),
+                    .layer(axum::middleware::map_response_with_state(
+                        state.notices.clone(),
+                        error::record_cause,
+                    )),
+                state.notices.clone(),
             ),
             state,
             stop,
@@ -741,7 +764,7 @@ async fn healthz(State(app): State<ApplianceState>) -> Result<impl IntoResponse,
     app.store
         .setting(HEALTH_PROBE)
         .await
-        .map_err(|e| ApiError::unavailable("reach the database", &e))?;
+        .map_err(|e| ApiError::unavailable("reach the database", e))?;
 
     Ok((
         [(
@@ -765,29 +788,85 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unreachable_database_is_journalled_with_each_cause() {
+    async fn an_unreachable_database_is_one_notice_with_the_stores_error() {
         let probe = probe::Probe::new().await;
         probe.store().close().await;
-        let logs = crate::logs(&[]).ring().clone();
-        let _logging = tracing::subscriber::set_default(logs.subscriber());
 
         let response = probe.https("/healthz", None).await;
         assert_eq!(
             response.status(),
             axum::http::StatusCode::SERVICE_UNAVAILABLE
         );
-        let records = logs.snapshot().records;
-        let failed = records
-            .iter()
-            .find(|r| r.message == "request failed")
-            .unwrap_or_else(|| panic!("nothing journalled: {records:?}"));
-        let because = failed
-            .fields
-            .iter()
-            .find_map(|(name, value)| (name == "because").then_some(value))
-            .unwrap_or_else(|| panic!("no cause: {:?}", failed.fields));
-        let cause = because.strip_prefix("the database query failed: ");
-        assert!(cause.is_some_and(|cause| !cause.is_empty()), "{because}");
+        let told = probe.told.take();
+        let [failed @ Notice::RequestFailed(_)] = &told[..] else {
+            panic!("one failure: {told:?}");
+        };
+        assert_eq!(failed.to_string(), "could not reach the database");
+        let cause = std::error::Error::source(failed)
+            .and_then(|e| e.downcast_ref::<wslib_appliance_store::StoreError>())
+            .expect("the store's own error");
+        let because = redact::chain(cause);
+        let because = because.strip_prefix("the database query failed: ");
+        assert!(because.is_some_and(|because| !because.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_task_that_panicked_or_outlasted_the_grace_is_told_whatever_the_others_did() {
+        let told = testing::Told::default();
+        let tasks = vec![
+            tokio::spawn(std::future::pending()),
+            tokio::spawn(async { panic!("boom") }),
+            tokio::spawn(async {}),
+        ];
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(200);
+        backend::join_tasks(tasks, deadline, &told.notices()).await;
+
+        let told = told.take();
+        let [
+            panicked @ Notice::TaskPanicked(_),
+            Notice::TasksOutlastedGrace { tasks: 1, .. },
+        ] = &told[..]
+        else {
+            panic!("{told:?}");
+        };
+        let cause = std::error::Error::source(panicked).expect("the join error");
+        assert!(cause.is::<tokio::task::JoinError>());
+        assert!(cause.to_string().contains("boom"), "{cause}");
+    }
+
+    #[tokio::test]
+    async fn work_that_outlasts_the_grace_is_told_and_not_waited_for() {
+        let probe = probe::Probe::callerless(backend::LogsRung::Admin).await;
+        probe.told.take();
+        tokio::time::pause();
+        backend::to_completion(&probe.state, std::future::pending::<()>());
+        backend::wind_down(&probe.state, Vec::new()).await;
+        let told = probe.told.take();
+        assert!(
+            matches!(&told[..], [Notice::WorkOutlastedGrace { .. }]),
+            "{told:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unusable_logo_type_and_an_unreadable_bundle_are_each_told_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().to_path_buf();
+        let probe = probe::Probe::hosting(AboveAdmin::Present, Vec::new(), |chassis| {
+            chassis.logo("<svg/>", "image/svg\n").ui(Some(missing))
+        })
+        .await;
+        let told = probe.told.take();
+        let [
+            logo @ Notice::LogoType { .. },
+            Notice::BundleUnreadable { path, source },
+        ] = &told[..]
+        else {
+            panic!("{told:?}");
+        };
+        assert_eq!(logo.severity(), Severity::Error);
+        assert_eq!(*path, dir.path().join(spa::INDEX));
+        assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
     }
 
     #[test]

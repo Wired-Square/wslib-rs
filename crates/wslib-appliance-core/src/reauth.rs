@@ -80,7 +80,7 @@ async fn prove_passkey(
     credential: &AssertionCredential,
     what: &'static str,
 ) -> Result<(), ApiError> {
-    let rp = reached.relying_party()?;
+    let rp = reached.relying_party(app)?;
     let (e, why) = match app
         .passkeys
         .finish_reauthentication(&app.store, &rp, id, credential)
@@ -175,7 +175,7 @@ fn unjoined(what: &'static str, e: tokio::task::JoinError) -> ApiError {
         true => AuthError::Panicked,
         false => AuthError::Cancelled,
     };
-    ApiError::internal(what, &why)
+    ApiError::internal(what, why)
 }
 
 #[cfg(test)]
@@ -429,30 +429,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_password_check_that_panicked_or_was_cancelled_journals_which() {
-        let journalled = |error: ApiError| match error {
-            ApiError::Internal {
-                context, because, ..
-            } => (context, because),
-            other => panic!("not internal: {other:?}"),
+    async fn a_password_check_that_panicked_or_was_cancelled_keeps_which() {
+        let because = |error: ApiError| {
+            assert_eq!(error.to_string(), "could not check the password");
+            let cause = std::error::Error::source(&error).expect("a cause");
+            assert!(cause.is::<AuthError>());
+            cause.to_string()
         };
         let panicked = tokio::spawn(async { panic!("boom") }).await.unwrap_err();
         assert_eq!(
-            journalled(unjoined("check the password", panicked)),
-            (
-                "check the password",
-                "hashing or checking the password panicked".to_string()
-            )
+            because(unjoined("check the password", panicked)),
+            "hashing or checking the password panicked"
         );
         let pending = tokio::spawn(std::future::pending::<()>());
         pending.abort();
         let cancelled = pending.await.unwrap_err();
         assert_eq!(
-            journalled(unjoined("check the password", cancelled)),
-            (
-                "check the password",
-                "the runtime shut down before the password was hashed or checked".to_string()
-            )
+            because(unjoined("check the password", cancelled)),
+            "the runtime shut down before the password was hashed or checked"
         );
     }
 }

@@ -332,7 +332,7 @@ fn unjoined(what: &'static str, e: tokio::task::JoinError) -> ApiError {
         true => wslib_appliance_auth::AuthError::Panicked,
         false => wslib_appliance_auth::AuthError::Cancelled,
     };
-    ApiError::internal(what, &why)
+    ApiError::internal(what, why)
 }
 
 pub(crate) fn clean_username(raw: &str) -> Result<String, ApiError> {
@@ -1126,34 +1126,25 @@ mod tests {
         );
     }
 
-    fn journalled(error: &ApiError) -> (&'static str, &str) {
-        match error {
-            ApiError::Internal {
-                context, because, ..
-            } => (context, because),
-            other => panic!("not internal: {other:?}"),
-        }
-    }
-
     #[tokio::test]
-    async fn a_hash_that_panicked_or_was_cancelled_journals_which() {
+    async fn a_hash_that_panicked_or_was_cancelled_keeps_which() {
+        let because = |error: ApiError| {
+            assert_eq!(error.to_string(), "could not hash the password");
+            let cause = std::error::Error::source(&error).expect("a cause");
+            assert!(cause.is::<wslib_appliance_auth::AuthError>());
+            cause.to_string()
+        };
         let panicked = tokio::spawn(async { panic!("boom") }).await.unwrap_err();
         assert_eq!(
-            journalled(&unjoined("hash the password", panicked)),
-            (
-                "hash the password",
-                "hashing or checking the password panicked"
-            )
+            because(unjoined("hash the password", panicked)),
+            "hashing or checking the password panicked"
         );
         let pending = tokio::spawn(std::future::pending::<()>());
         pending.abort();
         let cancelled = pending.await.unwrap_err();
         assert_eq!(
-            journalled(&unjoined("hash the password", cancelled)),
-            (
-                "hash the password",
-                "the runtime shut down before the password was hashed or checked"
-            )
+            because(unjoined("hash the password", cancelled)),
+            "the runtime shut down before the password was hashed or checked"
         );
     }
 }

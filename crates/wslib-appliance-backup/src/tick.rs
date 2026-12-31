@@ -77,8 +77,8 @@ impl<S: Sections, H: HostHalf> Engine<S, H> {
         &self,
         app: &ApplianceState,
     ) -> Result<(), wslib_appliance_store::StoreError> {
-        let wanted = stored_schedule(&app.store).await?;
-        let mut record = stored_state(&app.store).await?;
+        let wanted = stored_schedule(app).await?;
+        let mut record = stored_state(app).await?;
         let now = wslib_appliance_store::now();
         if !schedule::due(&wanted, &record, now) {
             return Ok(());

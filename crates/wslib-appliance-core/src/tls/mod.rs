@@ -24,13 +24,14 @@ use wslib_appliance_types::tls::{CertificateReport, ServingPair};
 use wslib_crypto::KeyAlgorithm;
 use wslib_crypto_x509::SubjectAltName;
 use wslib_secret::Secret;
-use wslib_tls::{Location, Serving, ServingError};
+use wslib_tls::{Location, Origin, Serving, ServingError, SetAside};
 
 use crate::control::ServeError;
+use crate::notice::{Notice, Notices};
 
 pub(crate) use inspect::{normalise_pem, read_authority};
 pub use outbound::{Judged, Outbound};
-pub use wslib_tls::{Cause, Origin, Rejection, SetAside, Verdict};
+pub use wslib_tls::{Cause, Rejection, Verdict};
 
 /// Covered beyond the box's own names, for a port-forwarded or local browser.
 const ALWAYS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
@@ -142,56 +143,41 @@ struct Served {
     reloading: Mutex<()>,
 }
 
-/// What `backend::load_or_mint` serves, and what it did to serve it, which is
-/// in the log already.
-#[derive(Debug)]
-#[must_use = "a replaced pair has a new key, which a client that pinned the old one refuses"]
-#[non_exhaustive]
-pub struct Started {
-    pub tls: Tls,
-    pub origin: Origin,
-    /// An earlier write of the pair that could not be finished.
-    pub interrupted: Option<SetAside>,
-}
-
 impl Tls {
     /// Load the pair, or make one.
     pub(crate) async fn start(
         settings: &wslib_appliance_config::Tls,
         alias: Option<&str>,
-    ) -> Result<Started, ServeError> {
+        notices: &Notices,
+    ) -> Result<Self, ServeError> {
         let location = match settings.named {
             true => Location::named(&settings.cert, &settings.key),
             false => Location::managed(&settings.cert, &settings.key),
         };
         let alias = alias.map(str::to_string);
         let provider = provider()?;
-        let started =
-            tokio::task::spawn_blocking(move || start(provider, location, alias.as_deref())).await;
-        let started = started
+        let notices = notices.clone();
+        let started = tokio::task::spawn_blocking(move || {
+            start(provider, location, alias.as_deref(), &notices)
+        });
+        let serving = started
+            .await
             .unwrap_or_else(|e| Err(unjoined(e)))
             .map_err(|source| ServeError::Tls {
                 cert: settings.cert.clone(),
                 key: settings.key.clone(),
                 named: names_at_fault(&source),
                 source: Box::new(source),
-            })?;
-        let serving = started
-            .serving
+            })?
             .with_alpn(vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
         let listener = RustlsConfig::from_config(serving.config());
-        let tls = Self {
+        Ok(Self {
             served: Some(Served {
                 renewing: wslib_http_server::Tls::from(listener.clone()),
                 listener,
                 serving,
                 reloading: Mutex::default(),
             }),
-        };
-        Ok(Started {
-            tls,
-            origin: started.origin,
-            interrupted: started.interrupted,
         })
     }
 
@@ -291,17 +277,18 @@ fn unjoined(e: tokio::task::JoinError) -> ServingError {
     }
 }
 
-/// Load or mint the pair at `location`, and log what that took. Blocks.
+/// Load or mint the pair at `location`, and tell what that took. Blocks.
 fn start(
     provider: Arc<CryptoProvider>,
     location: Location,
     alias: Option<&str>,
-) -> Result<wslib_tls::Started, ServingError> {
+    notices: &Notices,
+) -> Result<Serving, ServingError> {
     if !location.is_named() {
         for stale in [location.cert(), location.key()] {
-            if let Err(e) = wslib_file_atomic::discard(stale, "new") {
-                let staged = wslib_file_atomic::beside(stale, "new");
-                tracing::warn!(path = %staged.display(), error = &e as &dyn std::error::Error, "could not remove a staged file an earlier version left");
+            if let Err(source) = wslib_file_atomic::discard(stale, "new") {
+                let path = wslib_file_atomic::beside(stale, "new");
+                notices.tell(Notice::StagedFileKept { path, source });
             }
         }
     }
@@ -311,71 +298,48 @@ fn start(
         provider,
         location,
         || {
-            names = sans(names_for(box_name().as_deref(), alias));
+            names = sans(wslib_host::hostname().as_deref(), alias, notices);
             names.clone()
         },
         KeyAlgorithm::EcP256,
     );
-    log_start(&started, &cert, &names);
-    started
-}
-
-fn log_start(
-    started: &Result<wslib_tls::Started, ServingError>,
-    cert: &Path,
-    names: &[SubjectAltName],
-) {
-    let cert = cert.display();
-    let log_aside = |aside: &SetAside| {
-        tracing::warn!(
-            %cert,
-            because = &aside.reason as &dyn Error,
-            kept = ?aside.paths,
-            "moved unusable files of the serving pair aside"
-        );
+    let tell_aside = |aside: SetAside| {
+        notices.tell(Notice::PairSetAside {
+            cert: cert.clone(),
+            paths: aside.paths,
+            source: aside.reason,
+        });
     };
-    match started {
-        Ok(started) => {
-            started.interrupted.iter().for_each(log_aside);
-            match &started.origin {
-                Origin::Loaded => {}
-                Origin::Minted => tracing::info!(%cert, ?names, "minted a serving pair"),
-                Origin::Replaced(aside) => {
-                    log_aside(aside);
-                    tracing::warn!(
-                        %cert,
-                        ?names,
-                        "minted a serving pair in place of the unusable one; its key is new, so \
-                         a client that pinned the old one refuses it"
-                    );
-                }
-            }
+    let started = started.map_err(|failed| match failed {
+        ServingError::Replacing { set_aside, source } => {
+            set_aside.into_iter().for_each(tell_aside);
+            *source
         }
-        Err(ServingError::Replacing { set_aside, .. }) => set_aside.iter().for_each(log_aside),
-        Err(_) => {}
+        failed => failed,
+    })?;
+    started.interrupted.into_iter().for_each(tell_aside);
+    match started.origin {
+        Origin::Loaded => {}
+        Origin::Minted => notices.tell(Notice::PairMinted { cert, names }),
+        Origin::Replaced(aside) => {
+            tell_aside(aside);
+            notices.tell(Notice::PairReplaced { cert, names });
+        }
     }
+    Ok(started.serving)
 }
 
-fn box_name() -> Option<String> {
-    let host = wslib_host::hostname();
+/// Each name of the box called `host` that a certificate can carry.
+fn sans(host: Option<&str>, alias: Option<&str>, notices: &Notices) -> Vec<SubjectAltName> {
     if host.is_none() {
-        tracing::warn!(
-            source = wslib_host::HOSTNAME_SOURCE,
-            "could not read this box's name; the certificate made now covers no name of its own, \
-             only loopback and any alias, and a browser reaching it by name will report a mismatch"
-        );
+        notices.tell(Notice::HostnameUnreadable);
     }
-    host
-}
-
-/// Each name a certificate can carry, and a warning for each it cannot.
-fn sans(names: Vec<String>) -> Vec<SubjectAltName> {
-    names
+    names_for(host, alias)
         .into_iter()
         .filter_map(|name| match name.parse() {
             Ok(san) => Some(san),
-            Err(e) => {
-                tracing::warn!(%name, error = &e as &dyn std::error::Error, "a name this appliance answers to cannot go in a certificate and is left out");
+            Err(source) => {
+                notices.tell(Notice::NameLeftOut { name, source });
                 None
             }
         })
@@ -514,14 +478,12 @@ pub fn discard_pending(settings: &wslib_appliance_config::Tls) -> Result<String,
 
 #[cfg(any(test, feature = "testing"))]
 impl Tls {
-    /// [`Tls::start`]'s pair alone.
+    /// [`Tls::start`], its notices dropped.
     async fn load_or_mint(
         settings: &wslib_appliance_config::Tls,
         alias: Option<&str>,
     ) -> Result<Self, ServeError> {
-        Self::start(settings, alias)
-            .await
-            .map(|started| started.tls)
+        Self::start(settings, alias, &Notices::new(drop)).await
     }
 
     /// Mint into `dir` through the real [`Tls::start`].
@@ -538,6 +500,9 @@ mod tests {
     use inspect::inspect_pem;
     use tempfile::TempDir;
     use wslib_appliance_types::tls::CertificateView;
+
+    use crate::Severity;
+    use crate::testing::Told;
 
     fn on_disk(tls: &Tls) -> Result<CertificateView, TlsError> {
         let cert = tls.served()?.serving.location().cert();
@@ -609,66 +574,135 @@ mod tests {
         }
     }
 
-    /// The message and fields of each record at `level` a start in `dir` logs.
-    fn start_logs(dir: &TempDir, level: &str) -> Vec<(String, String)> {
-        let logs = crate::logs(&[]);
-        let location = Location::managed(dir.path().join("cert.pem"), dir.path().join("key.pem"));
-        crate::testing::captured(&logs, || {
-            let _ = start(provider().unwrap(), location, None).expect("starts");
+    /// What a start in `dir` tells, less what this machine's own name brings.
+    async fn told_by_a_start(dir: &TempDir) -> Vec<Notice> {
+        let told = Told::default();
+        let settings = wslib_appliance_config::Tls::default_in(dir.path());
+        Tls::start(&settings, None, &told.notices())
+            .await
+            .expect("starts");
+        let mut told = told.take();
+        told.retain(|notice| {
+            !matches!(
+                notice,
+                Notice::HostnameUnreadable | Notice::NameLeftOut { .. }
+            )
         });
-        let records = logs.ring().snapshot().records;
-        records
-            .iter()
-            .filter(|r| r.level.as_str() == level && r.message.contains("serving pair"))
-            .map(|r| (r.message.clone(), format!("{:?}", r.fields)))
-            .collect()
-    }
-
-    #[test]
-    fn a_replaced_pair_is_logged_with_why_where_it_went_and_who_will_refuse_the_new_key() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("cert.pem"), "theirs").expect("write");
-
-        let logged = start_logs(&dir, "WARN");
-        let [(_, aside), (replaced, _)] = &logged[..] else {
-            panic!("{logged:?}");
-        };
-        assert!(aside.contains("half-supplied pair"), "{aside}");
-        assert!(aside.contains("cert.pem.unusable"), "{aside}");
-        assert!(replaced.contains("pinned the old one"), "{replaced}");
-        assert_eq!(start_logs(&dir, "WARN"), [], "it loads the next time");
-    }
-
-    #[test]
-    fn a_first_pair_is_logged_with_its_names_and_an_interrupted_write_with_its_reason() {
-        let dir = tempfile::tempdir().unwrap();
-        let logged = start_logs(&dir, "INFO");
-        let [(minted, names)] = &logged[..] else {
-            panic!("{logged:?}");
-        };
-        assert_eq!(minted, "minted a serving pair");
-        assert!(names.contains("localhost"), "{names}");
-
-        a_record(&dir, "neither pending nor committed\n");
-        let logged = start_logs(&dir, "WARN");
-        let [(_, aside)] = &logged[..] else {
-            panic!("{logged:?}");
-        };
-        assert!(aside.contains("interrupted write"), "{aside}");
-        assert!(aside.contains("key.pem.txn.unusable"), "{aside}");
+        told
     }
 
     #[tokio::test]
-    async fn a_start_hands_its_caller_what_it_replaced() {
+    async fn a_replaced_pair_is_told_with_why_where_it_went_and_who_will_refuse_the_new_key() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("cert.pem"), "theirs").expect("write");
-        let settings = wslib_appliance_config::Tls::default_in(dir.path());
-        let started = Tls::start(&settings, None).await.expect("starts");
+
+        let told = told_by_a_start(&dir).await;
+        let [
+            aside @ Notice::PairSetAside { paths, .. },
+            replaced @ Notice::PairReplaced { .. },
+        ] = &told[..]
+        else {
+            panic!("{told:?}");
+        };
+        assert_eq!(*paths, [dir.path().join("cert.pem.unusable")]);
+        let why = aside.source().expect("a cause");
+        assert!(matches!(
+            why.downcast_ref::<ServingError>(),
+            Some(ServingError::HalfPair { .. })
+        ));
+        let replaced_said = replaced.to_string();
         assert!(
-            matches!(&started.origin, Origin::Replaced(aside)
-                if aside.paths == [dir.path().join("cert.pem.unusable")]),
-            "{started:?}"
+            replaced_said.contains("pinned the old one"),
+            "{replaced_said}"
         );
+        for notice in &told {
+            assert_eq!(notice.severity(), Severity::Warning);
+        }
+        let next = told_by_a_start(&dir).await;
+        assert!(next.is_empty(), "it loads the next time: {next:?}");
+    }
+
+    #[tokio::test]
+    async fn a_first_pair_is_told_with_its_names_and_an_interrupted_write_with_its_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let told = told_by_a_start(&dir).await;
+        let [minted @ Notice::PairMinted { cert, names }] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(*cert, dir.path().join("cert.pem"));
+        assert!(names.iter().any(|name| name.to_string() == "localhost"));
+        assert_eq!(minted.severity(), Severity::Info);
+
+        a_record(&dir, "neither pending nor committed\n");
+        let told = told_by_a_start(&dir).await;
+        let [aside @ Notice::PairSetAside { paths, .. }] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(*paths, [dir.path().join("key.pem.txn.unusable")]);
+        let why = crate::redact::chain(aside.source().expect("a cause"));
+        assert!(why.contains("interrupted write"), "{why}");
+    }
+
+    /// The pair moves aside, and a directory holds the name the fresh
+    /// certificate is staged under.
+    #[tokio::test]
+    async fn a_replacement_that_failed_midway_tells_what_moved_and_answers_why() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cert.pem"), "theirs").unwrap();
+        std::fs::create_dir(dir.path().join("cert.pem.key.pem.txn")).unwrap();
+        let told = Told::default();
+        let settings = wslib_appliance_config::Tls::default_in(dir.path());
+        let failed = Tls::start(&settings, None, &told.notices())
+            .await
+            .expect_err("the fresh pair cannot be staged");
+        let why = failed.source().expect("a cause");
+        assert!(
+            matches!(
+                why.downcast_ref::<ServingError>(),
+                Some(ServingError::Write { .. })
+            ),
+            "{why:?}"
+        );
+        let told = told.take();
+        assert!(
+            told.iter()
+                .any(|notice| matches!(notice, Notice::PairSetAside { .. })),
+            "{told:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_staged_file_that_will_not_go_is_told_and_the_start_goes_ahead() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("cert.pem.new");
+        std::fs::create_dir(&staged).unwrap();
+        let told = told_by_a_start(&dir).await;
+        let [
+            kept @ Notice::StagedFileKept { path, .. },
+            Notice::PairMinted { .. },
+        ] = &told[..]
+        else {
+            panic!("{told:?}");
+        };
+        assert_eq!(*path, staged);
+        assert_eq!(kept.severity(), Severity::Warning);
+        assert!(kept.source().expect("a cause").is::<io::Error>());
+    }
+
+    #[test]
+    fn a_box_with_no_readable_name_is_told_and_still_covers_loopback_and_its_alias() {
+        let told = Told::default();
+        let names: Vec<_> = sans(None, Some("widget"), &told.notices())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(names, ["widget.local", "localhost", "127.0.0.1", "::1"]);
+        let told = told.take();
+        assert!(
+            matches!(&told[..], [Notice::HostnameUnreadable]),
+            "{told:?}"
+        );
+        assert_eq!(told[0].severity(), Severity::Warning);
     }
 
     #[tokio::test]
@@ -1410,12 +1444,21 @@ mod tests {
 
     /// rustls accepts no all-digit hostname.
     #[test]
-    fn a_name_no_certificate_can_carry_is_left_out_and_the_rest_kept() {
-        let names: Vec<String> = sans(names_for(Some("12345"), None))
+    fn a_name_no_certificate_can_carry_is_left_out_and_told_and_the_rest_kept() {
+        let told = Told::default();
+        let names: Vec<String> = sans(Some("12345"), None, &told.notices())
             .iter()
             .map(ToString::to_string)
             .collect();
         assert_eq!(names, ["12345.local", "localhost", "127.0.0.1", "::1"]);
+        let told = told.take();
+        let [left_out @ Notice::NameLeftOut { name, .. }] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(name, "12345");
+        assert_eq!(left_out.severity(), Severity::Warning);
+        let source = left_out.source().expect("a cause");
+        assert!(source.is::<wslib_crypto_x509::Error>());
     }
 
     #[test]

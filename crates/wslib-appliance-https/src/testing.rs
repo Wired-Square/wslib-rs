@@ -45,6 +45,7 @@ pub struct Harness {
     /// Held, so the minted pair and what the routes wrote go with the harness.
     dir: TempDir,
     local: ControlRouter,
+    told: Told,
     /// Cancelled by `Harness::stop`, and on drop as when `serve` returns.
     stop: DropGuard,
 }
@@ -150,11 +151,13 @@ impl HarnessBuilder {
             None => Store::open_in_memory(None).await.expect("in-memory store"),
         };
 
+        let told = Told::default();
         let mut server = Server::new(
             store,
             harness_branding(self.app_name),
             Harness::VERSION,
             crate::logs(&[]),
+            told.callback(),
         );
         if let Some((bytes, content_type)) = self.logo {
             server = server.logo(Bytes::from_static(bytes), content_type);
@@ -193,6 +196,7 @@ impl HarnessBuilder {
             port,
             dir: self.dir,
             local: control,
+            told,
             stop: stop.drop_guard(),
         }
     }
@@ -265,6 +269,11 @@ impl Harness {
 
     pub fn store(&self) -> &Store {
         &self.state.store
+    }
+
+    /// The [`Notice`](crate::Notice)s told since the last call.
+    pub fn notices(&self) -> Vec<crate::Notice> {
+        self.told.take()
     }
 
     /// What [`Server::shutdown`] hands a product: a child that fires when

@@ -15,7 +15,7 @@ use wslib_appliance_store::Store;
 use wslib_appliance_types::{Branding, Role};
 
 use crate::backend::{Callers, LogsRung};
-use crate::testing::Req;
+use crate::testing::{Req, Told};
 use crate::tls::Tls;
 use crate::{
     AboveAdmin, Admin, ApiError, ApplianceState, Backend, Chassis, ControlRouter, HostAdmin, Mount,
@@ -80,6 +80,7 @@ pub(crate) struct Probe {
     pub(crate) https: Router,
     pub(crate) control: ControlRouter,
     pub(crate) state: ApplianceState,
+    pub(crate) told: Told,
     _dir: TempDir,
 }
 
@@ -199,11 +200,13 @@ impl Probe {
             .merge(host_admin_only(
                 Router::new().route("/probe/raised", get(|_: Viewer| async {})),
             ));
+        let told = Told::default();
         let chassis = Chassis::new(
             store.clone(),
             Branding::unbranded(),
             "0.0.0",
             crate::logs(&[]),
+            told.callback(),
         )
         .api(routes);
         let built = shape(chassis)
@@ -224,6 +227,7 @@ impl Probe {
             https: built.https.layer(axum::Extension(crate::ServingPort(PORT))),
             control: built.control,
             state: built.state,
+            told,
             _dir: dir,
         }
     }

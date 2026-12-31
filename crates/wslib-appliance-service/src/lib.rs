@@ -3,17 +3,21 @@
 //! may do what its endpoint's ceiling allows. Who may open an endpoint is its
 //! directory's group on macOS and the pipe's granted group on Windows.
 //!
+//! `log_notice` below is the function in [`Notice`]'s docs, which logs what the
+//! appliance has to tell.
+//!
 //! ```no_run
 //! # use wslib_appliance_service::{LocalBootstrap, LocalError, Service};
 //! # use wslib_appliance_types::Branding;
+//! # fn log_notice(_: wslib_appliance_service::Notice) {}
 //! fn main() -> std::process::ExitCode {
 //!     let _ = rustls::crypto::ring::default_provider().install_default();
 //!     let bootstrap = LocalBootstrap::macos("My Appliance", "myappliance");
-//!     wslib_appliance_service::daemon("myappliance")
+//!     wslib_appliance_service::daemon("myappliance", log_notice)
 //!         .run(|stop| async move {
 //!             let logs = wslib_appliance_service::install_logs(&bootstrap.log_file, &["myappliance"])?;
 //!             let store = bootstrap.open_store(None).await?;
-//!             Service::new(store, Branding::unbranded(), "1.0.0 (abc1234)", logs)
+//!             Service::new(store, Branding::unbranded(), "1.0.0 (abc1234)", logs, log_notice)
 //!                 .serve_local(&bootstrap, stop)
 //!                 .await?;
 //!             Ok::<_, LocalError>(())
@@ -57,13 +61,15 @@ use wslib_telemetry::Telemetry;
 
 pub use bootstrap::{LocalBootstrap, LocalEndpoint};
 pub use wslib_appliance_core::{
-    About, ApplianceState, CancellationToken, LocalMount, Logs, Mount, ServeError, logs,
+    About, ApplianceState, CancellationToken, LocalMount, Logs, Mount, Notice, ServeError,
+    Severity, logs,
 };
 
 /// The [`Daemon`] to run [`Service::serve_local`] under, whose grace outlasts
-/// the endpoints' own, so theirs ends the drain.
-pub fn daemon(name: &str) -> Daemon {
-    wslib_appliance_core::daemon(name).grace(backend::GRACE + Duration::from_secs(2))
+/// the endpoints' own, so theirs ends the drain. `on_notice` hears what goes
+/// wrong with the service manager and the stop signals.
+pub fn daemon(name: &str, on_notice: impl Fn(Notice) + Send + Sync + 'static) -> Daemon {
+    wslib_appliance_core::daemon(name, on_notice).grace(backend::GRACE + Duration::from_secs(2))
 }
 
 /// A ring capturing the family's crates and `crates`, and its subscriber,
@@ -127,9 +133,17 @@ pub struct Service {
 impl Service {
     /// `version` is the product's `wslib_build_id::build_version!()`, expanded
     /// in its own crate; `logs` is what [`install_logs`] handed back.
-    pub fn new(store: Store, branding: Branding, version: &str, logs: Logs) -> Self {
+    /// `on_notice` hears what happens outside any answer; see [`Notice`] for
+    /// what it must not do.
+    pub fn new(
+        store: Store,
+        branding: Branding,
+        version: &str,
+        logs: Logs,
+        on_notice: impl Fn(Notice) + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            chassis: Chassis::new(store, branding, version, logs),
+            chassis: Chassis::new(store, branding, version, logs, on_notice),
         }
     }
 
@@ -220,7 +234,7 @@ impl Service {
         let deadline = stopped_at.unwrap_or_else(tokio::time::Instant::now) + backend::GRACE;
         backend::join_unfinished(&built.state, deadline).await;
         backend::close_audit_queue(backend::logs(&built.state));
-        backend::join_tasks(built.tasks, deadline).await;
+        backend::join_tasks(built.tasks, deadline, backend::notices(&built.state)).await;
         Ok(served?)
     }
 }
@@ -237,7 +251,7 @@ mod tests {
         let finished = Arc::new(AtomicBool::new(false));
         let builder = testing::Harness::builder();
         let store = builder.bootstrap().open_store(None).await.expect("store");
-        let service = Service::new(store, Branding::unbranded(), "0.0.0", logs(&[])).task({
+        let service = Service::new(store, Branding::unbranded(), "0.0.0", logs(&[]), drop).task({
             let finished = finished.clone();
             async move |app, stop| {
                 backend::to_completion(&app, async move {
@@ -249,6 +263,46 @@ mod tests {
         });
         builder.serve(service).await.stop().await;
         assert!(finished.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_failure_over_an_endpoint_and_a_task_that_panicked_are_each_one_notice() {
+        let told = testing::Told::default();
+        let builder = testing::Harness::builder();
+        let store = builder.bootstrap().open_store(None).await.expect("store");
+        let failing = axum::routing::get(async || {
+            let unsent = std::io::Error::other("s3cr3t");
+            wslib_appliance_core::ApiError::internal("notify", unsent)
+        });
+        let service = Service::new(
+            store,
+            Branding::unbranded(),
+            "0.0.0",
+            logs(&[]),
+            told.callback(),
+        )
+        .api(axum::Router::new().route("/fail", failing))
+        .task(async |_, _| panic!("boom"));
+        let harness = builder.serve(service).await;
+
+        let admin = wslib_appliance_types::Role::Admin;
+        let answer = harness.get(admin, "/api/fail").send().await;
+        assert_eq!(answer.status(), 500);
+        assert!(!format!("{answer:?}").contains("s3cr3t"));
+        let body = testing::body_text(answer).await;
+        assert_eq!(body, r#"{"error":"could not notify"}"#);
+        let failed = told.take();
+        let [notice @ Notice::RequestFailed(_)] = &failed[..] else {
+            panic!("{failed:?}");
+        };
+        assert_eq!(notice.source().expect("a cause").to_string(), "s3cr3t");
+
+        harness.stop().await;
+        let stopped = told.take();
+        assert!(
+            matches!(&stopped[..], [Notice::TaskPanicked(_)]),
+            "{stopped:?}"
+        );
     }
 
     #[test]

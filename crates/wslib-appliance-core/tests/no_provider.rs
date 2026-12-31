@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use wslib_appliance_core::backend::{Callers, LogsRung, load_or_mint, no_tls};
+use wslib_appliance_core::backend::{Callers, LogsRung, Notices, load_or_mint, no_tls};
 use wslib_appliance_core::tls::{TlsError, pair_at};
 use wslib_appliance_core::{AboveAdmin, Backend, Chassis, ServeError, logs};
 use wslib_appliance_store::Store;
@@ -12,7 +12,7 @@ use wslib_appliance_types::Branding;
 #[tokio::test]
 async fn building_with_no_crypto_provider_is_refused_with_a_sentence() {
     let store = Store::open_in_memory(None).await.expect("store");
-    let refused = Chassis::new(store, Branding::unbranded(), "0.0.0", logs(&[]))
+    let refused = Chassis::new(store, Branding::unbranded(), "0.0.0", logs(&[]), drop)
         .build(Backend {
             callers: Callers::nobody(),
             logs: LogsRung::Admin,
@@ -35,7 +35,8 @@ async fn building_with_no_crypto_provider_is_refused_with_a_sentence() {
 #[tokio::test]
 async fn loading_or_minting_the_pair_with_no_crypto_provider_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let refused = load_or_mint(&wslib_appliance_config::Tls::default_in(dir.path()), None)
+    let settings = wslib_appliance_config::Tls::default_in(dir.path());
+    let refused = load_or_mint(&settings, None, &Notices::new(drop))
         .await
         .expect_err("refused");
     assert!(matches!(refused, ServeError::NoCryptoProvider));

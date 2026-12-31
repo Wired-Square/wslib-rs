@@ -1,7 +1,6 @@
-//! The sanctioned renderings of an error at a text boundary: an operator's
-//! sentence in a response body, and the journal's copy, whose `Display`s may
-//! embed a URL with credentials. Not a general filter: a secret never in a URL
-//! is one this does not see.
+//! The sanctioned renderings of an error in a response body: [`chain`], and
+//! [`foreign`] where a cause's `Display` may embed a URL with credentials. Not a
+//! general filter: a secret never in a URL is one this does not see.
 
 use std::error::Error;
 
@@ -15,8 +14,7 @@ pub fn chain(error: &(dyn Error + 'static)) -> String {
     Chain::new(error).to_string()
 }
 
-/// Render an error and its causes for a log line, with URL credentials removed
-/// and the length bounded.
+/// As [`chain`], with URL credentials removed and the length bounded.
 pub fn foreign(error: &(dyn Error + 'static)) -> String {
     truncate(strip_userinfo(&chain(error)), MAX_LEN, "…")
 }
@@ -61,7 +59,7 @@ mod tests {
     }
 
     #[test]
-    fn a_credential_in_a_url_does_not_reach_the_journal() {
+    fn a_credential_in_a_url_is_removed() {
         let rendered = foreign(&said(
             "error sending request for url (https://hook:s3cr3t@example.invalid/notify)",
         ));
@@ -73,7 +71,7 @@ mod tests {
     }
 
     #[test]
-    fn an_error_carrying_a_response_body_cannot_take_the_journal_with_it() {
+    fn an_error_carrying_a_response_body_is_cut() {
         let huge = format!("upstream said: {}", "a".repeat(4096));
         let rendered = foreign(&said(huge));
         assert!(

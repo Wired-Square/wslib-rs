@@ -62,7 +62,7 @@ let service = service
   `RESTRICT`, so the list of tables is the product's to keep.
 - **`BackupError::Refused(sentence)`** is a refusal an operator should read,
   answered 409 as it stands; `Failed(error)` is the daemon's own fault, the
-  error and each of its causes in the journal alone, and `Internal(sentence)`
+  error and each of its causes in a `Notice` alone, and `Internal(sentence)`
   one stated in a sentence.
 - A bundle is at most `wslib_appliance_types::backup::MAX_BUNDLE_LEN`
   (8 MiB), sealed and as plaintext; a take over it is refused 413.

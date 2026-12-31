@@ -33,6 +33,7 @@ pub struct ApplianceState {
     /// a product builds its HTTP client on.
     pub outbound: Arc<crate::tls::Outbound>,
     pub(crate) logs: crate::Logs,
+    pub(crate) notices: crate::notice::Notices,
     pub(crate) about: Arc<crate::about::Source>,
     pub(crate) hooks: Arc<crate::hooks::Hooks>,
     pub(crate) assets: Arc<Assets>,

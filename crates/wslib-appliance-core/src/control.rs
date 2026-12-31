@@ -21,7 +21,8 @@ use std::time::Duration;
 use axum::Router;
 use tokio_util::sync::CancellationToken;
 use wslib_appliance_types::Role;
-use wslib_service::Fault;
+
+use crate::notice::{Notice, Notices};
 
 /// How long an in-flight request has to finish once shutdown starts; it must
 /// stay inside the service manager's own stop deadline or the process is killed.
@@ -29,20 +30,16 @@ pub const GRACE: Duration = Duration::from_secs(10);
 
 /// The [`Daemon`](wslib_service::Daemon) to serve an appliance under, with a
 /// grace of 22 s that outlasts the listeners' drain and the registered tasks';
-/// a container's stop timeout or a launchd `ExitTimeOut` must exceed it. It
-/// logs each [`Fault`]; the failure `run` returns is the app's to tell.
-pub fn daemon(name: &str) -> wslib_service::Daemon {
+/// a container's stop timeout or a launchd `ExitTimeOut` must exceed it. Each of
+/// its faults is a [`Notice::Service`], told as [`Notice`] says of the server's;
+/// the failure `run` returns is the app's to tell.
+pub fn daemon(
+    name: &str,
+    on_notice: impl Fn(Notice) + Send + Sync + 'static,
+) -> wslib_service::Daemon {
     wslib_service::Daemon::new(name)
         .grace(GRACE * 2 + Duration::from_secs(2))
-        .on_fault(log_fault)
-}
-
-fn log_fault(fault: Fault) {
-    let error = std::error::Error::source(&fault);
-    match fault {
-        Fault::Signal { .. } => tracing::error!(error, "{fault}"),
-        _ => tracing::warn!(error, "{fault}"),
-    }
+        .on_fault(move |fault| on_notice(Notice::Service(fault)))
 }
 
 /// How many connections each control endpoint, the app socket and the hooks
@@ -127,33 +124,38 @@ pub enum ServeError {
 /// The control sockets' routes, which only [`serve_control`] serves, and in
 /// tests `Req::local`.
 #[derive(Clone)]
-pub struct ControlRouter(Router);
+pub struct ControlRouter {
+    router: Router,
+    notices: Notices,
+}
 
 impl ControlRouter {
-    pub(crate) fn new(router: Router) -> Self {
-        Self(router)
+    pub(crate) fn new(router: Router, notices: Notices) -> Self {
+        Self { router, notices }
     }
 
+    /// No routes, and its notices dropped.
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn empty() -> Self {
-        Self(Router::new())
+        Self::new(Router::new(), Notices::new(drop))
     }
 
     /// Through the one function that makes the marker, so tests cannot pass
     /// against a listener that never sets one.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn with_local_authority(self, ceiling: Role) -> Router {
-        with_local_authority(self.0, ceiling)
+        with_local_authority(self.router, ceiling, self.notices)
     }
 
     /// As [`with_local_authority`](Self::with_local_authority), on a connection
     /// whose peer credentials name `uid`.
     #[cfg(all(test, unix))]
     pub(crate) fn with_local_peer(self, ceiling: Role, uid: u32) -> Router {
-        with_local_authority(self.0, ceiling).layer(axum::Extension(axum::extract::ConnectInfo(
-            peer::PeerCredentials::new(Some(uid)),
-        )))
+        self.with_local_authority(ceiling)
+            .layer(axum::Extension(axum::extract::ConnectInfo(
+                peer::PeerCredentials::new(Some(uid)),
+            )))
     }
 }
 
@@ -162,18 +164,21 @@ impl ControlRouter {
 ///
 /// **The only place the marker is created**, and applied to the control sockets
 /// alone: that is what makes it mean what [`extract`](crate::extract) says.
-fn with_local_authority(router: Router, ceiling: Role) -> Router {
+fn with_local_authority(router: Router, ceiling: Role, notices: Notices) -> Router {
     use crate::extract::LocalAuthority;
     use axum::extract::Request;
 
     let ceiling = ceiling.min(Role::Admin);
     router.layer(axum::middleware::map_request(
-        move |mut request: Request| async move {
-            let peer = peer::actor_of(&request).await;
-            request
-                .extensions_mut()
-                .insert(LocalAuthority { ceiling, peer });
-            request
+        move |mut request: Request| {
+            let notices = notices.clone();
+            async move {
+                let peer = peer::actor_of(&request, notices).await;
+                request
+                    .extensions_mut()
+                    .insert(LocalAuthority { ceiling, peer });
+                request
+            }
         },
     ))
 }
@@ -194,6 +199,7 @@ mod peer {
     use tokio::sync::{OnceCell, Semaphore};
 
     use crate::bounded::Bounded;
+    use crate::notice::{Notice, Notices};
 
     #[cfg(windows)]
     use super::pipe::{account_name, rendered};
@@ -223,7 +229,7 @@ mod peer {
             }
         }
 
-        async fn actor(&self) -> Option<String> {
+        async fn actor(&self, notices: &Notices) -> Option<String> {
             let key = self.key.as_ref()?;
             let actor = self
                 .actor
@@ -233,6 +239,7 @@ mod peer {
                         LOOKUP_DEADLINE,
                         &LOOKUP_SLOTS,
                         account_name,
+                        notices,
                     )
                 })
                 .await;
@@ -248,21 +255,24 @@ mod peer {
 
     pub(super) fn actor_of(
         request: &Request,
+        notices: Notices,
     ) -> impl Future<Output = Option<String>> + Send + use<> {
         let credentials = request
             .extensions()
             .get::<ConnectInfo<PeerCredentials>>()
             .map(|ConnectInfo(credentials)| credentials.clone());
-        async move { credentials?.actor().await }
+        async move { credentials?.actor(&notices).await }
     }
 
-    /// Past `deadline`, or with no slot free, the request goes ahead in the uid
-    /// (or SID) form for the connection's life; a stalled lookup keeps its slot.
+    /// Past `deadline`, with no slot free, or when the lookup panics, the request
+    /// goes ahead in the uid (or SID) form for the connection's life; a stalled
+    /// lookup keeps its slot.
     pub(super) async fn resolved(
         key: Key,
         deadline: Duration,
         slots: &'static Semaphore,
         lookup: impl FnOnce(Key) -> Option<String> + Send + 'static,
+        notices: &Notices,
     ) -> String {
         let Ok(slot) = slots.try_acquire() else {
             return rendered(key, None);
@@ -274,11 +284,15 @@ mod peer {
                 lookup(key)
             })
         };
-        let account = tokio::time::timeout(deadline, looked_up)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten();
+        let account = match tokio::time::timeout(deadline, looked_up).await {
+            Ok(Ok(account)) => account,
+            Ok(Err(source)) if source.is_panic() => {
+                let peer = rendered(Key::clone(&key), None);
+                notices.tell(Notice::AccountLookupPanicked { peer, source });
+                None
+            }
+            _ => None,
+        };
         rendered(key, account)
     }
 }
@@ -358,7 +372,7 @@ pub async fn serve_control(
     futures_util::future::try_join_all(
         endpoints
             .into_iter()
-            .map(|endpoint| serve_endpoint(router.0.clone(), endpoint, stop.clone())),
+            .map(|endpoint| serve_endpoint(router.clone(), endpoint, stop.clone())),
     )
     .await?;
     Ok(())
@@ -371,25 +385,14 @@ fn same_endpoint(a: &Path, b: &Path) -> bool {
 
 #[cfg(unix)]
 async fn serve_endpoint(
-    router: Router,
+    router: ControlRouter,
     ControlEndpoint { path, ceiling }: ControlEndpoint,
     stop: CancellationToken,
 ) -> Result<(), ServeError> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let path = path.as_path();
-    let (listener, _unlink) = bind_socket(path)?;
-    // Read back rather than assumed: a socket takes its directory's group on
-    // macOS, and on Linux the process's unless the directory is setgid.
-    let bound = std::fs::metadata(path).map_err(|e| socket_error(path, e))?;
-    tracing::info!(
-        path = %path.display(),
-        %ceiling,
-        gid = std::os::unix::fs::MetadataExt::gid(&bound),
-        mode = %format_args!("{:04o}", bound.permissions().mode() & 0o7777),
-        "control socket listening"
-    );
-    serve_bounded(socket::Peers(listener), router, ceiling, stop).await
+    let notices = router.notices.clone();
+    let (listener, _unlink) = bind_socket(&path, &notices)?;
+    let peers = socket::Peers { listener, notices };
+    serve_bounded(peers, router, ceiling, stop).await
 }
 
 #[cfg(unix)]
@@ -403,12 +406,13 @@ fn socket_error(path: &Path, e: std::io::Error) -> ServeError {
 /// A `0660` Unix socket bound at `path`, after clearing one an earlier run left
 /// there, and the guard that unlinks it.
 #[cfg(unix)]
-pub(crate) fn bind_socket(
-    path: &Path,
-) -> Result<(tokio::net::UnixListener, Unlink<'_>), ServeError> {
+pub(crate) fn bind_socket<'a>(
+    path: &'a Path,
+    notices: &Notices,
+) -> Result<(tokio::net::UnixListener, Unlink<'a>), ServeError> {
     use std::os::unix::fs::PermissionsExt;
 
-    clear_stale_socket(path)?;
+    clear_stale_socket(path, notices, |path| std::fs::remove_file(path))?;
     let listener = tokio::net::UnixListener::bind(path).map_err(|e| socket_error(path, e))?;
     let unlink = Unlink::new(path);
     // A world-writable socket hands its listener's authority to any local account.
@@ -421,7 +425,7 @@ pub(crate) fn bind_socket(
 /// [`HEADER_READ_TIMEOUT`], until `stop` and the grace after it.
 async fn serve_bounded<L>(
     listener: L,
-    router: Router,
+    ControlRouter { router, notices }: ControlRouter,
     ceiling: Role,
     stop: CancellationToken,
 ) -> Result<(), ServeError>
@@ -430,9 +434,10 @@ where
 {
     serve_http1::<L, peer::PeerCredentials>(
         listener,
-        with_local_authority(router, ceiling),
+        with_local_authority(router, ceiling, notices.clone()),
         HEADER_READ_TIMEOUT,
         stop,
+        &notices,
     )
     .await
 }
@@ -447,6 +452,7 @@ pub(crate) async fn serve_http1<L, C>(
     router: Router,
     head: Duration,
     stop: CancellationToken,
+    notices: &Notices,
 ) -> Result<(), ServeError>
 where
     L: axum::serve::Listener,
@@ -466,7 +472,7 @@ where
             .handle(handle.clone());
     head_within(server.http_builder(), head);
     let serving = server.serve(router.into_make_service_with_connect_info::<C>());
-    until_stopped(serving, handle, stop, GRACE)
+    until_stopped(serving, handle, stop, GRACE, notices)
         .await
         .map_err(|e| ServeError::Serving(Box::new(e)))
 }
@@ -512,13 +518,9 @@ fn file_identity(path: &Path) -> Option<(u64, u64)> {
 /// from a running appliance. Only a refused connection means nobody is home;
 /// anything else at the path is left alone.
 #[cfg(unix)]
-fn clear_stale_socket(path: &Path) -> Result<(), ServeError> {
-    clearing_stale_socket(path, |path| std::fs::remove_file(path))
-}
-
-#[cfg(unix)]
-fn clearing_stale_socket(
+fn clear_stale_socket(
     path: &Path,
+    notices: &Notices,
     remove: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<(), ServeError> {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
@@ -539,11 +541,10 @@ fn clearing_stale_socket(
     match std::os::unix::net::UnixStream::connect(path) {
         Err(e) if e.kind() == NotFound => Ok(()),
         Err(e) if e.kind() == ConnectionRefused => {
-            tracing::warn!(
-                path = %path.display(),
-                "removing a socket left behind by an earlier run"
-            );
-            remove(path).map_err(|e| socket_error(path, e))
+            remove(path).map_err(|e| socket_error(path, e))?;
+            let path = path.to_path_buf();
+            notices.tell(Notice::StaleSocketRemoved { path });
+            Ok(())
         }
         _ => Err(ServeError::SocketInUse {
             path: path.to_path_buf(),
@@ -554,19 +555,70 @@ fn clearing_stale_socket(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Severity;
+    #[cfg(unix)]
+    use crate::testing::Told;
+    use wslib_service::Fault;
 
     #[test]
-    fn a_daemons_fault_is_logged_with_its_cause() {
-        let logs = crate::logs(&[]);
-        crate::testing::captured(&logs, || {
-            log_fault(Fault::Notify(std::io::Error::other("no socket")));
-        });
-        let records = logs.ring().snapshot().records;
-        let [record] = &records[..] else {
-            panic!("one line: {records:?}");
+    fn a_daemons_fault_says_itself_with_its_cause_and_a_signals_is_an_error() {
+        let failed = || std::io::Error::other("no socket");
+        let notify = Notice::Service(Fault::Notify(failed()));
+        assert_eq!(notify.to_string(), "could not notify systemd");
+        let source = std::error::Error::source(&notify).expect("a cause");
+        assert_eq!(source.to_string(), "no socket");
+        assert_eq!(notify.severity(), Severity::Warning);
+
+        let signal = Fault::Signal {
+            signal: "SIGTERM",
+            source: failed(),
         };
-        assert_eq!(record.message, "could not notify systemd");
-        assert_eq!(record.fields, [("error".into(), "no socket".into())]);
+        assert_eq!(Notice::Service(signal).severity(), Severity::Error);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stale_socket_is_told_once_it_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stale.sock");
+        drop(std::os::unix::net::UnixListener::bind(&path).expect("binds"));
+
+        let told = Told::default();
+        clear_stale_socket(&path, &told.notices(), |path| std::fs::remove_file(path))
+            .expect("cleared");
+        assert!(!path.exists());
+        let told = told.take();
+        assert!(
+            matches!(&told[..], [Notice::StaleSocketRemoved { path: removed }] if *removed == path),
+            "{told:?}"
+        );
+        assert_eq!(told[0].severity(), Severity::Warning);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_lookup_that_panics_is_told_and_goes_ahead_in_the_uid_form() {
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let told = Told::default();
+        let looked_up = peer::resolved(
+            NAMELESS_UID,
+            Duration::from_secs(5),
+            &SLOTS,
+            |_| panic!("boom"),
+            &told.notices(),
+        )
+        .await;
+        let uid_form = format!("control-socket:uid={NAMELESS_UID}");
+        assert_eq!(looked_up, uid_form);
+
+        let told = told.take();
+        let [notice @ Notice::AccountLookupPanicked { peer, .. }] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(*peer, uid_form);
+        assert_eq!(notice.severity(), Severity::Warning);
+        let source = std::error::Error::source(notice).expect("a cause");
+        assert!(source.is::<tokio::task::JoinError>());
     }
 
     #[cfg(unix)]
@@ -576,8 +628,11 @@ mod tests {
         let path = dir.path().join("stale.sock");
         drop(std::os::unix::net::UnixListener::bind(&path).expect("binds"));
 
-        let refused =
-            clearing_stale_socket(&path, |_| Err(std::io::ErrorKind::PermissionDenied.into()));
+        let told = Told::default();
+        let refused = clear_stale_socket(&path, &told.notices(), |_| {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        });
+        assert!(told.take().is_empty(), "nothing was removed");
         let Err(failed @ ServeError::SocketFailed { .. }) = refused else {
             panic!("a socket that was not removed: {refused:?}");
         };
@@ -848,8 +903,10 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("control.sock");
-        let router =
-            ControlRouter::new(Router::new().route("/echo", axum::routing::get(echo_upgrade)));
+        let router = ControlRouter {
+            router: Router::new().route("/echo", axum::routing::get(echo_upgrade)),
+            ..ControlRouter::empty()
+        };
         let (stop, serving) = serving_one(router, &socket).await;
         let mut peer = tokio::net::UnixStream::connect(&socket)
             .await
@@ -938,6 +995,7 @@ mod tests {
                 Duration::from_millis(20),
                 &SLOTS,
                 stalled_lookup(stalled),
+                &Notices::new(drop),
             ),
         )
         .await
@@ -960,6 +1018,7 @@ mod tests {
     #[tokio::test]
     async fn with_every_slot_held_by_a_stalled_lookup_the_next_is_not_attempted() {
         static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let unheard = Notices::new(drop);
         let mut releases = Vec::new();
         for _ in 0..2 {
             let (release, stalled) = std::sync::mpsc::channel::<()>();
@@ -969,6 +1028,7 @@ mod tests {
                 Duration::from_millis(1),
                 &SLOTS,
                 stalled_lookup(stalled),
+                &unheard,
             )
             .await;
         }
@@ -980,11 +1040,12 @@ mod tests {
 
         let attempted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let seen = attempted.clone();
-        let actor = peer::resolved(NAMELESS_UID, Duration::from_secs(5), &SLOTS, move |_| {
+        let lookup = move |_| {
             seen.store(true, std::sync::atomic::Ordering::SeqCst);
             Some("attempted".to_string())
-        })
-        .await;
+        };
+        let deadline = Duration::from_secs(5);
+        let actor = peer::resolved(NAMELESS_UID, deadline, &SLOTS, lookup, &unheard).await;
         assert_eq!(actor, format!("control-socket:uid={NAMELESS_UID}"));
         assert!(!attempted.load(std::sync::atomic::Ordering::SeqCst));
 
@@ -1129,7 +1190,7 @@ mod tests {
         let path = dir.path().join("app.db");
         std::fs::write(&path, b"rows").expect("writes");
 
-        let refused = bind_socket(&path).map(|_| ());
+        let refused = bind_socket(&path, &Notices::new(drop)).map(|_| ());
 
         assert!(
             matches!(refused, Err(ServeError::Socket { .. })),
@@ -1153,7 +1214,7 @@ mod tests {
             return;
         }
 
-        let bound = bind_socket(&path).map(|_| ());
+        let bound = bind_socket(&path, &Notices::new(drop)).map(|_| ());
 
         assert!(
             matches!(bound, Err(ServeError::SocketInUse { .. })),
@@ -1250,7 +1311,7 @@ mod tests {
                 .expect(AUTHENTICATED_USERS);
             let security = Security::granting(&owner, Some(&group)).expect("the descriptor");
             tokio::spawn(pipe::serve_secured(
-                router.0,
+                router,
                 name.to_path_buf(),
                 ceiling,
                 security,

@@ -3,18 +3,23 @@
 use axum::serve::Listener;
 use tokio::net::{UnixListener, UnixStream};
 
+use crate::bounded::accepted;
 use crate::extract::LOCAL_ACTOR;
+use crate::notice::Notices;
 
 /// A control or app socket, whose peer is the client's effective uid at
 /// `connect()`: `sudo` is audited as the account it ran as.
-pub(crate) struct Peers(pub(crate) UnixListener);
+pub(crate) struct Peers {
+    pub(crate) listener: UnixListener,
+    pub(crate) notices: Notices,
+}
 
 impl Listener for Peers {
     type Io = UnixStream;
     type Addr = Option<u32>;
 
     async fn accept(&mut self) -> (UnixStream, Option<u32>) {
-        let (stream, _) = Listener::accept(&mut self.0).await;
+        let (stream, _) = accepted(&self.notices, |cx| self.listener.poll_accept(cx)).await;
         let uid = wslib_host::peer_credentials(&stream)
             .ok()
             .map(|credentials| credentials.uid);

@@ -162,7 +162,7 @@ async fn capture<S: Sections>(
         store.app_schema_version(),
     );
     let body = serde_json::to_vec(&sections)
-        .map_err(|e| ApiError::internal("capture this app's sections", &e))?;
+        .map_err(|e| ApiError::internal("capture this app's sections", e))?;
     if body.len() > MAX_BUNDLE_LEN {
         return Err(BackupError::TooLarge {
             limit: MAX_BUNDLE_LEN,

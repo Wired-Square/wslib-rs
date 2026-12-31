@@ -2,7 +2,9 @@
 
 ## 0.6.0
 
-- On wslib-appliance-core 0.5.0.
+- On wslib-appliance-core 0.5.0. A stored schedule or backup state that will
+  not parse, and the cause of a backup route's 500, reach the app as a
+  `Notice` and are no longer logged.
 
 ## 0.5.0
 

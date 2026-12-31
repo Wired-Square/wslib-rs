@@ -10,8 +10,54 @@
 - The family's refusals are written to the audit log directly, with the rows
   they had, rather than as `audit` events. None is lost to a full queue or a
   missing subscriber, and one is written even if the client disconnects. They
-  no longer appear in the journal or on the Logs screen, except where the
-  store will not take one. A product's own `audit` events still become rows.
+  no longer appear in the journal or on the Logs screen. One the store will
+  not take is a `Notice` naming its actor and message. A product's own `audit`
+  events still become rows.
+- **Breaking:** the crate logs nothing. What it logged is a `Notice`, handed
+  to a callback that `Chassis::new` and `daemon` now require as their last
+  argument. `Display` says what happened, `source()` is the typed cause and
+  `severity()` how serious it is. An app that logged through this crate must
+  log them itself, or a failed request is silent:
+
+  ```rust
+  fn log_notice(notice: Notice) {
+      let cause = notice
+          .source()
+          .map(|cause| wslib_telemetry::foreign_error(&wslib_error::Chain::new(cause)));
+      match notice.severity() {
+          Severity::Error => tracing::error!(cause, "{notice}"),
+          Severity::Warning => tracing::warn!(cause, "{notice}"),
+          Severity::Info => tracing::info!(cause, "{notice}"),
+      }
+  }
+  ```
+
+  Those lines carry the app's own target, not `wslib_appliance_core`. The
+  callback must not block or panic. It may emit an `audit` event.
+- **Breaking:** `ApiError::internal` and `unavailable` take the cause by value
+  and keep it typed, behind `source()`. `ApiError::Internal` and `Unavailable`
+  no longer have `context` and `because`. `Debug` withholds the cause.
+- **Breaking:** `TaskTable` and `Reconciled` are wslib-tasks 0.3's.
+  `TaskTable::named` is gone, `run` takes a `report` callback, and
+  `Reconciled` says which tasks panicked.
+- **Breaking:** `spawn_sweeper` takes a last argument, called with a
+  `SweepEvent` for each failure, and for a sweep without a synchronised clock.
+- **Breaking:** `feed` takes the `ApplianceState` first, and
+  `Reached::relying_party` takes it too.
+- **Breaking:** `backend::load_or_mint` returns the `Tls` alone, and tells
+  the rest. `tls::Started`, `Origin` and `SetAside` are gone. A replacement
+  that failed midway returns why, and tells what it had moved aside.
+  `backend::value_or_logged_default` is `value_or_default`.
+- New notices for what was silent: an account lookup that panicked, a failure
+  on the hooks socket that a mounted route answered, and a socket that cannot
+  accept, which only axum logged. The connections closed at the grace period
+  are counted, and a registered task still running at the grace no longer
+  hides another's panic.
+- Gone without a replacement: each listener's "listening" line, "signed in"
+  (the audit log has it), the count of roots read and of rows swept, a sweep
+  held for the clock, and a peer the hooks socket hung up on. A database file
+  that could not be restricted is on `Store::unrestricted`, which the app now
+  checks itself.
 - `audit!(warn: &app, &who, "refused a restart")` writes a refusal's row, at
   `WARN`.
 - `backend::prove_password` takes the `ApplianceState` in place of the

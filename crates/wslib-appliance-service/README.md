@@ -14,7 +14,9 @@ onboarding. A request may do what its endpoint's ceiling allows.
   directory or endpoint directory that others could reach or replace, then
   serves until the product's stop.
 - **`daemon`** is the `wslib-service` daemon to run it under, and
-  **`install_logs`** the log ring and the file it writes.
+  **`install_logs`** the log ring and the file it writes. `daemon` and
+  `Service::new` each take a callback, handed a `Notice` for each thing that
+  happens outside an answer; the example in `Notice`'s docs logs every one.
 - **`Service::api`**, **`about`**, **`logo`** and **`task`** add the
   product's routes, About rows and background work, as on
   `wslib-appliance-server`. **`local_api`** mounts routes that a backend with
@@ -41,10 +43,13 @@ let _ = rustls::crypto::ring::default_provider().install_default();
   ```rust
   let builder = Harness::builder();
   let store = builder.bootstrap().open_store(Some(sqlx::migrate!("./migrations"))).await?;
-  let service = Service::new(store, branding(), "0.0.0", wslib_appliance_service::logs(&[])).api(my_routes());
+  let told = Told::default();
+  let logs = wslib_appliance_service::logs(&[]);
+  let service = Service::new(store, branding(), "0.0.0", logs, told.callback()).api(my_routes());
   let harness = builder.serve(service).await;
   assert_eq!(harness.get(Role::Viewer, "/api/devices").send().await.status(), StatusCode::FORBIDDEN);
   harness.stop().await;
+  assert!(told.take().is_empty());
   ```
 
   The OS trust store is never read under it, so an unpinned dial trusts the

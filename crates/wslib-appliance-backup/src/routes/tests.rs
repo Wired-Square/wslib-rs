@@ -4,6 +4,7 @@ use axum::http::header;
 use serde_json::json;
 use tokio::sync::Notify;
 use wslib_appliance_core::testing::assert_sentences;
+use wslib_appliance_core::{Notice, Severity};
 use wslib_appliance_server::testing::{Harness, HarnessBuilder, body_json, body_text, inspect_pem};
 use wslib_appliance_types::Role;
 
@@ -1242,7 +1243,7 @@ async fn a_restored_schedule_with_no_passphrase_to_seal_with_is_switched_off_and
         "{report}"
     );
     assert_sentences(warnings(&report));
-    let schedule = stored_schedule(app.store()).await.unwrap();
+    let schedule = stored_schedule(app.state()).await.unwrap();
     assert!(!schedule.enabled);
     assert_eq!(
         schedule.every_hours, 12,
@@ -1280,31 +1281,36 @@ async fn a_restored_schedule_on_a_box_that_does_not_run_one_is_switched_off_and_
         "{report}"
     );
     assert_sentences(warnings(&report));
-    let schedule = stored_schedule(app.store()).await.unwrap();
+    let schedule = stored_schedule(app.state()).await.unwrap();
     assert!(!schedule.enabled);
 }
 
 #[tokio::test]
-async fn an_unreadable_schedule_or_state_is_its_default_and_logged_by_key() {
-    let store = Store::open_in_memory(None).await.unwrap();
+async fn an_unreadable_schedule_or_state_is_its_default_and_told_by_key() {
+    crate::install_test_provider();
+    let app = Harness::new().await;
+    let store = app.store();
     store.set_setting(SCHEDULE_SETTING, "{").await.unwrap();
     store.set_box_state(STATE_KEY, "{").await.unwrap();
-    let logs = wslib_appliance_core::logs(&[]);
-    let _logging = tracing::subscriber::set_default(backend::ring(&logs).subscriber());
+    app.notices();
 
-    assert!(!stored_schedule(&store).await.unwrap().enabled);
-    assert!(stored_state(&store).await.unwrap().last_run_at.is_none());
-    let records = backend::ring(&logs).snapshot().records;
-    let logged: Vec<_> = records
+    assert!(!stored_schedule(app.state()).await.unwrap().enabled);
+    let state = stored_state(app.state()).await.unwrap();
+    assert!(state.last_run_at.is_none());
+    let told = app.notices();
+    let keys: Vec<_> = told
         .iter()
-        .filter(|r| r.message == "a stored document will not parse; using its default")
-        .map(|r| {
-            let field = |name| r.fields.iter().find(|(k, _)| k == name).map(|(_, v)| v);
-            assert!(field("error").is_some(), "{r:?}");
-            field("key").expect("a key").as_str()
+        .map(|notice| {
+            assert_eq!(notice.severity(), Severity::Warning);
+            let source = std::error::Error::source(notice).expect("a cause");
+            assert!(source.is::<serde_json::Error>());
+            match notice {
+                Notice::DocumentUnparseable { key, .. } => key.as_str(),
+                other => panic!("{other:?}"),
+            }
         })
         .collect();
-    assert_eq!(logged, [SCHEDULE_SETTING, STATE_KEY]);
+    assert_eq!(keys, [SCHEDULE_SETTING, STATE_KEY]);
 }
 
 #[tokio::test]
@@ -1404,7 +1410,7 @@ async fn a_schedule_that_cannot_seal_records_the_error_and_still_anchors_the_run
         .unwrap();
 
     backups.check(app.state()).await.expect("check");
-    let state = stored_state(&app.state().store).await.unwrap();
+    let state = stored_state(app.state()).await.unwrap();
     assert!(
         state.last_run_at.is_some(),
         "stamped whether or not it worked"
@@ -3048,17 +3054,20 @@ async fn a_scheduled_backup_that_will_not_seal_says_why() {
     assert!(matches!(refused, ApiError::PayloadTooLarge(_)));
 }
 
-fn journalled(error: &ApiError) -> (&'static str, &str) {
-    match error {
-        ApiError::Internal {
-            context, because, ..
-        } => (context, because),
-        other => panic!("not internal: {other:?}"),
-    }
+/// What `error` tells the client, and its cause, a [`BackupError`].
+fn failure(error: &ApiError) -> (String, String) {
+    assert!(matches!(error, ApiError::Internal { .. }), "{error:?}");
+    let cause = std::error::Error::source(error).expect("a cause");
+    assert!(cause.is::<BackupError>());
+    (error.to_string(), cause.to_string())
+}
+
+fn said(what: &str, why: &str) -> (String, String) {
+    (what.to_string(), why.to_string())
 }
 
 #[tokio::test]
-async fn a_blocking_step_that_panicked_journals_the_panic_not_tokios_text() {
+async fn a_blocking_step_that_panicked_keeps_the_panic_not_tokios_text() {
     let engine = Engine::session(NAME, "0.1.0-test", std::path::Path::new("."), (), ());
     let panicked = engine
         .blocking("open the backup", true, || -> Result<(), BackupError> {
@@ -3067,32 +3076,32 @@ async fn a_blocking_step_that_panicked_journals_the_panic_not_tokios_text() {
         .await
         .unwrap_err();
     assert_eq!(
-        journalled(&panicked),
-        ("open the backup", "work on the backup panicked")
+        failure(&panicked),
+        said("could not open the backup", "work on the backup panicked")
     );
 }
 
 #[tokio::test]
-async fn a_join_that_panicked_or_was_cancelled_journals_which() {
+async fn a_join_that_panicked_or_was_cancelled_keeps_which() {
     let panicked = tokio::spawn(async { panic!("boom") }).await.unwrap_err();
     assert_eq!(
-        journalled(&unjoined("run the restore", panicked)),
-        ("run the restore", "work on the backup panicked")
+        failure(&unjoined("run the restore", panicked)),
+        said("could not run the restore", "work on the backup panicked")
     );
     let pending = tokio::spawn(std::future::pending::<()>());
     pending.abort();
     let cancelled = pending.await.unwrap_err();
     assert_eq!(
-        journalled(&unjoined("run the backup deletion", cancelled)),
-        (
-            "run the backup deletion",
+        failure(&unjoined("run the backup deletion", cancelled)),
+        said(
+            "could not run the backup deletion",
             "the runtime shut down before work on the backup finished"
         )
     );
 }
 
 #[tokio::test]
-async fn a_restore_that_panicked_journals_the_panic_not_tokios_text() {
+async fn a_restore_that_panicked_keeps_the_panic_not_tokios_text() {
     crate::install_test_provider();
     let app = Harness::builder().build().await;
     async fn restore() -> Result<(), ApiError> {
@@ -3100,7 +3109,7 @@ async fn a_restore_that_panicked_journals_the_panic_not_tokios_text() {
     }
     let panicked = to_completion(app.state(), restore()).await.unwrap_err();
     assert_eq!(
-        journalled(&panicked),
-        ("run the restore", "work on the backup panicked")
+        failure(&panicked),
+        said("could not run the restore", "work on the backup panicked")
     );
 }

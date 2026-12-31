@@ -66,6 +66,15 @@ impl Catalogue {
             .collect()
     }
 
+    /// Whether a tunnel declares the CAN `frame`'s id as one of its own, even a
+    /// tunnel that does not resolve.
+    pub(crate) fn is_tunnelled(&self, frame: &Frame) -> bool {
+        let can_frames = self.frames.iter().filter(|f| f.protocol == Protocol::Can);
+        can_frames
+            .flat_map(claims_of)
+            .any(|c| c.id == frame.frame_id && c.extended == (frame.is_extended == Some(true)))
+    }
+
     /// The tap for the tunnel on `[frame.can.<key>]`, with the tester (the
     /// request id) as side A, or `None` unless that tunnel resolves.
     pub fn isotp_tap(&self, key: &str) -> Option<IsoTpTap> {

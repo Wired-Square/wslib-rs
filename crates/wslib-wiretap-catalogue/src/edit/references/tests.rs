@@ -4,8 +4,13 @@ use crate::DocumentError;
 use crate::edit::{EditOp, apply_edits};
 use crate::validate::validate;
 
+mod can;
+
 const FILE: &str = r#"[meta]
 name = "x"
+
+[device]
+protocol = "modbus"
 
 [device.identify]
 frame = "out" # who
@@ -60,7 +65,7 @@ start_bit = 0
 bit_length = 8
 "#;
 
-const INLINE: &str = r#"device = { identify = { frame = "out", signal = "A" }, battery = { level = { frame = "out", signal = "A" }, power = { frame = "other", signal = "A" } }, solar = [{ power = { frame = "out", signal = "A" } }], capability = { rated = { frame = "out", signal = "B" }, max_charge = { frame = "other", signal = "B" }, max_discharge = 5 }, command = { charge = { step = [{ frame = "out", write = [{ signal = "A", value = 1 }, { signal = "B", value = 1 }] }, { frame = "other", write = [{ signal = "A", value = 1 }] }] }, preserve = { step = [{ frame = "out", write = [{ signal = "A", value = 1 }] }] } } }
+const INLINE: &str = r#"device = { protocol = "modbus", identify = { frame = "out", signal = "A" }, battery = { level = { frame = "out", signal = "A" }, power = { frame = "other", signal = "A" } }, solar = [{ power = { frame = "out", signal = "A" } }], capability = { rated = { frame = "out", signal = "B" }, max_charge = { frame = "other", signal = "B" }, max_discharge = 5 }, command = { charge = { step = [{ frame = "out", write = [{ signal = "A", value = 1 }, { signal = "B", value = 1 }] }, { frame = "other", write = [{ signal = "A", value = 1 }] }] }, preserve = { step = [{ frame = "out", write = [{ signal = "A", value = 1 }] }] } } }
 frame = { modbus = { out = { register_number = 100, signals = [{ name = "A", start_bit = 0, bit_length = 16 }, { name = "B", start_bit = 16, bit_length = 16 }] }, other = { register_number = 200, signals = [{ name = "A", start_bit = 0, bit_length = 16 }, { name = "B", start_bit = 16, bit_length = 16 }] } } }
 "#;
 
@@ -583,7 +588,7 @@ fn an_added_signal_or_frame_takes_no_references() {
 mod labels {
     use super::*;
     use crate::Catalogue;
-    use crate::device::{CommandName, IdentifyValue};
+    use crate::device::{CommandName, IdentifyValue, WriteRequest};
 
     const MODES: &str = r#"[meta]
 name = "x"
@@ -635,7 +640,10 @@ signals = [{ name = "Mode", start_bit = 0, bit_length = 16, format = "enum", enu
         [CommandName::SelfConsume, CommandName::Preserve]
             .into_iter()
             .flat_map(|command| small.plan(command, &Default::default()).unwrap())
-            .map(|request| request.values)
+            .map(|request| {
+                let WriteRequest::Modbus { values, .. } = request;
+                values
+            })
             .collect()
     }
 
@@ -919,7 +927,7 @@ mod series {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
-    use crate::device::{CommandName, IdentifyValue};
+    use crate::device::{CommandName, IdentifyValue, WriteRequest};
     use crate::model::{Protocol, Signal};
     use crate::{Catalogue, SignalFormat};
 
@@ -1031,7 +1039,8 @@ signals = [{ name = "A", start_bit = 0, bit_length = 16, format = "enum", enum =
             for (command, (register, value)) in COMMANDS {
                 match device.plan(command, &BTreeMap::new()) {
                     Ok(requests) => {
-                        let sent = (requests[0].start, requests[0].values[0]);
+                        let WriteRequest::Modbus { start, values, .. } = &requests[0];
+                        let sent = (*start, values[0]);
                         let corrected = command != CommandName::ChargeOnly
                             && self.absent[0].contains(&sent.1.into());
                         assert!(
@@ -1236,7 +1245,10 @@ register_number = 100
         let device = catalogue.identify(&IdentifyValue::Number(1)).unwrap();
         [CommandName::SelfConsume, CommandName::Preserve].map(|command| {
             let sent = device.plan(command, &BTreeMap::new()).ok();
-            sent.map(|requests| requests[0].start.into())
+            sent.map(|requests| {
+                let WriteRequest::Modbus { start, .. } = requests[0];
+                start.into()
+            })
         })
     }
 

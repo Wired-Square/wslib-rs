@@ -6,7 +6,8 @@ use crate::model::{Catalogue, Signal, SignalFormat};
 
 /// A device whose model is known. Only [`Catalogue::identify`] makes one, and
 /// commands are planned from nothing else. It is only as good as the connection
-/// it was identified on, so identify again after each connect.
+/// it was identified on, so identify again after each connect, and on CAN after
+/// the device goes quiet: a bus stays up while a device on it is swapped.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IdentifiedDevice {
     catalogue: Catalogue,
@@ -88,10 +89,12 @@ pub(super) fn fits(signal: &Signal, value: &IdentifyValue) -> bool {
 impl Catalogue {
     /// The model whose identify value is `read`, the value just read from the
     /// device's identify signal: scaled, an enum as its number or its name.
+    /// A signal in a mux case is read only from a message that holds the case.
     pub fn identify(&self, read: &IdentifyValue) -> Result<IdentifiedDevice, IdentifyError> {
         let device = self.device.as_ref().ok_or(IdentifyError::NotDeclared)?;
         let reference = device.identify.as_ref().ok_or(IdentifyError::NotDeclared)?;
-        let (_, signal) = reference.find(self).map_err(IdentifyError::Reference)?;
+        let found = self.resolve(reference).map_err(IdentifyError::Reference)?;
+        let signal = found.signal;
         let mut models = Vec::new();
         for (name, model) in &device.models {
             let value = model.identify.as_ref();

@@ -1,13 +1,18 @@
 //! `[device]`: the product a catalogue describes, how to tell which model it
-//! is, what it can handle, and the commands that drive it over Modbus.
+//! is, what it can handle, and the commands that drive it.
 //!
 //! Nothing here sends: [`IdentifiedDevice::plan`] gives the requests a command
-//! makes, for the caller to send in order.
+//! makes, for the caller to send in order. A device on CAN is only listened to:
+//! asking it for a value and commanding it are not in this version, though CAN
+//! has ways to do both.
 
 mod identify;
+mod modbus;
 mod names;
 mod plan;
+mod protocol;
 mod read;
+mod reference;
 mod signal;
 mod validate;
 
@@ -24,10 +29,12 @@ pub use names::{
     FROM_NAMES, FromInfo, FromName,
 };
 pub use plan::{PlanError, RefusedWrite, StepError, WriteRequest};
+pub use protocol::{DeviceProtocol, ProtocolError};
+pub(crate) use protocol::{frame_sections, protocol_in_use};
 pub(crate) use read::read_device;
-pub use signal::{
-    AmountLimits, Capability, CapabilityError, CapabilitySignal, ReferenceError, WriteError,
-};
+pub(crate) use reference::pick_can_frame;
+pub use reference::{MuxSelection, ReferenceError, ResolvedSignal};
+pub use signal::{AmountLimits, Capability, CapabilityError, CapabilitySignal, WriteError};
 pub use validate::notes;
 pub(crate) use validate::validate_device;
 
@@ -41,8 +48,21 @@ pub struct Device {
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub make: Option<String>,
+    /// As the file gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<DeviceProtocol>,
+    /// [`Self::protocol`], or the only one the file has frames of. `None` where
+    /// neither says, and then no reference means anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_in_use: Option<DeviceProtocol>,
+    /// The protocol the file gives, or has the only frames of, where this
+    /// version can't use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_protocol: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modbus: Option<DeviceModbus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can: Option<DeviceCan>,
     /// The signal whose value tells the models apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identify: Option<SignalRef>,
@@ -74,8 +94,27 @@ pub struct DeviceModbus {
     pub port: Option<u16>,
 }
 
-/// A `[frame.modbus.<frame>]` signal, by name. Either half may be missing while
-/// a file is being written.
+/// `[device.can]`: the bus the product expects, to check a connection against.
+/// Never set a bus from it, as the wrong rate can stop every device there.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceCan {
+    /// In bits a second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate: Option<u32>,
+    /// The rate of a CAN FD frame's data, in bits a second.
+    #[serde(
+        default,
+        alias = "data_bitrate",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub data_bitrate: Option<u32>,
+}
+
+/// A signal by name, in a frame of the device's protocol by key;
+/// [`Catalogue::resolve`](crate::model::Catalogue::resolve) finds it. Either
+/// half may be missing while a file is being written.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +123,11 @@ pub struct SignalRef {
     pub frame: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal: Option<String>,
+    /// What else the file has here. Any of it may change what is meant, so a
+    /// reference with some doesn't resolve. An edit op ignores this and keeps
+    /// the keys.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_keys: Vec<String>,
 }
 
 /// One `[device.model.<name>]`.
@@ -147,6 +191,10 @@ pub enum CapabilitySource {
 pub struct DeviceCommand {
     #[serde(default)]
     pub steps: Vec<CommandStep>,
+    /// What else the file has here, which stops the command, as on a
+    /// [`SignalRef`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_keys: Vec<String>,
 }
 
 /// One step: signals of one frame, written as one request.
@@ -158,6 +206,10 @@ pub struct CommandStep {
     pub frame: Option<String>,
     #[serde(default)]
     pub writes: Vec<CommandWrite>,
+    /// What else the file has here, which stops the command, as on a
+    /// [`SignalRef`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_keys: Vec<String>,
 }
 
 /// One signal's write. A sound one has exactly one of `value` and `from`.
@@ -172,6 +224,10 @@ pub struct CommandWrite {
     /// As the file spells it, a [`FromName`] or not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// What else the file has here, which stops the command, as on a
+    /// [`SignalRef`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_keys: Vec<String>,
 }
 
 /// A fixed value: a number in the signal's own unit, or an enum name.

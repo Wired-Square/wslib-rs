@@ -14,7 +14,26 @@ pub(crate) fn read_device(root: &Value, findings: &mut Vec<ValidationError>) -> 
         findings.push(finding("device", "Must be a table"));
         return None;
     };
-    Some(Reader { findings }.device(device))
+    let frame = get(root, "frame");
+    let sections = frame_sections(|section| {
+        let frames = frame.and_then(|f| get(f, section)?.as_table());
+        frames.into_iter().flat_map(Table::keys).collect()
+    });
+    let given = device
+        .get("protocol")
+        .map(|v| v.as_str().unwrap_or(v.type_str()).to_string());
+    let in_use = protocol_in_use(given.as_deref(), sections);
+    if let Err(error @ (ProtocolError::Unknown(_) | ProtocolError::Undecided)) = &in_use {
+        findings.push(finding("device.protocol", error.to_string()));
+    }
+    let mut device = Reader { findings }.device(device);
+    device.protocol = given.as_deref().and_then(DeviceProtocol::parse);
+    match in_use {
+        Ok(protocol) => device.protocol_in_use = Some(protocol),
+        Err(ProtocolError::Unknown(protocol)) => device.unknown_protocol = Some(protocol),
+        Err(_) => {}
+    }
+    Some(device)
 }
 
 struct Reader<'f> {
@@ -31,6 +50,13 @@ impl Reader<'_> {
                 port: self.at(t, "device.modbus", "port", "1 to 65535", |v| {
                     whole(v).filter(|port| *port > 0)
                 }),
+            }),
+            can: self.table(device, path, "can").map(|t| {
+                let mut rate = |key| self.above_zero(t, "device.can", key);
+                DeviceCan {
+                    bitrate: rate("bitrate"),
+                    data_bitrate: rate("data_bitrate"),
+                }
             }),
             identify: self.reference(device, path, "identify"),
             models: self
@@ -65,12 +91,10 @@ impl Reader<'_> {
                 .map(|(name, path, t)| (name, self.command(&t, &path)))
                 .collect(),
             limits: self.table(device, path, "limits").map(|t| DeviceLimits {
-                writes_per_register_per_day: self.at(
+                writes_per_register_per_day: self.above_zero(
                     t,
                     "device.limits",
                     "writes_per_register_per_day",
-                    "a whole number above zero",
-                    |v| whole(v).filter(|writes| *writes > 0),
                 ),
             }),
             tried_on: self
@@ -81,6 +105,7 @@ impl Reader<'_> {
                     firmware: self.text(t, path, "firmware"),
                 })
                 .collect(),
+            ..Device::default()
         }
     }
 
@@ -117,18 +142,16 @@ impl Reader<'_> {
         CapabilityName::ALL
             .iter()
             .filter_map(|name| {
-                let source = self.at(
-                    t,
-                    "device.capability",
-                    name.as_str(),
-                    "a frame and signal, or a number of watts",
-                    |v| match v {
-                        Value::Table(_) => signal_ref(v).map(CapabilitySource::Signal),
-                        _ => number(v)
-                            .filter(|watts| *watts >= 0.0)
-                            .map(CapabilitySource::Watts),
-                    },
-                )?;
+                let (path, key) = ("device.capability", name.as_str());
+                let source = if t.get(key).is_some_and(Value::is_table) {
+                    CapabilitySource::Signal(self.reference(t, path, key)?)
+                } else {
+                    let wants = "a frame and signal, or a number of watts";
+                    let watts = self.at(t, path, key, wants, |v| {
+                        number(v).filter(|watts| *watts >= 0.0)
+                    })?;
+                    CapabilitySource::Watts(watts)
+                };
                 Some((*name, source))
             })
             .collect()
@@ -150,12 +173,16 @@ impl Reader<'_> {
                         .map(|(path, write)| self.write(write, path))
                         .collect()
                 },
+                unknown_keys: self.unknown_keys(step, path, &["frame", "write"]),
             })
             .collect::<Vec<_>>();
         if steps.is_empty() {
             self.missing(path, "step", "A command needs a step");
         }
-        DeviceCommand { steps }
+        DeviceCommand {
+            steps,
+            unknown_keys: self.unknown_keys(t, path, &["step"]),
+        }
     }
 
     fn write(&mut self, t: &Table, path: &str) -> CommandWrite {
@@ -177,7 +204,22 @@ impl Reader<'_> {
             signal,
             value: value.filter(|_| whole),
             from: from.filter(|_| whole),
+            unknown_keys: self.unknown_keys(t, path, &["signal", "value", "from"]),
         }
+    }
+
+    /// The keys of `t` that aren't `known`, each a finding.
+    fn unknown_keys(&mut self, t: &Table, path: &str, known: &[&str]) -> Vec<String> {
+        let unknown: Vec<_> = (t.keys().filter(|key| !known.contains(&key.as_str())))
+            .cloned()
+            .collect();
+        for key in &unknown {
+            self.find(
+                &format!("{path}.{key}"),
+                "Not a key this version knows, so it can't tell what is meant",
+            );
+        }
+        unknown
     }
 
     fn find(&mut self, field: &str, message: &str) {
@@ -216,8 +258,24 @@ impl Reader<'_> {
         self.at(t, path, key, "a table", Value::as_table)
     }
 
+    fn above_zero(&mut self, t: &Table, path: &str, key: &str) -> Option<u32> {
+        self.at(t, path, key, "a whole number above zero", |v| {
+            whole(v).filter(|n| *n > 0)
+        })
+    }
+
     fn reference(&mut self, t: &Table, path: &str, key: &str) -> Option<SignalRef> {
-        self.at(t, path, key, "a frame and signal", signal_ref)
+        let reference = self.at(t, path, key, "a frame and signal", Value::as_table)?;
+        let part = |key| reference.get(key).and_then(Value::as_str);
+        Some(SignalRef {
+            frame: part("frame").map(str::to_string),
+            signal: part("signal").map(str::to_string),
+            unknown_keys: self.unknown_keys(
+                reference,
+                &format!("{path}.{key}"),
+                &["frame", "signal"],
+            ),
+        })
     }
 
     /// The entries of a table of tables, each with its name and path.
@@ -263,14 +321,6 @@ fn number(v: &Value) -> Option<f64> {
     v.as_float()
         .or_else(|| v.as_integer().map(|i| i as f64))
         .filter(|n| n.is_finite())
-}
-
-fn signal_ref(v: &Value) -> Option<SignalRef> {
-    let part = |key| v.get(key).and_then(Value::as_str).map(str::to_string);
-    v.is_table().then(|| SignalRef {
-        frame: part("frame"),
-        signal: part("signal"),
-    })
 }
 
 fn identify_value(v: &Value) -> Option<IdentifyValue> {

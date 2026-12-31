@@ -1,0 +1,63 @@
+[meta]
+name = "Battery"
+version = 1
+default_frame = "can"
+
+[device]
+kind = "battery"
+protocol = "can"
+
+[device.can]
+bitrate = 500000
+data_bitrate = 2000000
+
+[device.identify]
+frame = "0x505"
+signal = "Model"
+
+[device.model.Small]
+identify = 1
+
+[device.model.Big]
+identify = "Big"
+
+[device.battery]
+level = { frame = "0x505", signal = "Level" }
+voltage = { frame = "1285", signal = "Voltage" }
+current = { frame = "0x605", signal = "Current" }
+positive = "charging"
+
+[device.capability]
+max_charge = { frame = "0x605", signal = "Max_Charge" }
+
+[frame.can.0x505]
+name = "pack"
+length = 8
+interval_ms = 100
+signals = [
+  { name = "Voltage", start_bit = 16, bit_length = 16, factor = 0.1, unit = "V" },
+  { name = "Current", start_bit = 32, bit_length = 16, signed = true, unit = "A" },
+]
+
+[frame.can.0x505.mux]
+name = "Page"
+start_bit = 0
+bit_length = 8
+
+[frame.can.0x505.mux.1]
+signals = [
+  { name = "Level", start_bit = 48, bit_length = 8, unit = "%" },
+  { name = "Model", start_bit = 56, bit_length = 8, format = "enum", enum = { 1 = "Small", 2 = "Big" } },
+]
+
+[frame.can.0x505.mux.2-3.mux]
+name = "Sub_Page"
+start_bit = 8
+bit_length = 8
+
+[frame.can.0x505.mux.2-3.mux.7]
+signals = [{ name = "Max_Charge", start_bit = 48, bit_length = 16, unit = "kW", max = 5 }]
+
+[frame.can.0x605]
+mirror_of = "0x505"
+signals = [{ name = "Extra", start_bit = 8, bit_length = 8, unit = "kW", max = 9 }]

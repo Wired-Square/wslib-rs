@@ -4,9 +4,11 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use wslib_modbus::WriteBank;
 
-use super::plan::join;
+use super::modbus::join;
 use super::*;
 use crate::model::{Catalogue, Frame, LimitKey, Protocol, ValidationError};
+
+mod transports;
 
 const HYBRID: &str = include_str!("tests/hybrid_inverter.toml");
 
@@ -78,6 +80,14 @@ signals = [{signals}]
     )
 }
 
+fn reference(frame: &str, signal: &str) -> SignalRef {
+    SignalRef {
+        frame: Some(frame.into()),
+        signal: Some(signal.into()),
+        ..SignalRef::default()
+    }
+}
+
 fn identified(text: &str, read: i64) -> IdentifiedDevice {
     Catalogue::parse(text)
         .unwrap()
@@ -103,7 +113,8 @@ fn plan(
 fn sent(text: &str, amounts: &[(FromName, Decimal)]) -> Vec<u16> {
     let mut steps = plan(text, CommandName::Charge, amounts).unwrap();
     assert_eq!(steps.len(), 1);
-    steps.remove(0).values
+    let WriteRequest::Modbus { values, .. } = steps.remove(0);
+    values
 }
 
 /// Why the write at fault is refused.
@@ -141,10 +152,6 @@ mod parse {
     #[test]
     fn every_part_of_the_section_is_read() {
         let device = device(HYBRID);
-        let reference = |frame: &str, signal: &str| SignalRef {
-            frame: Some(frame.into()),
-            signal: Some(signal.into()),
-        };
         assert_eq!(device.kind.as_deref(), Some("inverter"));
         assert_eq!(device.make.as_deref(), Some("Sungrow"));
         assert_eq!(device.modbus, Some(DeviceModbus { port: Some(502) }));
@@ -178,7 +185,7 @@ mod parse {
             CommandWrite {
                 signal: Some("Forced_Charge_Discharge_Cmd".into()),
                 value: Some(WriteValue::Name("Charge".into())),
-                from: None,
+                ..CommandWrite::default()
             }
         );
         assert_eq!(charge[1].writes[1].from.as_deref(), Some("min"));
@@ -453,6 +460,10 @@ mod findings {
             (
                 "level   = { frame = \"battery_status\"",
                 "level = { frame = \"0x100\"",
+            ),
+            (
+                "make = \"Sungrow\"",
+                "make = \"Sungrow\"\nprotocol = \"modbus\"",
             ),
             (
                 "[frame.modbus.device_info]",
@@ -1465,7 +1476,7 @@ mod identify {
             Err(IdentifyError::NotDeclared)
         );
         let dangling = Catalogue::parse(
-            "[device]\nidentify = { frame = \"a\", signal = \"b\" }\n[device.model.A]\nidentify = 1",
+            "[device]\nprotocol = \"modbus\"\nidentify = { frame = \"a\", signal = \"b\" }\n[device.model.A]\nidentify = 1",
         )
         .unwrap();
         let error = dangling.identify(&IdentifyValue::Number(1)).unwrap_err();
@@ -1629,7 +1640,7 @@ mod planning {
     use super::*;
 
     fn holding(start: u16, values: &[u16]) -> WriteRequest {
-        WriteRequest {
+        WriteRequest::Modbus {
             device_address: 1,
             bank: WriteBank::Holding,
             start,
@@ -1664,8 +1675,8 @@ mod planning {
         let text = hybrid(&[("register_number = 33046", "register_number = 13052")]);
         let requests = plan(&text, CommandName::Charge, CHARGE).unwrap();
         assert_eq!(
-            requests.iter().map(|r| r.start).collect::<Vec<_>>(),
-            [13049, 13052]
+            requests,
+            [holding(13049, &[2, 0xAA, 3000]), holding(13052, &[600, 5])]
         );
     }
 
@@ -1688,13 +1699,11 @@ mod planning {
             "register_number = 33046\nnode_address = 7",
         )]);
         let requests = plan(&text, CommandName::Charge, CHARGE).unwrap();
-        assert_eq!(
-            requests
-                .iter()
-                .map(|r| r.device_address)
-                .collect::<Vec<_>>(),
-            [1, 7]
-        );
+        let addresses = requests.iter().map(|request| {
+            let WriteRequest::Modbus { device_address, .. } = request;
+            *device_address
+        });
+        assert_eq!(addresses.collect::<Vec<_>>(), [1, 7]);
     }
 
     #[test]
@@ -1861,7 +1870,7 @@ mod planning {
         assert!(validate(&text).is_empty());
         assert_eq!(
             plan(&text, CommandName::Charge, &[]).unwrap(),
-            [WriteRequest {
+            [WriteRequest::Modbus {
                 device_address: 1,
                 bank: WriteBank::Coil,
                 start: 100,

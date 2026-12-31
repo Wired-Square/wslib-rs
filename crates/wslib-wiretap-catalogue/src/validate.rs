@@ -13,9 +13,9 @@ use crate::model::{
 };
 use crate::mux_case::is_mux_case_key;
 use crate::parse::{
-    MAX_PRECISION, can_id, header_position, parse_can_config, parse_checksum, parse_id,
-    parse_tunnel_addressing, parse_tunnel_payload, raw_signals, repeated_can_keys,
-    resolve_extended, signal_entries,
+    MAX_PRECISION, can_id, find_source_frame, header_position, id_ref_to_string, is_extended_frame,
+    parse_can_config, parse_checksum, parse_id, parse_tunnel_addressing, parse_tunnel_payload,
+    raw_signals, repeated_can_keys, resolve_extended, signal_entries,
 };
 use crate::serial_framing::FramingMode;
 use crate::uds::validate_uds;
@@ -46,11 +46,8 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
     let (modbus_frames, mut errors): (Vec<_>, Vec<_>) = wslib_modbus::validate(content)
         .into_iter()
         .partition(|f| f.field.starts_with("frame.modbus"));
-    if let Some(can) = table
-        .get("frame")
-        .and_then(|f| f.get("can"))
-        .and_then(Value::as_table)
-    {
+    let can_frames = table.get("frame").and_then(|f| f.get("can"));
+    if let Some((can_frames, can)) = can_frames.and_then(|f| Some((f, f.as_table()?))) {
         for (frame_id, frame_def) in can {
             if frame_id != "config" {
                 validate_can_frame(frame_id, frame_def, &mut errors);
@@ -65,6 +62,30 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
                 )
             }),
         );
+        for (key, frame) in can {
+            let can = can_config.as_ref();
+            let extended = parse_id(key).is_some_and(|id| is_extended_frame(id, frame, can));
+            for source in ["mirror_of", "copy"] {
+                let Some(named) = frame.get(source) else {
+                    continue;
+                };
+                let id = id_ref_to_string(named);
+                let found = id
+                    .as_deref()
+                    .and_then(|id| find_source_frame(id, key, extended, can_frames, can));
+                let message = match found {
+                    Some((found, _)) if found == key => {
+                        "The frame names itself, so it takes nothing from another".to_string()
+                    }
+                    Some(_) => continue,
+                    None => {
+                        let named = id.unwrap_or_else(|| named.type_str().to_string());
+                        format!("No CAN frame has the id '{named}'")
+                    }
+                };
+                errors.push(err(format!("frame.can.{key}.{source}"), message));
+            }
+        }
         let iso_tp = |frame: &Value| {
             frame
                 .get("tunnel")
@@ -678,6 +699,8 @@ fn validate_signal(
     }
 }
 
+const MUX_KEYS: [&str; 5] = ["name", "start_bit", "bit_length", "default", "notes"];
+
 fn validate_mux_object(prefix: &str, mux: &Value, errors: &mut Vec<ValidationError>) {
     let mux_prefix = format!("{prefix}.mux");
     let Some(table) = mux.as_table() else {
@@ -715,6 +738,18 @@ fn validate_mux_object(prefix: &str, mux: &Value, errors: &mut Vec<ValidationErr
 
     for (key, case_value) in table {
         if !is_mux_case_key(key) {
+            let holds_tables = match case_value {
+                Value::Array(items) => items.iter().any(Value::is_table),
+                value => value.is_table(),
+            };
+            if holds_tables && !MUX_KEYS.contains(&key.as_str()) {
+                errors.push(err(
+                    format!("{mux_prefix}.{key}"),
+                    format!(
+                        "'{key}' is not a case of the mux, so its signals are not read. A case is a decimal number, a range or a list straight under mux, as '1', '2-3' or '4,6'"
+                    ),
+                ));
+            }
             continue;
         }
         let case_prefix = format!("{mux_prefix}.{key}");
@@ -2668,6 +2703,81 @@ signal = [{ name = "NoLength", start_bit = 8 }]
                 fields(&validate(&toml)),
                 [format!("frame.can.0x100.mux.{key}.signal[0]")]
             );
+        }
+    }
+
+    #[test]
+    fn a_table_under_a_mux_that_is_no_case_is_a_finding() {
+        let file = |key: &str| {
+            format!(
+                "[meta]\nname = \"x\"\n[frame.can.0x100]\nlength = 8\n\
+                 [frame.can.0x100.mux]\nname = \"Sel\"\nstart_bit = 0\nbit_length = 8\n\
+                 default = \"1\"\nnotes = \"n\"\nvendor = 1\n\
+                 [frame.can.0x100.mux.1]\n\
+                 [frame.can.0x100.mux.1.mux]\nname = \"Sub\"\nstart_bit = 8\nbit_length = 8\n\
+                 [frame.can.0x100.mux{key}\n\
+                 signals = [{{ name = \"A\", start_bit = 16, bit_length = 8 }}]\n"
+            )
+        };
+        assert_eq!(validate(&file(".2]")), []);
+        for (key, field) in [
+            (".0x02]", "mux.0x02"),
+            (".case.2]", "mux.case"),
+            (".1.mux.cases.2]", "mux.1.mux.cases"),
+        ] {
+            let findings = validate(&file(key));
+            assert_eq!(fields(&findings), [format!("frame.can.0x100.{field}")]);
+            let name = field.rsplit('.').next().unwrap();
+            assert!(findings[0].message.contains(name), "{findings:?}");
+            assert!(
+                findings[0].message.contains("decimal number"),
+                "{findings:?}"
+            );
+        }
+        let listed = "[meta]\nname = \"x\"\n[frame.can.0x100]\n\
+             [frame.can.0x100.mux]\nname = \"Sel\"\nstart_bit = 0\nbit_length = 8\n\
+             case = [{ value = 1, signals = [] }]\n";
+        assert_eq!(fields(&validate(listed)), ["frame.can.0x100.mux.case"]);
+    }
+
+    #[test]
+    fn a_mirror_or_copy_of_no_frame_is_a_finding() {
+        let file = |key: &str, reference: &str| {
+            format!(
+                "[meta]\nname = \"x\"\n[frame.can.0x100]\nlength = 8\n\
+                 [frame.can.0x200]\n{key} = {reference}\n"
+            )
+        };
+        for key in ["mirror_of", "copy"] {
+            for named in ["\"0x100\"", "\"0x0100\"", "\"256\"", "256"] {
+                assert_eq!(validate(&file(key, named)), [], "{named}");
+            }
+            for (named, says) in [
+                ("\"0x101\"", "0x101"),
+                ("\"battery\"", "battery"),
+                ("1", "1"),
+            ] {
+                let findings = validate(&file(key, named));
+                assert_eq!(fields(&findings), [format!("frame.can.0x200.{key}")]);
+                assert!(findings[0].message.contains(says), "{findings:?}");
+            }
+            let findings = validate(&file(key, "true"));
+            assert_eq!(fields(&findings), [format!("frame.can.0x200.{key}")]);
+        }
+    }
+
+    #[test]
+    fn a_mirror_or_copy_of_the_frame_itself_is_a_finding() {
+        for key in ["mirror_of", "copy"] {
+            for named in ["\"0x200\"", "512"] {
+                let file = format!("[meta]\nname = \"x\"\n[frame.can.0x200]\n{key} = {named}\n");
+                let findings = validate(&file);
+                assert_eq!(fields(&findings), [format!("frame.can.0x200.{key}")]);
+                assert!(findings[0].message.contains("itself"), "{findings:?}");
+
+                let twin = format!("{file}[frame.can.0x0200]\nextended = true\n");
+                assert_eq!(validate(&twin), [], "the other frame of the number");
+            }
         }
     }
 

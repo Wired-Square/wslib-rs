@@ -6,9 +6,9 @@ use ts_rs::{Config, TS};
 use wslib_modbus::{LengthRule, ModbusSignal, ModbusWrite, Selector, VendorLen};
 use wslib_wiretap_catalogue::device::{
     AmountUnit, CapabilityInfo, CapabilityName, CapabilitySource, CommandInfo, CommandName,
-    CommandStep, CommandWrite, Device, DeviceCommand, DeviceLimits, DeviceModbus, DeviceModel,
-    DeviceReadings, FlowDirection, FromInfo, FromName, IdentifyValue, SignalRef, TriedOn,
-    WriteValue,
+    CommandStep, CommandWrite, Device, DeviceCan, DeviceCommand, DeviceLimits, DeviceModbus,
+    DeviceModel, DeviceProtocol, DeviceReadings, FlowDirection, FromInfo, FromName, IdentifyValue,
+    SignalRef, TriedOn, WriteValue,
 };
 use wslib_wiretap_catalogue::model::{
     CanConfig, Catalogue, ChecksumParameters, Confidence, DisplayHint, EffectiveDefaults, Frame,
@@ -260,7 +260,9 @@ fn a_device_is_served_camel_case_with_its_names_as_the_file_has_them() {
     assert_eq!(
         decl::<Device>(),
         "type Device = { kind?: string | null, make?: string | null, \
-         modbus?: DeviceModbus | null, identify?: SignalRef | null, \
+         protocol?: DeviceProtocol | null, protocolInUse?: DeviceProtocol | null, \
+         unknownProtocol?: string | null, modbus?: DeviceModbus | null, \
+         can?: DeviceCan | null, identify?: SignalRef | null, \
          models?: { [key in string]: DeviceModel }, battery?: DeviceReadings | null, \
          solar?: Array<DeviceReadings>, \
          capability?: { [key in CapabilityName]?: CapabilitySource }, \
@@ -270,7 +272,11 @@ fn a_device_is_served_camel_case_with_its_names_as_the_file_has_them() {
     assert_eq!(
         decl::<CommandWrite>(),
         "type CommandWrite = { signal?: string | null, value?: WriteValue | null, \
-         from?: string | null, };"
+         from?: string | null, unknownKeys?: Array<string>, };"
+    );
+    assert_eq!(
+        decl::<DeviceProtocol>(),
+        "type DeviceProtocol = \"modbus\" | \"can\";"
     );
     assert_eq!(decl::<WriteValue>(), "type WriteValue = number | string;");
     assert_eq!(
@@ -317,8 +323,13 @@ fn every_part_of_a_device_is_declared() {
         "type DeviceModbus = { port?: number | null, };"
     );
     assert_eq!(
+        decl::<DeviceCan>(),
+        "type DeviceCan = { bitrate?: number | null, dataBitrate?: number | null, };"
+    );
+    assert_eq!(
         decl::<SignalRef>(),
-        "type SignalRef = { frame?: string | null, signal?: string | null, };"
+        "type SignalRef = { frame?: string | null, signal?: string | null, \
+         unknownKeys?: Array<string>, };"
     );
     assert_eq!(
         decl::<DeviceModel>(),
@@ -339,11 +350,12 @@ fn every_part_of_a_device_is_declared() {
     );
     assert_eq!(
         decl::<DeviceCommand>(),
-        "type DeviceCommand = { steps: Array<CommandStep>, };"
+        "type DeviceCommand = { steps: Array<CommandStep>, unknownKeys?: Array<string>, };"
     );
     assert_eq!(
         decl::<CommandStep>(),
-        "type CommandStep = { frame?: string | null, writes: Array<CommandWrite>, };"
+        "type CommandStep = { frame?: string | null, writes: Array<CommandWrite>, \
+         unknownKeys?: Array<string>, };"
     );
     assert_eq!(
         decl::<DeviceLimits>(),

@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use toml::{Table, Value};
 
 use super::identify::{ambiguous, fits, matches};
-use super::plan::{is_broadcast, join};
-use super::signal::{Source, Span, Target, find};
+use super::modbus::Span;
+use super::signal::{Source, Target};
 use super::*;
-use crate::model::{Catalogue, Frame, LimitKey, Protocol, RegisterType, Signal, ValidationError};
-use crate::parse::{endianness_at, get, is_unreadable_limit};
+use crate::model::{Catalogue, LimitKey, Protocol, RegisterType, ValidationError};
+use crate::parse::{as_str, endianness_at, get, is_unreadable_limit, parse_id, raw_signals};
 use crate::validate::err;
 
 pub(crate) fn validate_device(root: &Value, text: &str, findings: &mut Vec<ValidationError>) {
@@ -18,13 +18,31 @@ pub(crate) fn validate_device(root: &Value, text: &str, findings: &mut Vec<Valid
     let device = read_device(root, &mut read);
     if let Some(device) = &device {
         let catalogue = Catalogue::parse_root(root, text);
-        // Frames that can't be read are the finding, not each reference to one.
-        let unread = modbus_frames(root).is_some_and(|f| !f.is_empty())
-            && !catalogue
-                .frames
-                .iter()
-                .any(|f| f.protocol == Protocol::Modbus);
-        if !unread {
+        // Frames that can't be read are the finding, not each reference to one,
+        // and so is a protocol that can't be told.
+        let judged = match catalogue.device_protocol() {
+            // Nothing else reports a CAN key that is no number.
+            Ok(DeviceProtocol::Can) => {
+                let keys = raw_frames(root, Protocol::Can)
+                    .into_iter()
+                    .flat_map(Table::keys);
+                for key in keys.filter(|key| *key != "config" && parse_id(key).is_none()) {
+                    findings.push(finding(
+                        format!("frame.can.{key}"),
+                        "Not a CAN id, so the frame is not read",
+                    ));
+                }
+                true
+            }
+            Ok(protocol) => {
+                let protocol = protocol.frames();
+                let raw = raw_frames(root, protocol);
+                !raw.is_some_and(|frames| frames.keys().any(|key| key != "config"))
+                    || catalogue.frames.iter().any(|f| f.protocol == protocol)
+            }
+            Err(error) => error == ProtocolError::NoFrames,
+        };
+        if judged {
             let mut check = Check {
                 root,
                 catalogue: &catalogue,
@@ -50,6 +68,25 @@ pub fn notes(content: &str) -> Vec<ValidationError> {
         return Vec::new();
     };
     let mut notes = Vec::new();
+    if let Ok(protocol) = catalogue.device_protocol() {
+        for (other, given) in [
+            (DeviceProtocol::Modbus, device.modbus.is_some()),
+            (DeviceProtocol::Can, device.can.is_some()),
+        ] {
+            if given && other != protocol {
+                notes.push(finding(
+                    format!("device.{other}"),
+                    format!("Not used, as the device's protocol is {protocol}"),
+                ));
+            }
+        }
+    }
+    for key in unpaced_can_frames(&catalogue, device) {
+        notes.push(finding(
+            format!("frame.can.{key}.interval_ms"),
+            "No interval here or in [meta.can], so nothing tells when a value from it is old",
+        ));
+    }
     for (path, readings) in all_readings(device) {
         if path == BATTERY && readings.level.is_none() {
             notes.push(finding(format!("{path}.level"), "Not filled in yet"));
@@ -61,7 +98,7 @@ pub fn notes(content: &str) -> Vec<ValidationError> {
             ));
         }
     }
-    if device.battery.is_some() {
+    if device.battery.is_some() && catalogue.device_protocol() != Ok(DeviceProtocol::Can) {
         for name in [
             CommandName::Charge,
             CommandName::Discharge,
@@ -86,7 +123,7 @@ pub fn notes(content: &str) -> Vec<ValidationError> {
     let steps = device.commands.values().flat_map(|c| &c.steps);
     let commanded: BTreeSet<&str> = steps.filter_map(|s| s.frame.as_deref()).collect();
     for key in commanded {
-        let frame = catalogue.frame_by_key(Protocol::Modbus, key);
+        let frame = catalogue.device_frame(key).ok();
         if let Some(address @ 248..) = frame.and_then(|f| f.modbus_device_address) {
             notes.push(finding(
                 format!("frame.modbus.{key}"),
@@ -97,7 +134,8 @@ pub fn notes(content: &str) -> Vec<ValidationError> {
         }
     }
     let written = written_spans(&catalogue, device);
-    for (name, frame, signal) in capability_signals(&catalogue, device) {
+    for (name, found) in capability_signals(&catalogue, device) {
+        let ResolvedSignal { frame, signal, .. } = found;
         let path = format!("device.capability.{name}");
         if frame.modbus_register_type == Some(RegisterType::Holding)
             && Span::of(&catalogue, frame, signal)
@@ -138,17 +176,30 @@ fn all_readings(device: &Device) -> impl Iterator<Item = (String, &DeviceReading
 fn capability_signals<'a>(
     catalogue: &'a Catalogue,
     device: &'a Device,
-) -> impl Iterator<Item = (CapabilityName, &'a Frame, &'a Signal)> {
+) -> impl Iterator<Item = (CapabilityName, ResolvedSignal<'a>)> {
     device
         .capability
         .iter()
         .filter_map(move |(name, source)| match source {
             CapabilitySource::Signal(reference) => {
-                let (frame, signal) = reference.find(catalogue).ok()?;
-                Some((*name, frame, signal))
+                Some((*name, catalogue.resolve(reference).ok()?))
             }
             CapabilitySource::Watts(_) => None,
         })
+}
+
+/// The CAN frames `[device]` reads that no interval is known for.
+fn unpaced_can_frames<'a>(catalogue: &'a Catalogue, device: &'a Device) -> BTreeSet<&'a str> {
+    let readings = all_readings(device)
+        .flat_map(|(_, r)| [&r.level, &r.voltage, &r.current, &r.power])
+        .flatten();
+    let found = (device.identify.iter().chain(readings))
+        .filter_map(|reference| catalogue.resolve(reference).ok())
+        .chain(capability_signals(catalogue, device).map(|(_, found)| found));
+    found
+        .filter(|f| f.frame.protocol == Protocol::Can && f.interval_ms.is_none())
+        .map(|f| f.frame.key.as_str())
+        .collect()
 }
 
 /// Where every command writes, sound or not.
@@ -157,16 +208,17 @@ fn written_spans(catalogue: &Catalogue, device: &Device) -> Vec<Span> {
     steps
         .flat_map(|step| step.writes.iter().map(move |write| (step, write)))
         .filter_map(|(step, write)| {
-            let (frame, signal) =
-                find(catalogue, step.frame.as_deref(), write.signal.as_deref()).ok()?;
-            Span::of(catalogue, frame, signal)
+            let found = catalogue
+                .device_signal(step.frame.as_deref(), write.signal.as_deref())
+                .ok()?;
+            Span::of(catalogue, found.frame, found.signal)
         })
         .collect()
 }
 
-fn modbus_frames(root: &Value) -> Option<&Table> {
+fn raw_frames(root: &Value, protocol: Protocol) -> Option<&Table> {
     get(root, "frame")
-        .and_then(|f| get(f, "modbus"))
+        .and_then(|f| get(f, protocol.as_str()))
         .and_then(Value::as_table)
 }
 
@@ -176,9 +228,13 @@ fn modbus_signals(frame: &Value) -> &[Value] {
         .map_or(&[], Vec::as_slice)
 }
 
+fn position(signals: &[Value], name: &str) -> Option<usize> {
+    signals.iter().position(|s| as_str(s, "name") == Some(name))
+}
+
 /// `writable` is checked on every signal, as no older file has it.
 fn writable_findings(root: &Value, findings: &mut Vec<ValidationError>) {
-    for (key, frame) in modbus_frames(root).into_iter().flatten() {
+    for (key, frame) in raw_frames(root, Protocol::Modbus).into_iter().flatten() {
         let bank = get(frame, "register_type")
             .and_then(Value::as_str)
             .and_then(|t| t.parse::<RegisterType>().ok())
@@ -215,10 +271,19 @@ impl<'a> Check<'a> {
         self.identify();
         self.readings();
         self.capability();
-        for (name, command) in &self.device.commands {
+        let commands = &self.device.commands;
+        if self.catalogue.device_protocol() == Ok(DeviceProtocol::Can) {
+            for name in commands.keys() {
+                self.push(
+                    format!("device.command.{name}"),
+                    "A command over CAN is not supported yet",
+                );
+            }
+            return;
+        }
+        for (name, command) in commands {
             self.command(name, command);
         }
-        let commands = &self.device.commands;
         if !commands.is_empty() {
             self.byte_order();
         }
@@ -253,13 +318,24 @@ impl<'a> Check<'a> {
 
     fn bad_reference(&mut self, path: &str, error: &ReferenceError) {
         let part = match error {
+            // Reported where the key is.
+            ReferenceError::UnknownKey(_) => return,
             ReferenceError::Incomplete => "",
-            ReferenceError::NoFrame(_) => ".frame",
+            ReferenceError::Protocol(_)
+            | ReferenceError::NoFrame { .. }
+            | ReferenceError::EitherKind(_)
+            | ReferenceError::RepeatedFrame(_)
+            | ReferenceError::Tunnel(_)
+            | ReferenceError::UdsFrame(_) => ".frame",
             ReferenceError::NoSignal { .. } | ReferenceError::Repeated { .. } => ".signal",
         };
         let message = match error {
+            ReferenceError::Protocol(reason) => reason.to_string(),
             ReferenceError::NoSignal { frame, signal }
-                if self.raw_index(frame, signal).is_some() =>
+                if raw_frames(self.root, Protocol::Modbus)
+                    .and_then(|frames| frames.get(frame))
+                    .is_some_and(|frame| position(modbus_signals(frame), signal).is_some())
+                    && self.catalogue.device_protocol() == Ok(DeviceProtocol::Modbus) =>
             {
                 "The signal is not read, as its layout doesn't fit".to_string()
             }
@@ -268,48 +344,56 @@ impl<'a> Check<'a> {
         self.push(format!("{path}{part}"), message);
     }
 
-    fn reference(&mut self, path: &str, reference: &SignalRef) -> Option<(&'a Frame, &'a Signal)> {
-        reference
-            .find(self.catalogue)
+    fn reference(&mut self, path: &str, reference: &SignalRef) -> Option<ResolvedSignal<'a>> {
+        self.catalogue
+            .resolve(reference)
             .map_err(|e| self.bad_reference(path, &e))
             .ok()
     }
 
-    fn raw_index(&self, frame: &str, signal: &str) -> Option<usize> {
-        let frame = modbus_frames(self.root)?.get(frame)?;
-        modbus_signals(frame)
-            .iter()
-            .position(|s| get(s, "name").and_then(Value::as_str) == Some(signal))
-    }
-
-    /// The path of `key` on a signal; on its frame where the signal is the
-    /// frame's own shorthand.
-    fn signal_field(&self, frame: &Frame, signal: &Signal, key: &str) -> String {
-        let name = signal.name.as_deref().unwrap_or_default();
-        match self.raw_index(&frame.key, name) {
-            Some(idx) => format!("frame.modbus.{}.signal[{idx}]{key}", frame.key),
-            None => format!("frame.modbus.{}{key}", frame.key),
+    /// The table that gives a signal, and its path: the frame's own where the
+    /// signal is the frame's shorthand, and the mirrored frame's where it is
+    /// inherited.
+    fn raw_signal(&self, found: &ResolvedSignal) -> Option<(String, &'a Value)> {
+        let frame = found.frame;
+        let name = found.signal.name.as_deref().unwrap_or_default();
+        let frames = raw_frames(self.root, frame.protocol)?;
+        if frame.protocol == Protocol::Modbus {
+            let raw = frames.get(&frame.key)?;
+            let path = format!("frame.modbus.{}", frame.key);
+            let signals = modbus_signals(raw);
+            return Some(match position(signals, name) {
+                Some(idx) => (format!("{path}.signal[{idx}]"), &signals[idx]),
+                None => (path, raw),
+            });
         }
-    }
-
-    /// The table that gives a signal, by the rule of [`Self::signal_field`].
-    fn raw_signal(&self, frame: &Frame, signal: &Signal) -> Option<&'a Value> {
-        let name = signal.name.as_deref().unwrap_or_default();
-        let raw = modbus_frames(self.root)?.get(&frame.key)?;
-        Some(match self.raw_index(&frame.key, name) {
-            Some(idx) => &modbus_signals(raw)[idx],
-            None => raw,
+        let mirrored = frame.mirror_of.as_deref();
+        let source = mirrored.and_then(|source| self.catalogue.source_frame(frame, source));
+        [Some(frame), source].into_iter().flatten().find_map(|f| {
+            let mut path = format!("frame.can.{}", f.key);
+            let mut owner = frames.get(&f.key)?;
+            for step in &found.mux_path {
+                path = format!("{path}.mux.{}", step.case);
+                owner = get(get(owner, "mux")?, step.case)?;
+            }
+            let signals = raw_signals(owner);
+            let idx = position(signals, name)?;
+            Some((format!("{path}.signal[{idx}]"), &signals[idx]))
         })
     }
 
-    fn unreadable_limits(&mut self, frame: &Frame, signal: &Signal) {
+    fn signal_field(&self, found: &ResolvedSignal, key: &str) -> String {
+        let path = self.raw_signal(found).map(|(path, _)| path);
+        format!("{}{key}", path.unwrap_or_default())
+    }
+
+    fn unreadable_limits(&mut self, found: &ResolvedSignal) {
+        let Some((path, raw)) = self.raw_signal(found) else {
+            return;
+        };
         for key in [LimitKey::Min, LimitKey::Max] {
-            if self
-                .raw_signal(frame, signal)
-                .is_some_and(|raw| is_unreadable_limit(raw, key))
-            {
-                let at = self.signal_field(frame, signal, &format!(".{}", key.as_str()));
-                self.push(at, "Must be a number");
+            if is_unreadable_limit(raw, key) {
+                self.push(format!("{path}.{}", key.as_str()), "Must be a number");
             }
         }
     }
@@ -335,7 +419,7 @@ impl<'a> Check<'a> {
             .identify
             .as_ref()
             .and_then(|r| self.reference("device.identify", r))
-            .map(|(_, signal)| signal);
+            .map(|found| found.signal);
         let mut usable = false;
         let mut earlier: Vec<(&String, &IdentifyValue)> = Vec::new();
         for (name, model) in &device.models {
@@ -394,7 +478,7 @@ impl<'a> Check<'a> {
                 if path != BATTERY {
                     continue;
                 }
-                if found.is_some_and(|(_, signal)| signal.signed != Some(true)) {
+                if found.is_some_and(|found| found.signal.signed != Some(true)) {
                     self.push(
                         field,
                         "Needs a signed signal, for positive to give its direction",
@@ -414,8 +498,8 @@ impl<'a> Check<'a> {
             let field = format!("device.capability.{name}");
             match source {
                 CapabilitySource::Signal(reference) => {
-                    if let Some((frame, signal)) = self.reference(&field, reference) {
-                        self.unreadable_limits(frame, signal);
+                    if let Some(found) = self.reference(&field, reference) {
+                        self.unreadable_limits(&found);
                     }
                 }
                 CapabilitySource::Watts(_) if device.models.len() > 1 => {
@@ -425,7 +509,8 @@ impl<'a> Check<'a> {
             }
         }
         let written = written_spans(self.catalogue, device);
-        for (name, frame, signal) in capability_signals(self.catalogue, device) {
+        for (name, found) in capability_signals(self.catalogue, device) {
+            let ResolvedSignal { frame, signal, .. } = found;
             let field = format!("device.capability.{name}");
             if let Err(error @ (CapabilityError::Unit | CapabilityError::Inexact(_))) =
                 self.catalogue.capability(name)
@@ -434,13 +519,15 @@ impl<'a> Check<'a> {
                     CapabilityError::Inexact(key) => format!(".{key}"),
                     _ => ".unit".to_string(),
                 };
-                let at = self.signal_field(frame, signal, &key);
+                let at = self.signal_field(&found, &key);
                 self.push(at, error.to_string());
             }
-            if let (Some(min), Some(max)) = (signal.min, signal.max)
+            // A CAN signal's is reported whether or not [device] uses it.
+            if let (Protocol::Modbus, Some(min), Some(max)) =
+                (frame.protocol, signal.min, signal.max)
                 && min > max
             {
-                let at = self.signal_field(frame, signal, ".min");
+                let at = self.signal_field(&found, ".min");
                 self.push(at, format!("Min {min} is above max {max}"));
             }
             if Span::of(self.catalogue, frame, signal)
@@ -481,15 +568,18 @@ impl<'a> Check<'a> {
         ranges: &mut BTreeMap<FromName, AmountLimits>,
     ) {
         let key = step.frame.as_deref();
-        let frame = key.and_then(|k| self.catalogue.frame_by_key(Protocol::Modbus, k));
-        if frame.is_none() {
-            let message = match key {
-                Some(key) => ReferenceError::NoFrame(key.to_string()).to_string(),
-                None => "A step needs a frame".to_string(),
-            };
-            self.missing(format!("{path}.frame"), message);
-        }
-        if frame.is_some_and(is_broadcast) {
+        let frame = match key.map(|key| self.catalogue.device_frame(key)) {
+            Some(Ok(frame)) => Some(frame),
+            Some(Err(error)) => {
+                self.bad_reference(path, &error);
+                None
+            }
+            None => {
+                self.missing(format!("{path}.frame"), "A step needs a frame");
+                None
+            }
+        };
+        if frame.is_some_and(modbus::is_broadcast) {
             self.push(format!("{path}.frame"), StepError::Broadcast.to_string());
         }
         let mut layout = Some(Vec::new());
@@ -500,16 +590,16 @@ impl<'a> Check<'a> {
                 self.push(format!("{path}.from"), error.to_string());
             }
             let target = frame.and_then(|frame| {
-                let (_, signal) = find(self.catalogue, key, write.signal.as_deref())
+                let found = (self.catalogue.device_signal(key, write.signal.as_deref()))
                     .map_err(|e| self.bad_reference(&path, &e))
                     .ok()?;
-                self.unreadable_limits(frame, signal);
-                Target::new(self.catalogue, frame, signal)
-                    .map_err(|e| self.refused(&path, frame, signal, &e))
+                self.unreadable_limits(&found);
+                Target::new(self.catalogue, frame, found.signal)
+                    .map_err(|e| self.refused(&path, &found, &e))
                     .ok()
-                    .map(|target| (frame, signal, target))
+                    .map(|target| (found, target))
             });
-            let Some((frame, signal, target)) = target else {
+            let Some((found, target)) = target else {
                 layout = None;
                 continue;
             };
@@ -521,7 +611,7 @@ impl<'a> Check<'a> {
             };
             let faults = target.faults(command, &source);
             for fault in &faults {
-                self.refused(&path, frame, signal, fault);
+                self.refused(&path, &found, fault);
             }
             let Some((from, unit)) = source.amount().filter(|_| faults.is_empty()) else {
                 continue;
@@ -540,7 +630,7 @@ impl<'a> Check<'a> {
             }
         }
         if let (Some(frame), Some(layout)) = (frame, layout.filter(|l| !l.is_empty()))
-            && let Err(error) = join(frame, layout)
+            && let Err(error) = modbus::join(frame, layout)
         {
             self.push(path, error.to_string());
         }
@@ -548,11 +638,11 @@ impl<'a> Check<'a> {
 
     /// Puts a refused write on the signal where the signal is at fault, else on
     /// the write.
-    fn refused(&mut self, path: &str, frame: &Frame, signal: &Signal, error: &WriteError) {
-        let on_signal = |key: &str| self.signal_field(frame, signal, key);
+    fn refused(&mut self, path: &str, found: &ResolvedSignal, error: &WriteError) {
+        let on_signal = |key: &str| self.signal_field(found, key);
         let marked = self
-            .raw_signal(frame, signal)
-            .and_then(|raw| get(raw, "writable"))
+            .raw_signal(found)
+            .and_then(|(_, raw)| get(raw, "writable"))
             .and_then(Value::as_bool)
             == Some(true);
         let field = match error {

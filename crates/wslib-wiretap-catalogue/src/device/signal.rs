@@ -6,29 +6,14 @@ use std::ops::RangeInclusive;
 
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
-use wslib_modbus::{
-    EncodeError, ModbusFrame, ModbusManifest, ModbusMeta, ModbusSignal, ModbusWrite,
-};
+use wslib_modbus::{EncodeError, ModbusWrite};
 use wslib_quantity::{Quantity, Unit};
 
 use super::{
-    AmountUnit, CapabilityName, CapabilitySource, CommandName, CommandWrite, FromName, SignalRef,
-    WriteValue,
+    AmountUnit, CapabilityName, CapabilitySource, CommandName, CommandWrite, FromName,
+    ReferenceError, ResolvedSignal, WriteValue, modbus,
 };
-use crate::model::{Catalogue, Frame, LimitKey, Protocol, RegisterType, Signal, SignalFormat};
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum ReferenceError {
-    #[error("a reference needs a frame and a signal")]
-    Incomplete,
-    #[error("there is no [frame.modbus.{0}]")]
-    NoFrame(String),
-    #[error("frame '{frame}' has no signal '{signal}'")]
-    NoSignal { frame: String, signal: String },
-    #[error("frame '{frame}' has more than one signal '{signal}'")]
-    Repeated { frame: String, signal: String },
-}
+use crate::model::{Catalogue, Frame, LimitKey, RegisterType, Signal, SignalFormat};
 
 /// Why a write to a signal is refused.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -36,6 +21,8 @@ pub enum ReferenceError {
 pub enum WriteError {
     #[error("the signal can't be found")]
     Reference(#[source] ReferenceError),
+    #[error("the write has a key this version doesn't know: '{0}'")]
+    UnknownKey(String),
     #[error("a write needs exactly one of value and from")]
     NotOneSource,
     #[error("there is no from called '{0}'")]
@@ -133,82 +120,6 @@ fn convert(value: Decimal, from: &Unit, to: AmountUnit) -> Option<Decimal> {
         .to(to.unit())
         .ok()
         .map(|q| q.value)
-}
-
-/// The Modbus signal `frame` and `signal` name.
-pub(super) fn find<'a>(
-    catalogue: &'a Catalogue,
-    frame: Option<&str>,
-    signal: Option<&str>,
-) -> Result<(&'a Frame, &'a Signal), ReferenceError> {
-    let (Some(frame), Some(signal)) = (frame, signal) else {
-        return Err(ReferenceError::Incomplete);
-    };
-    let found = catalogue
-        .frame_by_key(Protocol::Modbus, frame)
-        .ok_or_else(|| ReferenceError::NoFrame(frame.to_string()))?;
-    let named = |s: &&Signal| s.name.as_deref() == Some(signal);
-    let mut signals = found.signals.iter().filter(named);
-    match (signals.next(), signals.next()) {
-        (Some(only), None) => Ok((found, only)),
-        (None, _) => Err(ReferenceError::NoSignal {
-            frame: frame.to_string(),
-            signal: signal.to_string(),
-        }),
-        _ => Err(ReferenceError::Repeated {
-            frame: frame.to_string(),
-            signal: signal.to_string(),
-        }),
-    }
-}
-
-impl SignalRef {
-    pub(super) fn find<'a>(
-        &self,
-        catalogue: &'a Catalogue,
-    ) -> Result<(&'a Frame, &'a Signal), ReferenceError> {
-        find(catalogue, self.frame.as_deref(), self.signal.as_deref())
-    }
-}
-
-/// The wire addresses a signal takes up in one device's bank.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Span {
-    device_address: u8,
-    bank: RegisterType,
-    start: u32,
-    end: u32,
-}
-
-impl Span {
-    /// `None` where the address is off either end of the bank, which the
-    /// encoder would saturate to another register.
-    pub fn of(catalogue: &Catalogue, frame: &Frame, signal: &Signal) -> Option<Self> {
-        let bank = frame.modbus_register_type?;
-        let prefix = match catalogue.derived_defaults().modbus_register_base {
-            1 => bank.base_one_prefix(),
-            _ => 0,
-        };
-        let bits = bank.bits_per_address();
-        let base = frame.frame_id.checked_sub(prefix)?;
-        let last_bit = signal
-            .start_bit?
-            .checked_add(signal.bit_length?.checked_sub(1)?)?;
-        let start = base.checked_add(signal.start_bit? / bits)?;
-        let end = base.checked_add(last_bit / bits)?.checked_add(1)?;
-        (end <= 65_536).then_some(Self {
-            device_address: frame.modbus_device_address?,
-            bank,
-            start,
-            end,
-        })
-    }
-
-    pub fn overlaps(&self, other: &Self) -> bool {
-        (self.device_address, self.bank) == (other.device_address, other.bank)
-            && self.start < other.end
-            && other.start < self.end
-    }
 }
 
 /// The values a signal steps through: `offset + factor × raw`.
@@ -374,7 +285,7 @@ impl<'a> Source<'a> {
     }
 }
 
-/// A signal a command can put some value in.
+/// A Modbus signal a command can put some value in.
 #[derive(Debug)]
 pub(super) struct Target<'a> {
     catalogue: &'a Catalogue,
@@ -389,15 +300,11 @@ impl<'a> Target<'a> {
         frame: &'a Frame,
         signal: &'a Signal,
     ) -> Result<Self, WriteError> {
-        let bank = frame.modbus_register_type.unwrap_or_default();
-        if !bank.is_writable() {
-            return Err(WriteError::ReadOnly(bank));
-        }
+        modbus::check_bank(frame)?;
         if is_text(signal) || signal.format == Some(SignalFormat::Other) {
             return Err(WriteError::NotANumber);
         }
-        encode(catalogue, frame, signal, 0)?;
-        Span::of(catalogue, frame, signal).ok_or(WriteError::Address)?;
+        modbus::check_layout(catalogue, frame, signal)?;
         let grid = Grid::of(signal, signal.bit_length.unwrap_or_default())?;
         Ok(Self {
             catalogue,
@@ -556,55 +463,8 @@ impl<'a> Target<'a> {
     }
 
     pub fn encode(&self, raw: i128) -> Result<Vec<ModbusWrite>, WriteError> {
-        encode(self.catalogue, self.frame, self.signal, raw)
+        modbus::encode(self.catalogue, self.frame, self.signal, raw)
     }
-}
-
-fn encode(
-    catalogue: &Catalogue,
-    frame: &Frame,
-    signal: &Signal,
-    raw: i128,
-) -> Result<Vec<ModbusWrite>, WriteError> {
-    let defaults = catalogue.derived_defaults();
-    let manifest = ModbusManifest {
-        meta: ModbusMeta {
-            register_base: defaults.modbus_register_base,
-            default_byte_order: Some(defaults.modbus_byte_order),
-            default_word_order: Some(defaults.modbus_word_order),
-            ..ModbusMeta::default()
-        },
-        frames: Vec::new(),
-    };
-    let modbus_frame = ModbusFrame {
-        name: frame.key.clone(),
-        register_number: u16::try_from(frame.frame_id).map_err(|_| WriteError::Address)?,
-        register_type: frame.modbus_register_type.unwrap_or_default(),
-        length: frame.modbus_register_count.unwrap_or_default(),
-        interval_ms: 0,
-        disabled: false,
-        node: None,
-        device_address: frame.modbus_device_address.ok_or(WriteError::Address)?,
-        signals: Vec::new(),
-    };
-    // The encoder takes an exact raw value only as an enum's; as an `f64` it
-    // would lose digits past 2^53.
-    let modbus_signal = ModbusSignal {
-        name: signal.name.clone().unwrap_or_default(),
-        start_bit: signal.start_bit.unwrap_or_default(),
-        bit_length: signal.bit_length.unwrap_or_default(),
-        factor: None,
-        offset: None,
-        unit: None,
-        signed: signal.signed.unwrap_or_default(),
-        format: None,
-        byte_order: signal.endianness,
-        word_order: signal.word_order,
-        enum_map: Some(BTreeMap::from([(raw.to_string(), String::new())])),
-        display: None,
-    };
-    wslib_modbus::encode_enum(&manifest, &modbus_frame, &modbus_signal, "")
-        .map_err(WriteError::Layout)
 }
 
 /// What a device can handle; [`Self::watts`] gives it.
@@ -675,7 +535,9 @@ impl Catalogue {
             }
             Some(CapabilitySource::Signal(reference)) => reference,
         };
-        let (frame, signal) = reference.find(self).map_err(CapabilityError::Reference)?;
+        let ResolvedSignal { frame, signal, .. } = self
+            .resolve(reference)
+            .map_err(CapabilityError::Reference)?;
         let unit = Unit::parse(signal.unit.as_deref().unwrap_or_default());
         convert(Decimal::ONE, &unit, AmountUnit::Watts).ok_or(CapabilityError::Unit)?;
         if let Some(key) = signal.unreadable_limit {

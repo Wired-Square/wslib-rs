@@ -199,8 +199,20 @@ pub struct Told(Arc<Mutex<Vec<Notice>>>);
 
 impl Told {
     pub fn callback(&self) -> impl Fn(Notice) + Send + Sync + 'static {
+        self.callback_after(|_| ())
+    }
+
+    /// Each notice is heard by `hear`, then kept.
+    #[doc(hidden)]
+    pub fn callback_after(
+        &self,
+        hear: impl Fn(&Notice) + Send + Sync + 'static,
+    ) -> impl Fn(Notice) + Send + Sync + 'static {
         let told = self.clone();
-        move |notice| told.kept().push(notice)
+        move |notice| {
+            hear(&notice);
+            told.kept().push(notice);
+        }
     }
 
     #[doc(hidden)]

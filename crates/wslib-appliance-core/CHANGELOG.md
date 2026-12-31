@@ -17,23 +17,11 @@
   to a callback that `Chassis::new` and `daemon` now require as their last
   argument. `Display` says what happened, `source()` is the typed cause and
   `severity()` how serious it is. An app that logged through this crate must
-  log them itself, or a failed request is silent:
-
-  ```rust
-  fn log_notice(notice: Notice) {
-      let cause = notice
-          .source()
-          .map(|cause| wslib_telemetry::foreign_error(&wslib_error::Chain::new(cause)));
-      match notice.severity() {
-          Severity::Error => tracing::error!(cause, "{notice}"),
-          Severity::Warning => tracing::warn!(cause, "{notice}"),
-          Severity::Info => tracing::info!(cause, "{notice}"),
-      }
-  }
-  ```
-
-  Those lines carry the app's own target, not `wslib_appliance_core`. The
-  callback must not block or panic. It may emit an `audit` event.
+  log them itself, or a failed request is silent. `Notice`'s docs
+  (`src/notice.rs`) have the function to paste, `log_told`, which logs a
+  `SweepEvent`, a `ConfigWarning` and a `ScheduleEvent` too. Those lines carry
+  the app's own target, not `wslib_appliance_core`. The callback must not block
+  or panic. It may emit an `audit` event.
 - **Breaking:** `ApiError::internal` and `unavailable` take the cause by value
   and keep it typed, behind `source()`. `ApiError::Internal` and `Unavailable`
   no longer have `context` and `because`. `Debug` withholds the cause.
@@ -51,13 +39,18 @@
 - New notices for what was silent: an account lookup that panicked, a failure
   on the hooks socket that a mounted route answered, and a socket that cannot
   accept, which only axum logged. The connections closed at the grace period
-  are counted, and a registered task still running at the grace no longer
-  hides another's panic.
-- Gone without a replacement: each listener's "listening" line, "signed in"
-  (the audit log has it), the count of roots read and of rows swept, a sweep
-  held for the clock, and a peer the hooks socket hung up on. A database file
-  that could not be restricted is on `Store::unrestricted`, which the app now
-  checks itself.
+  are counted. Both name the listener by its `ListenerAddress`, a TCP address
+  or the path of a socket or pipe. A registered task still running at the
+  grace no longer hides another's panic.
+- Each listener's "listening" line is `Notice::Listening`, told once it is
+  bound and before it accepts: its `ListenerAddress` with the port the OS
+  picked, a Unix socket's group id and mode (`SocketAccess`), and a control
+  endpoint's role ceiling. The console's uid, the ingress peers and a pipe's
+  owner and ACEs are no longer told.
+- Gone without a replacement: "signed in" (the audit log has it), the count of
+  roots read and of rows swept, a sweep held for the clock, and a peer the
+  hooks socket hung up on. A database file that could not be restricted is on
+  `Store::unrestricted`, which the app now checks itself.
 - `audit!(warn: &app, &who, "refused a restart")` writes a refusal's row, at
   `WARN`.
 - `backend::prove_password` takes the `ApplianceState` in place of the

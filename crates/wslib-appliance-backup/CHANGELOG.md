@@ -11,7 +11,8 @@
   failure to rotate, a change made to the backups' directory's mode, and a
   check of the schedule that failed. `Display` says what happened, `source()`
   is the typed cause and `severity()` how serious it is; a failed backup's is
-  a `ScheduleError`. What the schedule's screen shows is as before.
+  a `ScheduleError`. The function in the docs of wslib-appliance-core's
+  `Notice` logs one. What the schedule's screen shows is as before.
 
 ## 0.5.0
 

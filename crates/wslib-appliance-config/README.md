@@ -17,16 +17,23 @@ struct Cli {
     serving: ServingArgs,
 }
 
-let cli = Cli::parse();
-let (boot, warnings) = Resolver::new("widget", "WIDGET")
-    .serving(&cli.serving)
-    .resolve(&cli.appliance);
-warnings.iter().for_each(log_warning);
-let db = open(&boot?.db);
+fn main() -> Result<(), wslib_appliance_config::ConfigError> {
+    let cli = Cli::parse();
+    let (boot, warnings) = Resolver::new("widget", "WIDGET")
+        .serving(&cli.serving)
+        .resolve(&cli.appliance);
+    for warning in &warnings {
+        log_told(warning.severity(), warning);
+    }
+    println!("the database is {}", boot?.db.display());
+    Ok(())
+}
 ```
 
 Nothing here logs. The warnings come back whether or not the settings
 resolved, each with a `severity()` and any cause behind `source()`.
+`log_told` is the app's own: the docs of wslib-appliance-core's `Notice` have
+it in full, and it logs everything the family has to tell.
 
 ## How a setting is settled
 

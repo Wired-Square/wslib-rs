@@ -31,7 +31,7 @@ use wslib_homeassistant::ingress::{self as ha, Caller, Peers};
 use crate::bounded::Tcp;
 use crate::control::serve_http1;
 use crate::extract::{Callers, Principal, ResolveCaller, Vouches};
-use crate::notice::Notices;
+use crate::notice::{ListenerAddress, Notices};
 use crate::state::ApplianceState;
 use crate::{ApiError, ServeError};
 
@@ -66,6 +66,11 @@ pub async fn serve_ingress(
     stop: CancellationToken,
     notices: Notices,
 ) -> Result<(), ServeError> {
+    let address = listener
+        .local_addr()
+        .map_err(|e| ServeError::Serving(Box::new(e)))?;
+    let notices = notices.at(ListenerAddress::Tcp(address));
+    notices.listening(None);
     let listener = Tcp {
         listener,
         notices: notices.clone(),

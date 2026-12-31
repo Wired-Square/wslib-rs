@@ -3,21 +3,22 @@
 //! may do what its endpoint's ceiling allows. Who may open an endpoint is its
 //! directory's group on macOS and the pipe's granted group on Windows.
 //!
-//! `log_notice` below is the function in [`Notice`]'s docs, which logs what the
-//! appliance has to tell.
+//! Nothing here logs. `log_told` below is the app's own: paste it from
+//! [`Notice`]'s docs, which have it in full.
 //!
 //! ```no_run
-//! # use wslib_appliance_service::{LocalBootstrap, LocalError, Service};
+//! # use wslib_appliance_service::{LocalBootstrap, LocalError, Notice, Service};
 //! # use wslib_appliance_types::Branding;
-//! # fn log_notice(_: wslib_appliance_service::Notice) {}
+//! # fn log_told(_: wslib_appliance_service::Severity, _: &(dyn std::error::Error + 'static)) {}
 //! fn main() -> std::process::ExitCode {
 //!     let _ = rustls::crypto::ring::default_provider().install_default();
 //!     let bootstrap = LocalBootstrap::macos("My Appliance", "myappliance");
-//!     wslib_appliance_service::daemon("myappliance", log_notice)
-//!         .run(|stop| async move {
+//!     let on_notice = |notice: Notice| log_told(notice.severity(), &notice);
+//!     wslib_appliance_service::daemon("myappliance", on_notice)
+//!         .run(move |stop| async move {
 //!             let logs = wslib_appliance_service::install_logs(&bootstrap.log_file, &["myappliance"])?;
 //!             let store = bootstrap.open_store(None).await?;
-//!             Service::new(store, Branding::unbranded(), "1.0.0 (abc1234)", logs, log_notice)
+//!             Service::new(store, Branding::unbranded(), "1.0.0 (abc1234)", logs, on_notice)
 //!                 .serve_local(&bootstrap, stop)
 //!                 .await?;
 //!             Ok::<_, LocalError>(())
@@ -61,8 +62,8 @@ use wslib_telemetry::Telemetry;
 
 pub use bootstrap::{LocalBootstrap, LocalEndpoint};
 pub use wslib_appliance_core::{
-    About, ApplianceState, CancellationToken, LocalMount, Logs, Mount, Notice, ServeError,
-    Severity, logs,
+    About, ApplianceState, CancellationToken, ListenerAddress, LocalMount, Logs, Mount, Notice,
+    ServeError, Severity, SocketAccess, logs,
 };
 
 /// The [`Daemon`] to run [`Service::serve_local`] under, whose grace outlasts
@@ -283,7 +284,22 @@ mod tests {
         )
         .api(axum::Router::new().route("/fail", failing))
         .task(async |_, _| panic!("boom"));
+        let endpoints = builder.bootstrap().endpoints.len();
         let harness = builder.serve(service).await;
+        let bound = told.take();
+        assert_eq!(bound.len(), endpoints);
+        for notice in &bound {
+            assert!(
+                matches!(
+                    notice,
+                    Notice::Listening {
+                        ceiling: Some(_),
+                        ..
+                    }
+                ),
+                "{notice:?}"
+            );
+        }
 
         let admin = wslib_appliance_types::Role::Admin;
         let answer = harness.get(admin, "/api/fail").send().await;

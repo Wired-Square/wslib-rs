@@ -53,7 +53,10 @@ impl Clock for () {
 #[non_exhaustive]
 pub enum SweepEvent {
     /// The window reaches past the earliest date there is.
-    #[error("the audit retention window {keep_audit:?} is too long; keeping the whole audit log")]
+    #[error(
+        "the audit retention window of {} s is too long; keeping the whole audit log",
+        keep_audit.as_secs()
+    )]
     WindowTooLong { keep_audit: Duration },
 
     /// The first round is a whole period from now.
@@ -869,6 +872,13 @@ mod tests {
                 ]
             ),
             "{events:?}"
+        );
+        assert_eq!(
+            events[0].to_string(),
+            format!(
+                "the audit retention window of {} s is too long; keeping the whole audit log",
+                u64::MAX
+            )
         );
     }
 

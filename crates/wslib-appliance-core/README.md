@@ -44,24 +44,15 @@ this crate supplies what its routes are written against.
 This crate logs nothing. The server and `daemon` each take a callback, called
 with a `Notice` for each thing that happens outside an answer: a request that
 failed and why, an audit row the store refused, a serving pair replaced, a
-registered task that panicked. An app that logs every one:
+registered task that panicked. An app that wants them in its log writes them
+there. `Notice`'s docs (`src/notice.rs`) have the function to paste,
+`log_told(severity, &told)`, which also logs a `SweepEvent`, a
+`ConfigWarning` and wslib-appliance-backup's `ScheduleEvent`.
 
-```rust
-fn log_notice(notice: Notice) {
-    let cause = notice
-        .source()
-        .map(|cause| wslib_telemetry::foreign_error(&wslib_error::Chain::new(cause)));
-    match notice.severity() {
-        Severity::Error => tracing::error!(cause, "{notice}"),
-        Severity::Warning => tracing::warn!(cause, "{notice}"),
-        Severity::Info => tracing::info!(cause, "{notice}"),
-    }
-}
-```
-
-A cause is raw. `foreign_error` strips the credentials of a URL in it; what a
-database driver writes may still quote a row. The callback must not block,
-and a panic in it unwinds into the task that raised the notice.
+A cause is raw. `foreign_error`, which `log_told` renders one with, strips the
+credentials of a URL in it; what a database driver writes may still quote a
+row. Never log a cause by its `Debug`. The callback must not block, and a
+panic in it unwinds into the task that raised the notice.
 
 ## Asking again
 

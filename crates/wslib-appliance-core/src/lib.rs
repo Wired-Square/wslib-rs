@@ -70,7 +70,7 @@ pub use feed::{feed, sse};
 pub use hooks::{BackupHooks, HookCaller, Notes};
 pub use ingress::{INGRESS_SOURCE, RequestBase};
 pub use logs::{Logs, logs};
-pub use notice::{BadFingerprint, Notice, OsTrustError, Severity};
+pub use notice::{BadFingerprint, ListenerAddress, Notice, OsTrustError, Severity, SocketAccess};
 pub use reached::{Reached, ServingPort};
 pub use reauth::{Proved, REAUTHENTICATION_WINDOW, reauthenticate};
 pub use retention::{Clock, SweepEvent, spawn_sweeper};
@@ -100,7 +100,7 @@ pub mod backend {
     pub use crate::ingress::gate as gate_ingress;
     pub use crate::ingress::serve_ingress;
     pub use crate::logs::{close_audit_queue, logs_writing_to};
-    pub use crate::notice::Notices;
+    pub use crate::notice::{ListenerNotices, Notices};
     pub use crate::reauth::prove_password;
     pub use crate::redact::{chain, foreign};
     pub use crate::routes::logs::LogsRung;

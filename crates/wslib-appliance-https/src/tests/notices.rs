@@ -49,6 +49,22 @@ async fn sign_in(app: &Harness, password: &str) -> Answer {
 }
 
 #[tokio::test]
+async fn an_apps_own_callback_hears_what_the_harness_keeps() {
+    let (tell, heard) = std::sync::mpsc::channel();
+    let app = Harness::builder()
+        .on_notice(move |notice| drop(tell.send(notice.to_string())))
+        .build()
+        .await;
+    app.signed_in("member", Role::Viewer).await;
+    app.notices();
+    heard.try_iter().for_each(drop);
+
+    sign_in(&app, &"x".repeat(MAX_PASSWORD_BYTES + 1)).await;
+    let kept = told(&app, Severity::Warning).to_string();
+    assert_eq!(heard.try_iter().filter(|said| *said == kept).count(), 1);
+}
+
+#[tokio::test]
 async fn a_password_that_cannot_verify_is_told_at_sign_in_and_as_proof() {
     let app = Harness::new().await;
     let token = app.signed_in("member", Role::Viewer).await;

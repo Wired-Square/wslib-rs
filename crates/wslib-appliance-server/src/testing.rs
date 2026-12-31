@@ -76,6 +76,7 @@ pub struct HarnessBuilder {
     front: Front,
     console_apps: Vec<ConsoleApp>,
     logs: Logs,
+    on_notice: Box<dyn Fn(&crate::Notice) + Send + Sync>,
 }
 
 #[derive(Clone)]
@@ -127,6 +128,14 @@ impl HarnessBuilder {
     /// harness captures none, and a product's `audit` event is no row.
     pub fn logs(mut self, crates: &[&str]) -> Self {
         self.logs = crate::logs(crates);
+        self
+    }
+
+    /// Call `callback` with every [`Notice`](crate::Notice), as it is told and
+    /// so inside the request that raised it; [`Harness::notices`] still answers
+    /// them. A second call replaces the first.
+    pub fn on_notice(mut self, callback: impl Fn(&crate::Notice) + Send + Sync + 'static) -> Self {
+        self.on_notice = Box::new(callback);
         self
     }
 
@@ -233,7 +242,7 @@ impl HarnessBuilder {
             harness_branding(self.app_name),
             Harness::VERSION,
             self.logs,
-            told.callback(),
+            told.callback_after(self.on_notice),
         );
         if let Some((bytes, content_type)) = self.logo {
             server = server.logo(Bytes::from_static(bytes), content_type);
@@ -312,6 +321,7 @@ impl Harness {
             front: Front::Console,
             console_apps: Vec::new(),
             logs: crate::logs(&[]),
+            on_notice: Box::new(|_| ()),
         }
     }
 
@@ -326,7 +336,7 @@ impl Harness {
             path.clone(),
             console_uid,
             self.stop.token().clone(),
-            self.told.notices(),
+            backend::notices(&self.state).clone(),
         ));
         bound(&path).await;
         path
@@ -341,7 +351,7 @@ impl Harness {
             path.clone(),
             console_uid,
             self.stop.token().clone(),
-            self.told.notices(),
+            backend::notices(&self.state).clone(),
         ));
         bound(&path).await;
         path

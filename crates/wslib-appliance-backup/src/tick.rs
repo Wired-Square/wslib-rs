@@ -33,7 +33,7 @@ pub enum ScheduleEvent {
     #[error("the scheduled backup failed")]
     Failed(#[source] ScheduleError),
 
-    #[error("rotated older backups out: {files:?}")]
+    #[error("rotated out {}", files.join(", "))]
     Rotated { files: Vec<String> },
 
     /// The new backup is written all the same.

@@ -22,7 +22,9 @@ use axum::Router;
 use tokio_util::sync::CancellationToken;
 use wslib_appliance_types::Role;
 
-use crate::notice::{Notice, Notices};
+#[cfg(unix)]
+use crate::notice::ListenerAddress;
+use crate::notice::{ListenerNotices, Notice, Notices};
 
 /// How long an in-flight request has to finish once shutdown starts; it must
 /// stay inside the service manager's own stop deadline or the process is killed.
@@ -389,10 +391,14 @@ async fn serve_endpoint(
     ControlEndpoint { path, ceiling }: ControlEndpoint,
     stop: CancellationToken,
 ) -> Result<(), ServeError> {
-    let notices = router.notices.clone();
-    let (listener, _unlink) = bind_socket(&path, &notices)?;
-    let peers = socket::Peers { listener, notices };
-    serve_bounded(peers, router, ceiling, stop).await
+    let (listener, _unlink) = bind_socket(&path, &router.notices)?;
+    let notices = router.notices.at(ListenerAddress::Local(path.clone()));
+    notices.listening(Some(ceiling));
+    let peers = socket::Peers {
+        listener,
+        notices: notices.clone(),
+    };
+    serve_bounded(peers, router, ceiling, stop, &notices).await
 }
 
 #[cfg(unix)]
@@ -425,19 +431,20 @@ pub(crate) fn bind_socket<'a>(
 /// [`HEADER_READ_TIMEOUT`], until `stop` and the grace after it.
 async fn serve_bounded<L>(
     listener: L,
-    ControlRouter { router, notices }: ControlRouter,
+    router: ControlRouter,
     ceiling: Role,
     stop: CancellationToken,
+    notices: &ListenerNotices,
 ) -> Result<(), ServeError>
 where
     L: axum::serve::Listener<Addr = Option<peer::Key>>,
 {
     serve_http1::<L, peer::PeerCredentials>(
         listener,
-        with_local_authority(router, ceiling, notices.clone()),
+        with_local_authority(router.router, ceiling, router.notices),
         HEADER_READ_TIMEOUT,
         stop,
-        &notices,
+        notices,
     )
     .await
 }
@@ -452,7 +459,7 @@ pub(crate) async fn serve_http1<L, C>(
     router: Router,
     head: Duration,
     stop: CancellationToken,
-    notices: &Notices,
+    notices: &ListenerNotices,
 ) -> Result<(), ServeError>
 where
     L: axum::serve::Listener,
@@ -805,6 +812,82 @@ mod tests {
         ));
         until_bound(socket).await;
         (stop, serving)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn each_control_endpoint_that_binds_is_told_with_its_access_and_ceiling() {
+        #[cfg(target_os = "macos")]
+        use std::os::unix::fs::MetadataExt;
+
+        let told = Told::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("viewer.sock");
+        let router = ControlRouter::new(Router::new(), told.notices());
+        let endpoints = vec![
+            ControlEndpoint::new(&path, Role::Viewer),
+            ControlEndpoint::new(dir.path().join("missing/admin.sock"), Role::Admin),
+        ];
+        let served = serve_control(router, endpoints, CancellationToken::new()).await;
+        assert!(served.is_err(), "{served:?}");
+
+        let told = told.take();
+        let [
+            Notice::Listening {
+                listener,
+                access: Some(access),
+                ceiling: Some(Role::Viewer),
+            },
+        ] = &told[..]
+        else {
+            panic!("{told:?}");
+        };
+        assert_eq!(*listener, ListenerAddress::Local(path.clone()));
+        #[cfg(target_os = "macos")]
+        assert_eq!(access.gid, std::fs::metadata(dir.path()).unwrap().gid());
+        assert_eq!(access.mode, 0o660);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_connection_a_control_socket_closes_at_the_grace_is_told_with_its_path() {
+        use tokio::io::AsyncWriteExt;
+
+        let told = Told::default();
+        let reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let reaching = reached.clone();
+        let stall = axum::routing::get(async move || {
+            reaching.notify_one();
+            std::future::pending::<()>().await
+        });
+        let router = ControlRouter::new(Router::new().route("/stall", stall), told.notices());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let (stop, serving) = serving_one(router, &path).await;
+        let mut peer = tokio::net::UnixStream::connect(&path).await.unwrap();
+        peer.write_all(b"GET /stall HTTP/1.1\r\nHost: box\r\n\r\n")
+            .await
+            .unwrap();
+        reached.notified().await;
+        tokio::time::pause();
+        stop.cancel();
+        serving.await.expect("did not panic").expect("served");
+
+        let told = told.take();
+        assert!(
+            matches!(
+                &told[..],
+                [
+                    Notice::Listening { .. },
+                    Notice::OpenAtGrace {
+                        listener: ListenerAddress::Local(at),
+                        connections: 1,
+                        grace: GRACE,
+                    }
+                ] if *at == path
+            ),
+            "{told:?}"
+        );
     }
 
     #[cfg(unix)]

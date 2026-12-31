@@ -25,7 +25,7 @@ use tokio::time::Sleep;
 use tokio_util::sync::CancellationToken;
 use wslib_http_server::AcceptError;
 
-use crate::notice::{Notice, Notices};
+use crate::notice::ListenerNotices;
 
 /// Hold a connection's http/1.1 request head, and the wait for its next one, to
 /// `head`. **A hyper timeout without a timer panics the connection task**, so
@@ -46,7 +46,7 @@ pub async fn until_stopped<A: Address>(
     handle: Handle<A>,
     stop: CancellationToken,
     grace: Duration,
-    notices: &Notices,
+    notices: &ListenerNotices,
 ) -> io::Result<()> {
     tokio::pin!(serving);
     tokio::select! {
@@ -60,7 +60,7 @@ pub async fn until_stopped<A: Address>(
     }
     let connections = handle.connection_count();
     handle.shutdown();
-    notices.tell(Notice::OpenAtGrace { connections, grace });
+    notices.open_at_grace(connections, grace);
     Ok(())
 }
 
@@ -69,7 +69,7 @@ const BACKOFF: Duration = Duration::from_secs(1);
 /// The next connection `poll` accepts, waiting [`BACKOFF`] after a failure that
 /// is the listener's, such as running out of descriptors, not the peer's.
 pub async fn accepted<T>(
-    notices: &Notices,
+    notices: &ListenerNotices,
     mut poll: impl FnMut(&mut Context<'_>) -> Poll<io::Result<T>>,
 ) -> T {
     use io::ErrorKind::{ConnectionAborted, ConnectionRefused, ConnectionReset};
@@ -82,7 +82,7 @@ pub async fn accepted<T>(
                     ConnectionRefused | ConnectionAborted | ConnectionReset
                 ) => {}
             Err(e) => {
-                notices.tell(Notice::Accept(AcceptError::Accept(e)));
+                notices.not_accepted(AcceptError::Accept(e));
                 tokio::time::sleep(BACKOFF).await;
             }
         }
@@ -92,7 +92,7 @@ pub async fn accepted<T>(
 /// A TCP listener that tells the app when it cannot accept.
 pub struct Tcp {
     pub listener: TcpListener,
-    pub notices: Notices,
+    pub notices: ListenerNotices,
 }
 
 impl Listener for Tcp {
@@ -366,8 +366,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Permitted<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Severity;
     use crate::testing::Told;
+    use crate::{ListenerAddress, Notice, Severity};
     use std::net::Ipv4Addr;
 
     async fn holding_one() -> BoundedListener<TcpListener> {
@@ -481,7 +481,8 @@ mod tests {
         ]
         .into_iter();
         let began = tokio::time::Instant::now();
-        let connection = accepted(&told.notices(), |_| {
+        let socket = ListenerAddress::Local("/run/box/control.sock".into());
+        let connection = accepted(&told.notices().at(socket.clone()), |_| {
             Poll::Ready(failures.next().map_or(Ok("a peer"), Err))
         })
         .await;
@@ -489,11 +490,17 @@ mod tests {
         assert_eq!(connection, "a peer");
         assert_eq!(began.elapsed(), BACKOFF);
         let told = told.take();
-        let [notice @ Notice::Accept(AcceptError::Accept(_))] = &told[..] else {
+        let [
+            notice @ Notice::Accept {
+                listener,
+                source: AcceptError::Accept(source),
+            },
+        ] = &told[..]
+        else {
             panic!("{told:?}");
         };
+        assert_eq!(*listener, socket);
         assert_eq!(notice.severity(), Severity::Error);
-        let source = std::error::Error::source(notice).expect("a cause");
         assert_eq!(source.to_string(), "no descriptors");
     }
 
@@ -511,7 +518,8 @@ mod tests {
             axum::Router::new().route("/stalled", axum::routing::get(std::future::pending::<()>));
         let stop = CancellationToken::new();
         let serving = tokio::spawn({
-            let (stop, notices) = (stop.clone(), told.notices());
+            let notices = told.notices().at(ListenerAddress::Tcp(local));
+            let stop = stop.clone();
             let serving = server.serve(stalls.into_make_service());
             async move { until_stopped(serving, handle, stop, BRIEF, &notices).await }
         });
@@ -539,9 +547,10 @@ mod tests {
             matches!(
                 &told[..],
                 [Notice::OpenAtGrace {
+                    listener: ListenerAddress::Tcp(address),
                     connections: 1,
                     grace: BRIEF
-                }]
+                }] if *address == local
             ),
             "{told:?}"
         );

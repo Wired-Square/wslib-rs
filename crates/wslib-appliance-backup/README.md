@@ -20,7 +20,8 @@ writes them.
 - **`run_schedule`** takes a sealed backup into `<state_dir>/backups` at the
   interval an administrator sets, under a passphrase of its own. It logs
   nothing: its callback is handed a `ScheduleEvent` for each backup taken,
-  failed or rotated out. Log one as `Notice`'s docs show.
+  failed or rotated out. `log_told` below, which logs one, is the function in
+  the docs of wslib-appliance-core's `Notice`.
 
 ```rust
 impl Sections for MySections {
@@ -51,7 +52,9 @@ impl Sections for MySections {
 let backups = LocalBackups::new(NAME, version, &bootstrap.state_dir, MySections);
 let service = service
     .local_api(backups.routes())
-    .task(move |app, stop| backups.run_schedule(app, stop, log_schedule_event));
+    .task(move |app, stop| {
+        backups.run_schedule(app, stop, |event| log_told(event.severity(), &event))
+    });
 ```
 
 - **`names`** lists every section `capture` may put and `restore` reads, a

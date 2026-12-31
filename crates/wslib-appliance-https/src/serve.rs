@@ -13,11 +13,13 @@ use axum::Router;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use wslib_appliance_config::Bootstrap;
-use wslib_appliance_core::backend::{self, ControlEndpoint, Notices, serve_control};
-use wslib_appliance_core::{ApplianceState, ControlRouter, Notice};
+use wslib_appliance_core::backend::{
+    self, ControlEndpoint, ListenerNotices, Notices, serve_control,
+};
+use wslib_appliance_core::{ApplianceState, ControlRouter, ListenerAddress, Notice};
 use wslib_appliance_store::Store;
 use wslib_appliance_types::Role;
-use wslib_http_server::{Bounds, Listener, Served, Tls};
+use wslib_http_server::{Bounds, Listener, Tls};
 
 use crate::ServeError;
 
@@ -99,11 +101,11 @@ pub(crate) async fn serve_tls(
     notices: Notices,
     stop: CancellationToken,
 ) -> Result<(), ServeError> {
-    let listener = listening(address, Bounds::SERVING, &notices).await?;
+    let (listener, notices) = listening(address, Bounds::SERVING, &notices).await?;
     port.0.send_replace(listener.local_addr().port());
     wslib_http_server::serve_https(listener, router, tls, stop.cancelled_owned())
         .await
-        .map(|served| tell_served(&notices, served, Bounds::SERVING))
+        .map(|served| notices.open_at_grace(served.open_at_grace, Bounds::SERVING.grace))
         .map_err(serving_failed)
 }
 
@@ -118,10 +120,10 @@ async fn serve_redirect(
     let Some(address) = address else {
         return Ok(());
     };
-    let listener = listening(address, Bounds::REDIRECT, notices).await?;
+    let (listener, notices) = listening(address, Bounds::REDIRECT, notices).await?;
     wslib_http_server::serve_redirect(listener, https_port, stop.cancelled_owned())
         .await
-        .map(|served| tell_served(notices, served, Bounds::REDIRECT))
+        .map(|served| notices.open_at_grace(served.open_at_grace, Bounds::REDIRECT.grace))
         .map_err(serving_failed)
 }
 
@@ -129,22 +131,18 @@ async fn listening(
     address: SocketAddr,
     bounds: Bounds,
     notices: &Notices,
-) -> Result<Listener, ServeError> {
-    let notices = notices.clone();
-    Listener::bind(address, bounds)
+) -> Result<(Listener, ListenerNotices), ServeError> {
+    let listener = Listener::bind(address, bounds)
         .await
-        .map(|listener| listener.on_accept_error(move |e| notices.tell(Notice::Accept(e))))
         .map_err(|source| ServeError::Bind {
             address: address.to_string(),
             source,
-        })
-}
-
-fn tell_served(notices: &Notices, served: Served, Bounds { grace, .. }: Bounds) {
-    let connections = served.open_at_grace;
-    if connections > 0 {
-        notices.tell(Notice::OpenAtGrace { connections, grace });
-    }
+        })?;
+    let notices = notices.at(ListenerAddress::Tcp(listener.local_addr()));
+    notices.listening(None);
+    let telling = notices.clone();
+    let listener = listener.on_accept_error(move |e| telling.not_accepted(e));
+    Ok((listener, notices))
 }
 
 /// A port an earlier release's Settings moved the listener to, if not the
@@ -221,11 +219,17 @@ mod tests {
         tokio::time::pause();
         stop.cancel();
         serving.await.expect("joins").expect("serves");
-        tell_served(&told.notices(), Served::default(), Bounds::SERVING);
+        let listener = ListenerAddress::Tcp(address);
+        let clean = told.notices().at(listener.clone());
+        clean.open_at_grace(0, Bounds::SERVING.grace);
 
         let told = told.take();
         let [
+            Notice::Listening {
+                listener: bound, ..
+            },
             notice @ Notice::OpenAtGrace {
+                listener: at,
                 connections: 1,
                 grace,
             },
@@ -233,8 +237,41 @@ mod tests {
         else {
             panic!("{told:?}");
         };
+        assert_eq!((bound, at), (&listener, &listener));
         assert_eq!(*grace, Bounds::SERVING.grace);
         assert_eq!(notice.severity(), Severity::Warning);
+    }
+
+    #[tokio::test]
+    async fn the_redirect_is_told_with_its_bound_port_and_a_port_taken_is_not() {
+        let told = Told::default();
+        let redirect = async |port: u16| {
+            let stop = CancellationToken::new();
+            stop.cancel();
+            let address = Some((Ipv4Addr::LOCALHOST, port).into());
+            let https = HttpsPort::new(8443).0.subscribe();
+            let served = serve_redirect(address, https, &told.notices(), stop).await;
+            (served, told.take())
+        };
+        let (served, bound) = redirect(0).await;
+        served.expect("serves");
+        assert!(
+            matches!(
+                &bound[..],
+                [Notice::Listening {
+                    listener: ListenerAddress::Tcp(address),
+                    access: None,
+                    ceiling: None,
+                }] if address.port() != 0
+            ),
+            "{bound:?}"
+        );
+
+        let holder = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("binds");
+        let taken = holder.local_addr().expect("an address").port();
+        let (served, told) = redirect(taken).await;
+        assert!(matches!(served, Err(ServeError::Bind { .. })), "{served:?}");
+        assert!(told.is_empty(), "{told:?}");
     }
 
     /// Its control socket's parent is a file (on Windows, not a pipe name).
@@ -408,6 +445,22 @@ mod tests {
             told.iter()
                 .any(|notice| matches!(notice, crate::Notice::PairMinted { .. })),
             "a pair made before the server is built is told too: {told:?}"
+        );
+        let listening = told.iter().filter_map(|notice| match notice {
+            Notice::Listening {
+                listener, ceiling, ..
+            } => Some((listener, *ceiling)),
+            _ => None,
+        });
+        assert!(
+            matches!(
+                &listening.collect::<Vec<_>>()[..],
+                [
+                    (ListenerAddress::Tcp(https), None),
+                    (ListenerAddress::Local(control), Some(Role::Admin)),
+                ] if https.port() != 0 && *control == socket
+            ),
+            "{told:?}"
         );
         let moved = told.iter().find(|notice| {
             matches!(

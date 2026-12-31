@@ -1,6 +1,6 @@
 [package]
 name = "wslib-http-error"
-version = "0.2.0"
+version = "0.2.1"
 description = "One error body on the wire for every HTTP API, and the axum error that answers it."
 readme = "README.md"
 edition.workspace = true

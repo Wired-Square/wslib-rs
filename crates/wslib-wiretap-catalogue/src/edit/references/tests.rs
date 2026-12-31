@@ -358,32 +358,165 @@ fn a_name_that_is_gone_can_be_added_again_but_not_given_to_another_signal() {
         "signal": { "name": "B", "startBit": 32, "bitLength": 16 }
     });
     assert_eq!(device(&apply(&gone, &[added])), device(FILE));
-    let reason = "[device] refers to a signal 'B' of frame 'out', and this would make that a different signal; use another name, or change [device] first";
-    assert_eq!(refused(&gone, &set_signal(OUT, 0, "B", 0)), reason);
-
-    let moved = json!([{ "name": "B", "start_bit": 0, "bit_length": 16 }]);
-    let whole = json!({ "op": "SetTable", "path": OUT, "value": { "signals": moved } });
-    assert_eq!(refused(FILE, &whole), reason);
+    assert_eq!(
+        refused(&gone, &set_signal(OUT, 0, "B", 0)),
+        "[device] refers to a signal 'B' of frame 'out', which no signal was called; to rename 'A' to that, point [device] at 'A' first, and the reference follows"
+    );
 
     let deleted = apply(FILE, &[json!({ "op": "DeleteAtPath", "path": OUT })]);
     let rename = json!({
         "op": "RenameKey", "parentPath": ["frame", "modbus"], "old": "other", "new": "out"
     });
-    assert!(refused(&deleted, &rename).contains("of frame 'out'"));
+    assert_eq!(
+        refused(&deleted, &rename),
+        "[device] refers to a frame 'out', which no frame was called; to rename 'other' to that, point [device] at 'other' first, and the reference follows"
+    );
 }
 
 #[test]
-fn two_names_swapped_in_one_whole_rewrite_are_followed_by_their_bits() {
-    let swap =
-        json!({ "op": "SetTable", "path": OUT, "value": { "signals": signals(["B", "A"]) } });
-    let after = device(&apply(FILE, &[swap]));
-    assert_eq!(after["identify"]["signal"], "B");
-    assert_eq!(after["capability"]["rated"]["signal"], "A");
-    let reordered = json!({ "op": "SetTable", "path": OUT, "value": { "signals": [
-        { "name": "B", "start_bit": 16, "bit_length": 16 },
-        { "name": "A", "start_bit": 0, "bit_length": 16 },
-    ] } });
-    stays(&[reordered]);
+fn a_rename_to_what_the_device_says_works_once_it_says_the_present_name() {
+    let file = r#"[device.identify]
+frame = "status"
+signal = "Mode"
+
+[device.model]
+S = { identify = "Small" }
+
+[frame.modbus.stat]
+register_number = 1
+signals = [{ name = "Mod", start_bit = 0, bit_length = 16, format = "enum", enum = { 1 = "Smal" } }]
+"#;
+    let point = |frame: &str, signal: &str| json!({ "op": "SetDeviceIdentify", "identify": { "frame": frame, "signal": signal } });
+    let frame = json!({
+        "op": "RenameKey", "parentPath": ["frame", "modbus"], "old": "stat", "new": "status"
+    });
+    let signal = |name: &str, label: &str| {
+        json!({
+            "op": "UpsertSignal", "ownerPath": ["frame", "modbus", "status"], "index": 0,
+            "signal": {
+                "name": name, "startBit": 0, "bitLength": 16, "format": "enum",
+                "enum": { "1": label }
+            }
+        })
+    };
+
+    let named = file.replace("name = \"Mod\"", "name = \"Mode\"");
+    assert!(refused(&named, &frame).contains("point [device] at 'stat' first"));
+    let named = apply(&named, &[point("stat", "Mode"), frame]);
+    assert_eq!(device(&named)["identify"]["frame"], "status");
+
+    let labelled = signal("Mode", "Small");
+    assert_eq!(
+        refused(&named, &labelled),
+        "[device] uses the label 'Small' of signal 'Mode' of frame 'status', which no number had; to rename 'Smal' to that, point [device] at 'Smal' first, and the reference follows"
+    );
+    let present = json!({ "op": "SetDeviceModel", "name": "S", "model": { "identify": "Smal" } });
+    let labelled = apply(&named, &[present, labelled]);
+    assert_eq!(validate(&labelled).len(), 1, "only the missing [meta]");
+    assert_eq!(device(&labelled), device(file));
+
+    let misnamed = labelled.replace("name = \"Mode\"", "name = \"Mod\"");
+    let renamed = signal("Mode", "Small");
+    assert!(refused(&misnamed, &renamed).contains("point [device] at 'Mod' first"));
+    let renamed = apply(&misnamed, &[point("status", "Mod"), renamed]);
+    assert_eq!(renamed, labelled);
+}
+
+/// A rewrite of all of a frame's signals, each a name and its first bit.
+fn rewrite(signals: &[(&str, u32)]) -> Json {
+    let signals: Vec<_> = signals
+        .iter()
+        .map(|(name, bit)| json!({ "name": name, "start_bit": bit, "bit_length": 16, "writable": true }))
+        .collect();
+    json!({ "op": "SetTable", "path": OUT, "value": { "signals": signals } })
+}
+
+#[test]
+fn a_whole_rewrite_that_may_have_moved_or_renamed_a_used_signal_is_refused() {
+    let overlaid = apply(
+        FILE,
+        &[json!({
+            "op": "UpsertSignal", "ownerPath": OUT,
+            "signal": { "name": "C", "startBit": 0, "bitLength": 16 }
+        })],
+    );
+    for (text, name, signals) in [
+        (FILE, "A", &[("N", 0), ("A", 16), ("B", 32), ("C", 48)][..]),
+        (FILE, "A", &[("N", 0), ("A", 48), ("B", 16)]),
+        (FILE, "A", &[("B", 0), ("A", 16)]),
+        (FILE, "A", &[("A", 16), ("B", 32)]),
+        (FILE, "A", &[("A", 8), ("B", 32)]),
+        (FILE, "B", &[("B", 0)]),
+        (&overlaid, "B", &[("A", 0), ("B", 0)]),
+        (&overlaid, "B", &[("A", 0), ("B", 0), ("D", 16)]),
+        (&overlaid, "B", &[("A", 0), ("C", 0), ("B", 0)]),
+    ] {
+        assert_eq!(
+            refused(text, &rewrite(signals)),
+            format!(
+                "it can't be told whether signal '{name}' of frame 'out' was moved or renamed, and [device] refers to it; change the signals one at a time"
+            ),
+            "{signals:?}"
+        );
+    }
+}
+
+#[test]
+fn a_signal_moved_alone_or_to_bits_nobody_had_keeps_its_references() {
+    stays(&[set_signal(OUT, 1, "B", 32), set_signal(OUT, 0, "A", 16)]);
+    stays(&[set_signal(OUT, 0, "A", 16), set_signal(OUT, 1, "B", 0)]);
+    stays(&[rewrite(&[("A", 32), ("B", 16)])]);
+    stays(&[rewrite(&[("A", 32), ("B", 48)])]);
+    stays(&[rewrite(&[("B", 16), ("A", 0)])]);
+}
+
+#[test]
+fn a_frames_own_signal_and_a_listed_one_are_not_the_same_by_name() {
+    let file = |keys: &str| {
+        format!(
+            "[device.identify]\nframe = \"out\"\nsignal = \"A\"\n[frame.modbus.out]\nregister_number = 100\nname = \"A\"\n{keys}"
+        )
+    };
+    let reason = "[device] refers to a signal 'A' of frame 'out', and this would make that a different signal; use another name, or change [device] first";
+    let listed = |name: &str, bit: u32| {
+        file(&format!(
+            "signals = [{{ name = \"{name}\", start_bit = {bit}, bit_length = 16 }}]\n"
+        ))
+    };
+    let remove = json!({
+        "op": "RemoveArrayItem", "arrayPath": ["frame", "modbus", "out", "signals"], "index": 0
+    });
+    for text in [listed("A", 16), listed("A", 0), listed("B", 16)] {
+        for op in [
+            remove.clone(),
+            rewrite(&[]),
+            json!({ "op": "DeleteAtPath", "path": ["frame", "modbus", "out", "signals"] }),
+        ] {
+            assert_eq!(refused(&text, &op), reason);
+        }
+    }
+
+    let add = |name: &str, bit: u32| {
+        json!({
+            "op": "UpsertSignal", "ownerPath": OUT,
+            "signal": { "name": name, "startBit": bit, "bitLength": 16 }
+        })
+    };
+    for op in [add("A", 16), rewrite(&[("A", 16)])] {
+        assert_eq!(refused(&file(""), &op), reason);
+    }
+    for (op, name) in [
+        (add("A", 0), "A"),
+        (add("Model", 0), "Model"),
+        (rewrite(&[("A", 0), ("B", 16)]), "A"),
+        (set_signal(OUT, 0, "A", 16), "A"),
+    ] {
+        assert_eq!(device(&apply(&file(""), &[op]))["identify"]["signal"], name);
+    }
+
+    let bare = file("").replace("name = \"A\"\n", "");
+    let named = json!({ "op": "SetTable", "path": OUT, "value": { "name": "A" } });
+    assert_eq!(device(&apply(&bare, &[named])), device(&bare));
 }
 
 #[test]
@@ -590,6 +723,19 @@ signals = [{ name = "Mode", start_bit = 0, bit_length = 16, format = "enum", enu
             }
         }
         assert_eq!(tried, 60);
+    }
+
+    #[test]
+    fn a_number_is_followed_where_its_old_label_goes_to_a_new_number() {
+        for op in relabels(
+            "out",
+            &mode(json!({ "0": "Auto", "2": "Other", "3": "Hold" })),
+        ) {
+            let after = apply(MODES, &[op]);
+            let wanted = MODES.replacen("\"Hold\" # still", "\"Other\" # still", 1);
+            assert_eq!(device_text(&after), device_text(&wanted));
+            assert_eq!(sent(&after), sent(MODES));
+        }
     }
 
     #[test]
@@ -1062,5 +1208,138 @@ signals = [{ name = "A", start_bit = 0, bit_length = 16, format = "enum", enum =
             ops
         });
         assert!(reached > 500, "{reached}");
+    }
+
+    const PLAIN: &str = r#"[device]
+identify = { frame = "id", signal = "Model" }
+model = { S = { identify = 1 } }
+
+[device.command.self_consume]
+step = [{ frame = "out", write = [{ signal = "A", value = 7 }] }]
+
+[device.command.preserve]
+step = [{ frame = "out", write = [{ signal = "B", value = 9 }] }]
+
+[frame.modbus.id]
+register_number = 1
+signals = [{ name = "Model", start_bit = 0, bit_length = 16 }]
+
+[frame.modbus.out]
+register_number = 100
+"#;
+    const NAMES: [&str; 3] = ["A", "B", "C"];
+    const BITS: [u32; 3] = [0, 16, 32];
+
+    /// The register each command writes, `None` where it is refused.
+    fn registers(text: &str) -> [Option<u32>; 2] {
+        let catalogue = Catalogue::parse(text).unwrap();
+        let device = catalogue.identify(&IdentifyValue::Number(1)).unwrap();
+        [CommandName::SelfConsume, CommandName::Preserve].map(|command| {
+            let sent = device.plan(command, &BTreeMap::new()).ok();
+            sent.map(|requests| requests[0].start.into())
+        })
+    }
+
+    fn occupants(text: &str) -> BTreeSet<(String, u32)> {
+        let signals = signals(text, "out").into_iter();
+        signals
+            .map(|s| (s.name.unwrap(), s.start_bit.unwrap()))
+            .collect()
+    }
+
+    /// A command keeps its register, or goes to one nobody had, or to a signal
+    /// added beside those that were there; or it is reported. The signal a
+    /// frame's own keys make was there all along if the edit uncovers it.
+    fn check_registers(before: &str, after: &str) {
+        let findings = validate(after);
+        let (mut old, new) = (occupants(before), occupants(after));
+        let only_id_lists_a_signal = after.matches("start_bit").count() == 1;
+        if only_id_lists_a_signal {
+            old.extend(new.clone());
+        }
+        let commands = ["self_consume", "preserve"].into_iter();
+        for ((command, was), is) in commands.zip(registers(before)).zip(registers(after)) {
+            let Some(register) = is else {
+                let field = format!("device.command.{command}");
+                assert!(
+                    findings.iter().any(|f| f.field.starts_with(&field)),
+                    "{command}\n{after}"
+                );
+                continue;
+            };
+            let mut there = old.iter().filter(|(_, bit)| 100 + bit / 16 == register);
+            let free = there.clone().next().is_none();
+            let added = was.is_none() && there.all(|signal| new.contains(signal));
+            assert!(
+                was == is || free || added,
+                "{command} went from {was:?} to {is:?}\n{before}\n{after}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rewrite_and_an_edit_of_shared_bits_or_an_own_signal_keep_the_register_or_say_so() {
+        let all: Vec<(&str, u32)> = NAMES
+            .into_iter()
+            .flat_map(|name| BITS.map(|bit| (name, bit)))
+            .collect();
+        let mut rewrites = vec![rewrite(&[])];
+        for (i, a) in all.iter().enumerate() {
+            rewrites.push(rewrite(&[*a]));
+            for (j, b) in all.iter().enumerate().skip(i + 1) {
+                rewrites.push(rewrite(&[*a, *b]));
+                rewrites.extend(all[j + 1..].iter().map(|c| rewrite(&[*a, *b, *c])));
+            }
+        }
+        let forms = |text: &str| -> Vec<Json> {
+            let mut ops = Vec::new();
+            for (index, signal) in signals(text, "out").iter().enumerate() {
+                let bit = signal.start_bit.unwrap();
+                ops.extend(NAMES.map(|name| form(Some(index), name, bit)));
+                ops.push(json!({
+                    "op": "RemoveArrayItem", "arrayPath": ["frame", "modbus", "out", "signals"],
+                    "index": index
+                }));
+            }
+            ops.extend(all.iter().map(|(name, bit)| form(None, name, *bit)));
+            ops
+        };
+        let own = format!("{PLAIN}name = \"A\"\nwritable = true\n");
+        let hidden = format!(
+            "{own}signals = [{{ name = \"A\", start_bit = 16, bit_length = 16, writable = true }}]\n"
+        );
+        let overlaid = apply(PLAIN, &[rewrite(&[("A", 0), ("C", 0), ("B", 16)])]);
+        for start in [overlaid, own, hidden] {
+            for rewrite_first in [true, false] {
+                let mut states = BTreeSet::from([start.clone()]);
+                for rewriting in [rewrite_first, !rewrite_first] {
+                    let mut next = BTreeSet::new();
+                    for before in &states {
+                        let ops = if rewriting {
+                            rewrites.clone()
+                        } else {
+                            forms(before)
+                        };
+                        for op in ops {
+                            let op: EditOp = serde_json::from_value(op).unwrap();
+                            if let Ok(after) = apply_edits(before, &[op])
+                                && !next.contains(&after)
+                            {
+                                check_registers(before, &after);
+                                next.insert(after);
+                            }
+                        }
+                    }
+                    states = next;
+                }
+            }
+        }
+    }
+
+    fn form(index: Option<usize>, name: &str, bit: u32) -> Json {
+        json!({
+            "op": "UpsertSignal", "ownerPath": OUT, "index": index,
+            "signal": { "name": name, "startBit": bit, "bitLength": 16, "writable": true }
+        })
     }
 }

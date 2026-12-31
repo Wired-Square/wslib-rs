@@ -73,14 +73,17 @@
   its references, and `validate` reports them.
 - The same ops update a step's `value` and a model's `identify` where a number
   of the signal's `enum` gets a new label, so a command sends the same number as
-  before. Where two labels swap, each step takes the label its number has now.
+  before. That holds where the old label is now on another number, as in a swap.
   A label whose number is gone from the `enum` is left alone.
 - An op is refused where it would make `[device]` mean another signal or number:
   one that puts a name or label `[device]` uses on a second signal or number, or
-  gives one that is gone to another that was already there. Each op is judged
-  alone, so an editor sends a swap of two labels as one op, and swaps two signal
-  names through a temporary one. A file that already has such a duplicate can
-  still be edited.
+  gives one it uses that nothing has to a signal, number or frame that was
+  already there. For that rename, point `[device]` at the present name first.
+  A rewrite of a whole frame that may have either moved a signal `[device]` uses
+  or renamed it is refused too: change its signals one at a time. Each op is
+  judged alone, so an editor sends a swap of two labels as one op, and swaps two
+  signal names through a temporary one. A file that already has such a duplicate
+  can still be edited.
 - `validate` reports a model whose `identify` is a label on two numbers, and
   `Catalogue::identify` refuses it with `IdentifyError::AmbiguousLabel`.
 - A message counts steps, solar inputs and `tried_on` entries from 1. A

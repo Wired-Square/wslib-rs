@@ -68,8 +68,8 @@ fn show(text: &str, bytes: &[u8]) -> Result<(), CatalogueError> {
   they model: one left unset is removed, and one they do not model is never
   touched. A renamed Modbus frame, signal or enum label takes `[device]`'s
   references to it along. An op that would make one mean another signal or
-  number is refused, so send a swap of two labels as one op, and swap two signal
-  names through a temporary one.
+  number, or may do so, is refused: send a swap of two labels as one op, swap two
+  signal names through a temporary one, and move or rename signals one at a time.
 - `mirror::MirrorTracker`: does a mirrored frame still agree with its source?
   Frames go in as `wslib_wiretap_protocol::FrameKey`, as a standard and an
   extended frame can share a number.

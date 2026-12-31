@@ -86,7 +86,8 @@ pub enum EditOp {
     },
     /// Upsert a `[frame.<protocol>.<key>]` table, preserving its existing
     /// `signals`/`mux`/`checksum` sub-tables. `rename_from` moves an existing
-    /// frame (carrying its sub-tables) before applying `value`. `initial_signals`
+    /// frame (carrying its sub-tables) before applying `value`, and is rejected
+    /// where `key` is another frame's. `initial_signals`
     /// are pushed only when the frame is newly created. CAN frame keys are kept
     /// numerically sorted.
     UpsertFrame {
@@ -136,7 +137,8 @@ pub enum EditOp {
     /// Rename `old`→`new` within the table at `parent_path` (carrying the child's
     /// body and comments), optionally applying `set_value` to the renamed child,
     /// re-sorting the parent numerically, and rewriting CAN `transmitter`
-    /// references. `error_if_exists` rejects a collision with an existing `new`.
+    /// references. `error_if_exists` rejects a collision with an existing `new`;
+    /// one between frames is always rejected.
     RenameKey {
         #[serde(alias = "parent_path")]
         parent_path: Vec<String>,
@@ -643,10 +645,14 @@ fn op_upsert_frame(
     let renamed = rename_from.map(norm).filter(|old| *old != newk);
     if let Some(old) = renamed {
         edit_table(navigate_create(doc, &section_path, true), |section| {
+            if section.contains_key(&newk) {
+                return Err(format!("frame '{newk}' already exists"));
+            }
             if let Some(item) = section.remove(old) {
                 section.insert(&newk, item);
             }
-        });
+            Ok(())
+        })?;
     }
 
     let frame_path = [section_path[0].clone(), proto.clone(), newk.clone()];
@@ -800,12 +806,13 @@ fn op_rename_key(
 ) -> Result<(), String> {
     let oldk = norm(old).to_string();
     let newk = norm(new).to_string();
+    let holds_frames = matches!(parent_path, [frame, _] if norm(frame) == "frame");
     edit_table(navigate_create(doc, parent_path, true), |parent| {
         if !parent.contains_key(&oldk) {
             return Err(format!("'{old}' not found"));
         }
         if oldk != newk {
-            if error_if_exists && parent.contains_key(&newk) {
+            if (error_if_exists || holds_frames) && parent.contains_key(&newk) {
                 return Err(format!("'{new}' already exists"));
             }
             if let Some(item) = parent.remove(&oldk) {

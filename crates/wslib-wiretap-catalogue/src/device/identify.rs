@@ -46,14 +46,15 @@ fn label(signal: &Signal, value: i64) -> Option<&str> {
 }
 
 /// Whether two identify values are one: whole numbers exactly, an enum's by
-/// name, text without its padding. Padding alone matches nothing.
-pub(super) fn matches(signal: &Signal, a: &IdentifyValue, b: &IdentifyValue) -> bool {
+/// name, text without its padding. Padding alone matches nothing. With no
+/// signal a number and a name are two.
+pub(super) fn matches(signal: Option<&Signal>, a: &IdentifyValue, b: &IdentifyValue) -> bool {
     use IdentifyValue::{Number, Text};
     match (a, b) {
         (Number(a), Number(b)) => a == b,
         (Text(a), Text(b)) => !unpadded(a).is_empty() && unpadded(a) == unpadded(b),
         (Number(number), Text(name)) | (Text(name), Number(number)) => {
-            label(signal, *number) == Some(name)
+            signal.and_then(|signal| label(signal, *number)) == Some(name)
         }
     }
 }
@@ -83,7 +84,7 @@ impl Catalogue {
             .models
             .iter()
             .filter(|(_, model)| {
-                (model.identify.as_ref()).is_some_and(|value| matches(signal, value, read))
+                (model.identify.as_ref()).is_some_and(|value| matches(Some(signal), value, read))
             })
             .map(|(name, _)| name.clone())
             .collect();

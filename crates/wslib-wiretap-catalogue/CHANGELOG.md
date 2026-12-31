@@ -10,9 +10,16 @@
 - Breaking: `UpsertSignal` owns `writable`, so a form that doesn't send it
   removes it from the file, as with `min` and `max`. It is written when true.
   `false` means the same as absent and isn't written.
+- Breaking: no op renames a frame onto another one's key. `SetFrame` and
+  `UpsertFrame` with `rename_from`, and `RenameKey` under `frame.<protocol>`,
+  return an error where the key is taken, in every protocol and whatever
+  `error_if_exists` says. They deleted the frame that was there.
 - Fix: a parsed Modbus `Signal` has the `min` and `max` the file gives it. It
   had neither, so a form that filled itself from it and saved with
-  `UpsertSignal` removed both from the file.
+  `UpsertSignal` removed both from the file. One that is not a finite number
+  is left out.
+- Fix: the signal a Modbus frame's own keys make has the `min`, `max`,
+  `confidence` and `precision` the frame gives.
 - Fix: a parsed Modbus `Signal` keeps its `notes`, `confidence` and
   `precision` where another signal in its frame has a layout that is skipped.
   All of them were dropped, and saving such a form removed the first two.
@@ -23,9 +30,14 @@
   read is left out and reported, and loses nothing else. A file without the
   section reads as it did.
 - A signal's `writable = true` is its author's claim that a command may write
-  it. No command writes a signal without it.
+  it. No command writes a signal without it. A Modbus signal whose `min` or
+  `max` is not a finite number is served without its `writable`, so a limit
+  that can't be read refuses a write rather than allowing any value.
 - `validate` reports what is wrong with a `[device]`. `device::notes` returns
   what is only unfinished or worth a look, which is no fault.
+- `validate` reports `[meta.modbus]`'s `byte_order` in a file with commands and
+  no `default_byte_order`. wslib-modbus doesn't read it, so it would poll in
+  one order while commands are written in another.
 - `device::COMMANDS` lists every command with a description and the `from`
   names it takes. `CommandName::ALL`, `FromName::ALL` and
   `CapabilityName::ALL` list the names; all four serialise.

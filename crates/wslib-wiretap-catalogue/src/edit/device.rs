@@ -27,7 +27,7 @@ pub struct DeviceFields {
 }
 
 /// One solar input, for [`super::EditOp::SetDeviceSolar`]: a battery's readings
-/// without `positive`, as solar flows one way.
+/// without `positive`, which the op removes, as solar flows one way.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
@@ -185,6 +185,7 @@ pub(super) fn set_solar(
             ("voltage", reference(&i.voltage)),
             ("current", reference(&i.current)),
             ("power", reference(&i.power)),
+            ("positive", Field::Absent),
         ]
     });
     set_listed(doc, "solar", index, record)

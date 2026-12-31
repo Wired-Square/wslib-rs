@@ -445,6 +445,21 @@ scale = 2
     }
 
     #[test]
+    fn saving_a_solar_input_removes_a_stray_direction() {
+        for text in [
+            headers(
+                "[[ device.solar ]]\npower = { frame = \"a\", signal = \"b\" }\npositive = \"charging\"\n",
+            ),
+            "[device]\nsolar = [{ power = { frame = \"a\", signal = \"b\" }, positive = \"charging\" }]\n".to_string(),
+        ] {
+            let input = json!({ "power": { "frame": "a", "signal": "b" } });
+            let saved = edit(&text, json!({ "op": "SetDeviceSolar", "index": 0, "input": input }));
+            assert!(!saved.contains("positive"), "{saved}");
+            assert_eq!(device(&saved).solar[0].power, device(&text).solar[0].power);
+        }
+    }
+
+    #[test]
     fn a_tried_on_entry_is_added_set_and_removed() {
         let added = edit(
             "",

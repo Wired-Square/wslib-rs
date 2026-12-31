@@ -18,6 +18,7 @@ use super::{
 use crate::model::{Catalogue, Frame, Protocol, RegisterType, Signal, SignalFormat};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ReferenceError {
     #[error("a reference needs a frame and a signal")]
     Incomplete,
@@ -604,6 +605,7 @@ fn encode(
 
 /// What a device can handle, in watts.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Capability<'a> {
     Watts(Decimal),
     /// Read from a signal. A reading outside `min` and `max` counts as not read.

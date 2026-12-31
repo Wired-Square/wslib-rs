@@ -164,13 +164,19 @@ impl Reader<'_> {
             (false, false) => self.find(path, "A write needs a value or a from"),
             _ => {}
         }
+        let signal = self.text(t, path, "signal");
+        let value = self.at(t, path, "value", "a number or an enum name", |v| match v {
+            Value::String(name) => Some(WriteValue::Name(name.clone())),
+            _ => number(v).map(WriteValue::Number),
+        });
+        let from = self.text(t, path, "from");
+        // With one half unreadable the other must not pass for the whole write.
+        let whole =
+            value.is_some() == t.contains_key("value") && from.is_some() == t.contains_key("from");
         CommandWrite {
-            signal: self.text(t, path, "signal"),
-            value: self.at(t, path, "value", "a number or an enum name", |v| match v {
-                Value::String(name) => Some(WriteValue::Name(name.clone())),
-                _ => number(v).map(WriteValue::Number),
-            }),
-            from: self.text(t, path, "from"),
+            signal,
+            value: value.filter(|_| whole),
+            from: from.filter(|_| whole),
         }
     }
 

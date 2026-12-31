@@ -9,7 +9,7 @@ use super::plan::join;
 use super::signal::{Source, Span, Target, find};
 use super::*;
 use crate::model::{Catalogue, Frame, Protocol, RegisterType, Signal, ValidationError};
-use crate::parse::get;
+use crate::parse::{endianness_at, get, is_unreadable_limit};
 use crate::validate::err;
 
 pub(crate) fn validate_device(root: &Value, text: &str, findings: &mut Vec<ValidationError>) {
@@ -158,7 +158,13 @@ fn writable_findings(root: &Value, findings: &mut Vec<ValidationError>) {
             .and_then(Value::as_str)
             .and_then(|t| t.parse::<RegisterType>().ok())
             .unwrap_or_default();
-        for (idx, signal) in modbus_signals(frame).iter().enumerate() {
+        let signals = modbus_signals(frame);
+        let own = signals.is_empty().then(|| (String::new(), frame));
+        let listed = signals.iter().enumerate();
+        for (at, signal) in listed
+            .map(|(idx, signal)| (format!(".signal[{idx}]"), signal))
+            .chain(own)
+        {
             let message = match get(signal, "writable") {
                 None | Some(Value::Boolean(false)) => continue,
                 Some(Value::Boolean(true)) if bank.is_writable() => continue,
@@ -167,10 +173,7 @@ fn writable_findings(root: &Value, findings: &mut Vec<ValidationError>) {
                 }
                 Some(_) => "writable must be true or false",
             };
-            findings.push(err(
-                format!("frame.modbus.{key}.signal[{idx}].writable"),
-                message,
-            ));
+            findings.push(err(format!("frame.modbus.{key}{at}.writable"), message));
         }
     }
 }
@@ -191,6 +194,9 @@ impl<'a> Check<'a> {
             self.command(name, command);
         }
         let commands = &self.device.commands;
+        if !commands.is_empty() {
+            self.byte_order();
+        }
         let needs_a_way_back = |name: &String| {
             !CommandName::parse(name)
                 .is_some_and(|n| n.is_de_rating() || n == CommandName::SelfConsume)
@@ -261,6 +267,43 @@ impl<'a> Check<'a> {
         }
     }
 
+    /// The table that gives a signal, by the rule of [`Self::signal_field`].
+    fn raw_signal(&self, frame: &Frame, signal: &Signal) -> Option<&'a Value> {
+        let name = signal.name.as_deref().unwrap_or_default();
+        let raw = modbus_frames(self.root)?.get(&frame.key)?;
+        Some(match self.raw_index(&frame.key, name) {
+            Some(idx) => &modbus_signals(raw)[idx],
+            None => raw,
+        })
+    }
+
+    fn unreadable_limits(&mut self, frame: &Frame, signal: &Signal) {
+        for key in ["min", "max"] {
+            if self
+                .raw_signal(frame, signal)
+                .is_some_and(|raw| is_unreadable_limit(raw, key))
+            {
+                let at = self.signal_field(frame, signal, &format!(".{key}"));
+                self.push(at, format!("{key} must be a number"));
+            }
+        }
+    }
+
+    /// wslib-modbus reads `default_byte_order` alone, so what it polls would be
+    /// in another order than what a command writes.
+    fn byte_order(&mut self) {
+        let Some(meta) = get(self.root, "meta").and_then(|m| get(m, "modbus")) else {
+            return;
+        };
+        if endianness_at(meta, "byte_order").is_some() && get(meta, "default_byte_order").is_none()
+        {
+            self.push(
+                "meta.modbus.byte_order",
+                "Use default_byte_order, as not every reader of the file knows byte_order",
+            );
+        }
+    }
+
     fn identify(&mut self) {
         let device = self.device;
         let signal = device
@@ -271,14 +314,14 @@ impl<'a> Check<'a> {
         let mut usable = false;
         let mut earlier: Vec<(&String, &IdentifyValue)> = Vec::new();
         for (name, model) in &device.models {
-            let (Some(signal), Some(value)) = (signal, &model.identify) else {
+            let Some(value) = &model.identify else {
                 continue;
             };
             let field = format!("device.model.{name}.identify");
-            if fits(signal, value) {
-                usable = true;
-            } else {
-                self.push(&field, "The identify signal can never read this value");
+            match signal.map(|signal| fits(signal, value)) {
+                Some(true) => usable = true,
+                Some(false) => self.push(&field, "The identify signal can never read this value"),
+                None => {}
             }
             match earlier.iter().find(|(_, v)| matches(signal, v, value)) {
                 Some((first, _)) => {
@@ -337,7 +380,9 @@ impl<'a> Check<'a> {
             let field = format!("device.capability.{name}");
             match source {
                 CapabilitySource::Signal(reference) => {
-                    self.reference(&field, reference);
+                    if let Some((frame, signal)) = self.reference(&field, reference) {
+                        self.unreadable_limits(frame, signal);
+                    }
                 }
                 CapabilitySource::Watts(_) if device.models.len() > 1 => {
                     self.push(field, "A number is only for a file with one model");
@@ -386,16 +431,7 @@ impl<'a> Check<'a> {
                 &mut ranges,
             );
         }
-        let uses = |from: FromName| {
-            let writes = command.steps.iter().flat_map(|s| &s.writes);
-            writes
-                .filter_map(|w| w.from.as_deref())
-                .any(|f| f == from.as_str())
-        };
-        if known == Some(CommandName::LimitOutput)
-            && uses(FromName::MaxOutputPower)
-            && uses(FromName::MaxOutputPercent)
-        {
+        if known == Some(CommandName::LimitOutput) && command.is_in_watts_and_percent() {
             self.push(
                 format!("device.command.{name}"),
                 "Use max_output_power or max_output_percent, not both",
@@ -430,6 +466,7 @@ impl<'a> Check<'a> {
                 let (_, signal) = find(self.catalogue, key, write.signal.as_deref())
                     .map_err(|e| self.bad_reference(&path, &e))
                     .ok()?;
+                self.unreadable_limits(frame, signal);
                 Target::new(self.catalogue, frame, signal)
                     .map_err(|e| self.refused(&path, frame, signal, &e))
                     .ok()
@@ -476,9 +513,22 @@ impl<'a> Check<'a> {
     /// the write.
     fn refused(&mut self, path: &str, frame: &Frame, signal: &Signal, error: &WriteError) {
         let on_signal = |key: &str| self.signal_field(frame, signal, key);
+        let marked = self
+            .raw_signal(frame, signal)
+            .and_then(|raw| get(raw, "writable"))
+            .and_then(Value::as_bool)
+            == Some(true);
         let field = match error {
-            // Reported on the signal's `writable`.
-            WriteError::ReadOnly(_) if signal.writable == Some(true) => return,
+            // Reported on the signal's `writable`, or on the limit that can't be read.
+            WriteError::ReadOnly(_) | WriteError::NotWritable if marked => return,
+            WriteError::NoMin | WriteError::NoMax => {
+                let key = if *error == WriteError::NoMin {
+                    ".min"
+                } else {
+                    ".max"
+                };
+                return self.missing(on_signal(key), error.to_string());
+            }
             WriteError::ReadOnly(_) | WriteError::NotWritable | WriteError::NotANumber => {
                 format!("{path}.signal")
             }
@@ -490,10 +540,8 @@ impl<'a> Check<'a> {
             | WriteError::DoesNotFit(_)
             | WriteError::OutOfRange(_) => format!("{path}.value"),
             WriteError::Inexact(key) => on_signal(&format!(".{key}")),
-            WriteError::MinAboveMax { .. } | WriteError::NoMin | WriteError::MinOffStep(_) => {
-                on_signal(".min")
-            }
-            WriteError::NoMax | WriteError::MaxOverPercent(_) => on_signal(".max"),
+            WriteError::MinAboveMax { .. } | WriteError::MinOffStep(_) => on_signal(".min"),
+            WriteError::MaxOverPercent(_) => on_signal(".max"),
             WriteError::Unit { .. } => on_signal(".unit"),
             _ => format!("{path}.from"),
         };

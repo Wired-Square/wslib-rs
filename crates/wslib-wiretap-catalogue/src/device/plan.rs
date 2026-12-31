@@ -33,6 +33,8 @@ pub enum PlanError {
     NoCommand(CommandName),
     #[error("{0} has no steps")]
     NoSteps(CommandName),
+    #[error("{0} uses both max_output_power and max_output_percent")]
+    WattsAndPercent(CommandName),
     #[error("{command} can't be sent: step {step} is refused")]
     Step {
         command: CommandName,
@@ -197,6 +199,16 @@ fn refused(signal: &str, reason: WriteError) -> StepError {
     })
 }
 
+impl DeviceCommand {
+    pub(super) fn is_in_watts_and_percent(&self) -> bool {
+        let uses = |from: FromName| {
+            let mut writes = self.steps.iter().flat_map(|s| &s.writes);
+            writes.any(|w| w.from.as_deref() == Some(from.as_str()))
+        };
+        uses(FromName::MaxOutputPower) && uses(FromName::MaxOutputPercent)
+    }
+}
+
 impl Catalogue {
     fn device_command(&self, command: CommandName) -> Result<&DeviceCommand, PlanError> {
         let found = self
@@ -206,6 +218,9 @@ impl Catalogue {
             .ok_or(PlanError::NoCommand(command))?;
         if found.steps.is_empty() {
             return Err(PlanError::NoSteps(command));
+        }
+        if found.is_in_watts_and_percent() {
+            return Err(PlanError::WattsAndPercent(command));
         }
         Ok(found)
     }

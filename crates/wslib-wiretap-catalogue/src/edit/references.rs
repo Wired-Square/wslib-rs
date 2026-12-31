@@ -126,8 +126,6 @@ impl Renames {
         for old in &self.before {
             let key = match renamed_frame {
                 Some((from, to)) if *from == old.key => to,
-                // Replaced by the renamed frame.
-                Some((_, to)) if *to == old.key => continue,
                 _ => &old.key,
             };
             let Some(new) = after.iter().find(|f| f.key == *key) else {

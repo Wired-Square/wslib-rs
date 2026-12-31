@@ -865,6 +865,26 @@ fn map_modbus_signal(
     }
 }
 
+/// Whether a signal's `min` or `max` is there but sets no limit.
+pub(crate) fn is_unreadable_limit(raw: &Value, key: &str) -> bool {
+    get(raw, key).is_some() && finite(raw, key).is_none()
+}
+
+fn finite(raw: &Value, key: &str) -> Option<f64> {
+    as_f64(raw, key).filter(|n| n.is_finite())
+}
+
+/// What the manifest leaves out of a signal, from the table that gives it.
+fn fill_modbus_signal(signal: &mut Signal, raw: &Value) {
+    signal.min = finite(raw, "min");
+    signal.max = finite(raw, "max");
+    // A limit that can't be read must not pass for no limit.
+    let limited = !["min", "max"].iter().any(|k| is_unreadable_limit(raw, k));
+    signal.writable = as_bool(raw, "writable").filter(|_| limited);
+    signal.confidence = as_str(raw, "confidence").and_then(parse_confidence);
+    signal.precision = as_precision(raw);
+}
+
 fn modbus_frames(text: &str) -> Vec<Frame> {
     let manifest = match ModbusManifest::parse(text) {
         Ok(m) => m,
@@ -1110,7 +1130,12 @@ impl Catalogue {
                 .map(str::to_string);
             let raw = body
                 .and_then(|b| get(b, "signals"))
-                .and_then(Value::as_array);
+                .and_then(Value::as_array)
+                .filter(|signals| !signals.is_empty());
+            if let (None, Some(body), [own]) = (raw, body, &mut frame.signals[..]) {
+                // The body's notes are the frame's.
+                fill_modbus_signal(own, body);
+            }
             // The manifest skips a signal it can't lay out, so its signals are
             // a subsequence of the file's.
             let mut entries = raw.into_iter().flatten();
@@ -1122,12 +1147,8 @@ impl Catalogue {
                 }) else {
                     break;
                 };
-                signal.writable = as_bool(entry, "writable");
-                signal.min = as_f64(entry, "min");
-                signal.max = as_f64(entry, "max");
-                signal.confidence = as_str(entry, "confidence").and_then(parse_confidence);
+                fill_modbus_signal(signal, entry);
                 signal.notes = parse_notes(entry);
-                signal.precision = as_precision(entry);
             }
             let mut inherited = Vec::new();
             // The device address is never set on the register itself — it's

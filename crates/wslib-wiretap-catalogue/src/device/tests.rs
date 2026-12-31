@@ -890,6 +890,121 @@ mod findings {
     }
 
     #[test]
+    fn a_limit_that_is_not_a_number() {
+        for bad in ["\"50\"", "true", "nan", "inf"] {
+            let message = "must be a number";
+            one_finding(
+                &hybrid(&[("min = 50", &format!("min = {bad}"))]),
+                &format!("{LIMITS}.signal[0].min"),
+                message,
+            );
+            one_finding(
+                &hybrid(&[("max = 10000", &format!("max = {bad}"))]),
+                &format!("{POWER_SIGNAL}.max"),
+                message,
+            );
+            one_finding(
+                &hybrid(&[("max = 50", &format!("max = {bad}"))]),
+                "frame.modbus.device_info.signal[1].max",
+                message,
+            );
+            let unused = hybrid(&[(
+                "factor = 0.1\nunit = \"%\"",
+                &format!("factor = 0.1\nmin = {bad}\nunit = \"%\""),
+            )]);
+            assert!(validate(&unused).is_empty(), "{:?}", validate(&unused));
+        }
+        let not_marked = hybrid(&[("max = 10000\nwritable = true", "max = \"10000\"")]);
+        assert_eq!(
+            fields(&validate(&not_marked)),
+            [
+                &format!("{POWER_SIGNAL}.max"),
+                &format!("{POWER}.signal") as &str
+            ]
+        );
+    }
+
+    #[test]
+    fn commands_in_a_file_whose_byte_order_only_the_catalogue_reads() {
+        let byte_order = |line: &str| hybrid(&[("default_byte_order = \"big\"", line)]);
+        one_finding(
+            &byte_order("byte_order = \"little\""),
+            "meta.modbus.byte_order",
+            "default_byte_order",
+        );
+        let both = byte_order("byte_order = \"little\"\ndefault_byte_order = \"big\"");
+        assert!(validate(&both).is_empty());
+        let no_commands =
+            "[meta]\nname = \"x\"\n[meta.modbus]\nbyte_order = \"little\"\n[device]\n";
+        assert!(validate(no_commands).is_empty());
+    }
+
+    #[test]
+    fn a_frame_that_is_its_own_signal() {
+        let text = |keys: &str| {
+            small("", r#"{ signal = "A", from = "power" }"#)
+                .replace(
+                    "signals = []",
+                    &format!("name = \"A\"\nunit = \"W\"\n{keys}"),
+                )
+                .replace("command.self_consume", "command.discharge")
+        };
+        let own = |keys: &str| {
+            let findings = validate(&text(keys));
+            findings
+                .into_iter()
+                .filter(|f| f.field != "device.command.self_consume")
+                .map(|f| f.field)
+                .collect::<Vec<_>>()
+        };
+        assert!(own("max = 9\nwritable = true").is_empty());
+        assert_eq!(
+            own("max = \"9\"\nwritable = true"),
+            ["frame.modbus.out.max"]
+        );
+        assert_eq!(
+            own("max = 9\nwritable = true\nregister_type = \"input\""),
+            ["frame.modbus.out.writable"]
+        );
+        assert!(own("max = 9\nwritable = 1").contains(&"frame.modbus.out.writable".to_string()));
+    }
+
+    #[test]
+    fn two_models_with_one_identify_value_whether_or_not_the_signal_is_found() {
+        let models = "[meta]\nname = \"x\"\n[device.model.A]\nidentify = \"1\"\n\
+                      [device.model.B]\nidentify = 1\n[device.model.C]\nidentify = 1\n";
+        one_finding(models, "device.model.C.identify", "Model 'B' has the same");
+        let dangling =
+            format!("{models}[device.identify]\nframe = \"a\"\nsignal = \"b\"\n[frame.modbus.1]\n");
+        assert_eq!(
+            fields(&validate(&dangling)),
+            ["device.identify.frame", "device.model.C.identify"]
+        );
+    }
+
+    #[test]
+    fn limit_output_in_both_watts_and_percent_is_refused_without_validate() {
+        let writes = format!("{PERCENT}, {{ signal = \"Watts\", from = \"max_output_power\" }}");
+        let text = limit_output(&writes, "unit = \"%\", max = 100");
+        let refused = PlanError::WattsAndPercent(CommandName::LimitOutput);
+        let amounts = [
+            (FromName::MaxOutputPercent, dec!(50)),
+            (FromName::MaxOutputPower, dec!(5)),
+        ];
+        assert_eq!(
+            Catalogue::parse(&text)
+                .unwrap()
+                .command_limits(CommandName::LimitOutput)
+                .unwrap_err(),
+            refused
+        );
+        assert_eq!(
+            plan(&text, CommandName::LimitOutput, &amounts).unwrap_err(),
+            refused
+        );
+    }
+
+    #[test]
     fn a_model_with_no_identify_value() {
         one_finding(
             &hybrid(&[
@@ -1517,6 +1632,59 @@ mod planning {
             r#"{ signal = "A", value = 9007199254740993 }"#,
         );
         assert_eq!(refusal(&text, &[]), WriteError::Inexact("value"));
+    }
+
+    #[test]
+    fn a_limit_that_is_not_a_number_never_counts_as_no_limit() {
+        for (keys, write) in [
+            ("max = \"10000\"", "value = 60000"),
+            ("min = \"50\", max = 10000", "from = \"power\""),
+            ("max = nan", "value = 1"),
+        ] {
+            let text = one(keys, write);
+            assert_eq!(refusal(&text, &power(dec!(1))), WriteError::NotWritable);
+            let signal = Catalogue::parse(&text).unwrap().frames[1].signals[0].clone();
+            assert_eq!(signal.writable, None);
+        }
+    }
+
+    #[test]
+    fn a_write_with_one_unreadable_half_does_not_send_the_other() {
+        for write in ["value = true, from = \"power\"", "value = 1, from = 2"] {
+            let text = one("max = 9", write);
+            assert_eq!(
+                refusal(&text, &power(dec!(1))),
+                WriteError::NotOneSource,
+                "{write}"
+            );
+            assert!(
+                validate(&text)
+                    .iter()
+                    .any(|f| f.message.contains("not both"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_frame_that_is_its_own_signal_is_written_inside_its_limits() {
+        let text = small("", r#"{ signal = "A", from = "power" }"#).replace(
+            "signals = []",
+            "name = \"A\"\nunit = \"W\"\nmin = 5\nmax = 100\nwritable = true\n\
+             confidence = \"high\"\nprecision = 1\nnotes = \"the frame's\"",
+        );
+        assert_eq!(sent(&text, &power(dec!(100))), [100]);
+        for outside in [dec!(4), dec!(101)] {
+            assert!(matches!(
+                refusal(&text, &power(outside)),
+                WriteError::AmountOutOfRange { .. }
+            ));
+        }
+        let frame = &Catalogue::parse(&text).unwrap().frames[1];
+        let signal = &frame.signals[0];
+        assert_eq!(signal.confidence, Some(crate::Confidence::High));
+        assert_eq!(signal.precision, Some(1));
+        assert_eq!(frame.notes, ["the frame's"]);
+        assert!(signal.notes.is_empty());
     }
 
     /// Each of these `validate` reports too, but nothing makes a caller ask it.

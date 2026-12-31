@@ -254,6 +254,49 @@ length = 8
 }
 
 #[test]
+fn a_frame_is_never_renamed_onto_another() {
+    for (protocol, a, b) in [
+        ("can", "0x100", "0x200"),
+        ("serial", "0x10", "status"),
+        ("modbus", "out", "5000"),
+        ("uds", "vin", "soc"),
+    ] {
+        let body = |frame: &str, request: &str| {
+            format!("[frame.{protocol}.{frame}]\nnotes = \"{frame}\"\nrequest = \"{request}\"\n")
+        };
+        let tables = body(a, "22 F1 90") + &body(b, "22 F1 91");
+        let inline =
+            format!("[frame]\n{protocol} = {{ {a} = {{ length = 1 }}, {b} = {{ length = 2 }} }}\n");
+        let quoted = format!("\"{b}\"");
+        let fields = json!({ "request": "22 F1 90" });
+        for text in [&tables, &inline] {
+            for to in [b, &quoted] {
+                for rename in [
+                    json!({ "op": "SetFrame", "protocol": protocol, "key": to, "renameFrom": a, "frame": fields }),
+                    json!({ "op": "UpsertFrame", "protocol": protocol, "key": to, "renameFrom": a, "value": {} }),
+                    json!({ "op": "RenameKey", "parentPath": ["frame", protocol], "old": a, "new": to }),
+                ] {
+                    let refused = apply_edit(text, op(rename.clone()));
+                    assert!(
+                        matches!(&refused, Err(DocumentError::Refused(why)) if why.contains("already exists")),
+                        "{rename}: {refused:?}"
+                    );
+                }
+            }
+            let own_key = [
+                json!({ "op": "UpsertFrame", "protocol": protocol, "key": a, "renameFrom": a, "value": {} }),
+                json!({ "op": "RenameKey", "parentPath": ["frame", protocol], "old": a, "new": a }),
+            ];
+            for rename in own_key {
+                assert_eq!(edit(text, rename), *text);
+            }
+        }
+        let own_key = json!({ "op": "SetFrame", "protocol": protocol, "key": a, "renameFrom": a, "frame": fields });
+        assert!(edit(&tables, own_key).contains(&format!("[frame.{protocol}.{b}]")));
+    }
+}
+
+#[test]
 fn can_frame_inherited_field_is_removed() {
     let toml = r#"[meta]
 name = "d"

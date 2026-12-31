@@ -1,0 +1,496 @@
+//! What is wrong with a `[device]`, and what is only worth a look.
+
+use std::collections::BTreeMap;
+
+use toml::{Table, Value};
+
+use super::identify::{fits, matches};
+use super::plan::join;
+use super::signal::{Source, Span, Target, find};
+use super::*;
+use crate::model::{Catalogue, Frame, Protocol, RegisterType, Signal, ValidationError};
+use crate::parse::get;
+use crate::validate::err;
+
+pub(crate) fn validate_device(root: &Value, text: &str, findings: &mut Vec<ValidationError>) {
+    writable_findings(root, findings);
+    let mut read = Vec::new();
+    let device = read_device(root, &mut read);
+    if let Some(device) = &device {
+        let catalogue = Catalogue::parse_root(root, text);
+        // Frames that can't be read are the finding, not each reference to one.
+        let unread = modbus_frames(root).is_some_and(|f| !f.is_empty())
+            && !catalogue
+                .frames
+                .iter()
+                .any(|f| f.protocol == Protocol::Modbus);
+        if !unread {
+            let mut check = Check {
+                root,
+                catalogue: &catalogue,
+                device,
+                findings: read,
+            };
+            check.all();
+            read = check.findings;
+        }
+    }
+    findings.extend(read);
+}
+
+/// Everything in `[device]` that is no fault but may be unfinished or
+/// unintended. Text that isn't TOML has none, as
+/// [`crate::validate::validate`] reports it.
+pub fn notes(content: &str) -> Vec<ValidationError> {
+    let Ok(root) = toml::from_str::<Value>(content) else {
+        return Vec::new();
+    };
+    let catalogue = Catalogue::parse_root(&root, content);
+    let Some(device) = &catalogue.device else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    for (path, readings) in all_readings(device) {
+        if path == BATTERY && readings.level.is_none() {
+            notes.push(err(format!("{path}.level"), "Not filled in yet"));
+        }
+        if readings.power.is_none() && (readings.voltage.is_none() || readings.current.is_none()) {
+            notes.push(err(
+                format!("{path}.power"),
+                "Not filled in yet: give power, or voltage and current",
+            ));
+        }
+    }
+    if device.battery.is_some() {
+        for name in [
+            CommandName::Charge,
+            CommandName::Discharge,
+            CommandName::SelfConsume,
+        ] {
+            if !device.commands.contains_key(name.as_str()) {
+                notes.push(err(format!("device.command.{name}"), "Not filled in yet"));
+            }
+        }
+    }
+    for name in device.commands.keys() {
+        if CommandName::parse(name).is_none() {
+            notes.push(err(
+                format!("device.command.{name}"),
+                format!("'{name}' is not a known command"),
+            ));
+        }
+    }
+    let written = written_spans(&catalogue, device);
+    for (name, frame, signal) in capability_signals(&catalogue, device) {
+        let path = format!("device.capability.{name}");
+        if frame.modbus_register_type == Some(RegisterType::Holding)
+            && Span::of(&catalogue, frame, signal)
+                .is_some_and(|span| !written.iter().any(|w| w.overlaps(&span)))
+        {
+            notes.push(err(
+                &path,
+                "Read from a holding register, so this may be a setting",
+            ));
+        }
+        if signal.max.is_none() {
+            notes.push(err(
+                &path,
+                "The signal has no max, so a reading that means 'not available' can't be told apart",
+            ));
+        }
+    }
+    notes
+}
+
+const BATTERY: &str = "device.battery";
+
+fn all_readings(device: &Device) -> impl Iterator<Item = (String, &DeviceReadings)> {
+    let battery = device.battery.iter().map(|b| (BATTERY.to_string(), b));
+    let solar = device.solar.iter().enumerate();
+    battery.chain(solar.map(|(idx, input)| (format!("device.solar[{idx}]"), input)))
+}
+
+fn capability_signals<'a>(
+    catalogue: &'a Catalogue,
+    device: &'a Device,
+) -> impl Iterator<Item = (CapabilityName, &'a Frame, &'a Signal)> {
+    device
+        .capability
+        .iter()
+        .filter_map(move |(name, source)| match source {
+            CapabilitySource::Signal(reference) => {
+                let (frame, signal) = reference.find(catalogue).ok()?;
+                Some((*name, frame, signal))
+            }
+            CapabilitySource::Watts(_) => None,
+        })
+}
+
+/// Where every command writes, sound or not.
+fn written_spans(catalogue: &Catalogue, device: &Device) -> Vec<Span> {
+    let steps = device.commands.values().flat_map(|c| &c.steps);
+    steps
+        .flat_map(|step| step.writes.iter().map(move |write| (step, write)))
+        .filter_map(|(step, write)| {
+            let (frame, signal) =
+                find(catalogue, step.frame.as_deref(), write.signal.as_deref()).ok()?;
+            Span::of(catalogue, frame, signal)
+        })
+        .collect()
+}
+
+fn modbus_frames(root: &Value) -> Option<&Table> {
+    get(root, "frame")
+        .and_then(|f| get(f, "modbus"))
+        .and_then(Value::as_table)
+}
+
+fn modbus_signals(frame: &Value) -> &[Value] {
+    get(frame, "signals")
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// `writable` is checked on every signal, as no older file has it.
+fn writable_findings(root: &Value, findings: &mut Vec<ValidationError>) {
+    for (key, frame) in modbus_frames(root).into_iter().flatten() {
+        let bank = get(frame, "register_type")
+            .and_then(Value::as_str)
+            .and_then(|t| t.parse::<RegisterType>().ok())
+            .unwrap_or_default();
+        for (idx, signal) in modbus_signals(frame).iter().enumerate() {
+            let message = match get(signal, "writable") {
+                None | Some(Value::Boolean(false)) => continue,
+                Some(Value::Boolean(true)) if bank.is_writable() => continue,
+                Some(Value::Boolean(true)) => {
+                    "Only a signal in a holding register or a coil can be writable"
+                }
+                Some(_) => "writable must be true or false",
+            };
+            findings.push(err(
+                format!("frame.modbus.{key}.signal[{idx}].writable"),
+                message,
+            ));
+        }
+    }
+}
+
+struct Check<'a> {
+    root: &'a Value,
+    catalogue: &'a Catalogue,
+    device: &'a Device,
+    findings: Vec<ValidationError>,
+}
+
+impl<'a> Check<'a> {
+    fn all(&mut self) {
+        self.identify();
+        self.readings();
+        self.capability();
+        for (name, command) in &self.device.commands {
+            self.command(name, command);
+        }
+        let commands = &self.device.commands;
+        let needs_a_way_back = |name: &String| {
+            !CommandName::parse(name)
+                .is_some_and(|n| n.is_de_rating() || n == CommandName::SelfConsume)
+        };
+        if commands.keys().any(needs_a_way_back)
+            && !commands.contains_key(CommandName::SelfConsume.as_str())
+        {
+            self.push(
+                "device.command.self_consume",
+                "The other commands need self_consume, the way back to normal",
+            );
+        }
+    }
+
+    /// One signal's fault is one finding, however many writes meet it.
+    fn push(&mut self, field: impl Into<String>, message: impl Into<String>) {
+        let finding = err(field, message);
+        if !self.findings.contains(&finding) {
+            self.findings.push(finding);
+        }
+    }
+
+    /// Reports `field` missing, unless what is there was already refused.
+    fn missing(&mut self, field: String, message: impl Into<String>) {
+        if !self.findings.iter().any(|f| f.field == field) {
+            self.push(field, message);
+        }
+    }
+
+    fn bad_reference(&mut self, path: &str, error: &ReferenceError) {
+        let part = match error {
+            ReferenceError::Incomplete => "",
+            ReferenceError::NoFrame(_) => ".frame",
+            ReferenceError::NoSignal { .. } | ReferenceError::Repeated { .. } => ".signal",
+        };
+        let message = match error {
+            ReferenceError::NoSignal { frame, signal }
+                if self.raw_index(frame, signal).is_some() =>
+            {
+                "the signal is not read, as its layout doesn't fit".to_string()
+            }
+            _ => error.to_string(),
+        };
+        self.push(format!("{path}{part}"), message);
+    }
+
+    fn reference(&mut self, path: &str, reference: &SignalRef) -> Option<(&'a Frame, &'a Signal)> {
+        reference
+            .find(self.catalogue)
+            .map_err(|e| self.bad_reference(path, &e))
+            .ok()
+    }
+
+    fn raw_index(&self, frame: &str, signal: &str) -> Option<usize> {
+        let frame = modbus_frames(self.root)?.get(frame)?;
+        modbus_signals(frame)
+            .iter()
+            .position(|s| get(s, "name").and_then(Value::as_str) == Some(signal))
+    }
+
+    /// The path of `key` on a signal; on its frame where the signal is the
+    /// frame's own shorthand.
+    fn signal_field(&self, frame: &Frame, signal: &Signal, key: &str) -> String {
+        let name = signal.name.as_deref().unwrap_or_default();
+        match self.raw_index(&frame.key, name) {
+            Some(idx) => format!("frame.modbus.{}.signal[{idx}]{key}", frame.key),
+            None => format!("frame.modbus.{}{key}", frame.key),
+        }
+    }
+
+    fn identify(&mut self) {
+        let device = self.device;
+        let signal = device
+            .identify
+            .as_ref()
+            .and_then(|r| self.reference("device.identify", r))
+            .map(|(_, signal)| signal);
+        let mut usable = false;
+        let mut earlier: Vec<(&String, &IdentifyValue)> = Vec::new();
+        for (name, model) in &device.models {
+            let (Some(signal), Some(value)) = (signal, &model.identify) else {
+                continue;
+            };
+            let field = format!("device.model.{name}.identify");
+            if fits(signal, value) {
+                usable = true;
+            } else {
+                self.push(&field, "The identify signal can never read this value");
+            }
+            match earlier.iter().find(|(_, v)| matches(signal, v, value)) {
+                Some((first, _)) => {
+                    self.push(
+                        field,
+                        format!("Model '{first}' has the same identify value"),
+                    );
+                }
+                None => earlier.push((name, value)),
+            }
+        }
+        if !usable && !device.commands.is_empty() {
+            self.push(
+                "device.identify",
+                "Commands need an identify signal, and a model with a value it can read",
+            );
+        }
+    }
+
+    fn readings(&mut self) {
+        for (path, readings) in all_readings(self.device) {
+            for (key, reference) in [("level", &readings.level), ("voltage", &readings.voltage)] {
+                if let Some(reference) = reference {
+                    self.reference(&format!("{path}.{key}"), reference);
+                }
+            }
+            for (key, reference) in [("current", &readings.current), ("power", &readings.power)] {
+                let Some(reference) = reference else { continue };
+                let field = format!("{path}.{key}");
+                let found = self.reference(&field, reference);
+                // Solar flows one way, so its signals are often unsigned and
+                // it has no direction to give.
+                if path != BATTERY {
+                    continue;
+                }
+                if found.is_some_and(|(_, signal)| signal.signed != Some(true)) {
+                    self.push(field, "positive needs a signed signal");
+                }
+                let positive = format!("{path}.positive");
+                if readings.positive.is_none() {
+                    self.missing(positive, "current and power need positive");
+                }
+            }
+        }
+    }
+
+    fn capability(&mut self) {
+        let device = self.device;
+        for (name, source) in &device.capability {
+            let field = format!("device.capability.{name}");
+            match source {
+                CapabilitySource::Signal(reference) => {
+                    self.reference(&field, reference);
+                }
+                CapabilitySource::Watts(_) if device.models.len() > 1 => {
+                    self.push(field, "A number is only for a file with one model");
+                }
+                CapabilitySource::Watts(_) => {}
+            }
+        }
+        let written = written_spans(self.catalogue, device);
+        for (name, frame, signal) in capability_signals(self.catalogue, device) {
+            let field = format!("device.capability.{name}");
+            if let Err(error @ (CapabilityError::Unit | CapabilityError::Inexact(_))) =
+                self.catalogue.capability(name)
+            {
+                let key = match error {
+                    CapabilityError::Inexact(key) => format!(".{key}"),
+                    _ => ".unit".to_string(),
+                };
+                let at = self.signal_field(frame, signal, &key);
+                self.push(at, error.to_string());
+            }
+            if let (Some(min), Some(max)) = (signal.min, signal.max)
+                && min > max
+            {
+                let at = self.signal_field(frame, signal, ".min");
+                self.push(at, format!("min {min} is above max {max}"));
+            }
+            if Span::of(self.catalogue, frame, signal)
+                .is_some_and(|span| written.iter().any(|w| w.overlaps(&span)))
+            {
+                self.push(
+                    field,
+                    "A command writes this register, so it is a setting and not what the device can do",
+                );
+            }
+        }
+    }
+
+    fn command(&mut self, name: &str, command: &DeviceCommand) {
+        let known = CommandName::parse(name);
+        let mut ranges: BTreeMap<FromName, AmountLimits> = BTreeMap::new();
+        for (idx, step) in command.steps.iter().enumerate() {
+            self.step(
+                known,
+                &format!("device.command.{name}.step[{idx}]"),
+                step,
+                &mut ranges,
+            );
+        }
+        let uses = |from: FromName| {
+            let writes = command.steps.iter().flat_map(|s| &s.writes);
+            writes
+                .filter_map(|w| w.from.as_deref())
+                .any(|f| f == from.as_str())
+        };
+        if known == Some(CommandName::LimitOutput)
+            && uses(FromName::MaxOutputPower)
+            && uses(FromName::MaxOutputPercent)
+        {
+            self.push(
+                format!("device.command.{name}"),
+                "Use max_output_power or max_output_percent, not both",
+            );
+        }
+    }
+
+    fn step(
+        &mut self,
+        command: Option<CommandName>,
+        path: &str,
+        step: &CommandStep,
+        ranges: &mut BTreeMap<FromName, AmountLimits>,
+    ) {
+        let key = step.frame.as_deref();
+        let frame = key.and_then(|k| self.catalogue.frame_by_key(Protocol::Modbus, k));
+        if frame.is_none() {
+            let message = match key {
+                Some(key) => ReferenceError::NoFrame(key.to_string()).to_string(),
+                None => "A step needs a frame".to_string(),
+            };
+            self.missing(format!("{path}.frame"), message);
+        }
+        let mut layout = Some(Vec::new());
+        for (idx, write) in step.writes.iter().enumerate() {
+            let path = format!("{path}.write[{idx}]");
+            let source = Source::of(write);
+            if let Err(error @ WriteError::UnknownFrom(_)) = &source {
+                self.push(format!("{path}.from"), error.to_string());
+            }
+            let target = frame.and_then(|frame| {
+                let (_, signal) = find(self.catalogue, key, write.signal.as_deref())
+                    .map_err(|e| self.bad_reference(&path, &e))
+                    .ok()?;
+                Target::new(self.catalogue, frame, signal)
+                    .map_err(|e| self.refused(&path, frame, signal, &e))
+                    .ok()
+                    .map(|target| (frame, signal, target))
+            });
+            let Some((frame, signal, target)) = target else {
+                layout = None;
+                continue;
+            };
+            if let (Some(layout), Ok(words)) = (&mut layout, target.encode(0)) {
+                layout.extend(words);
+            }
+            let Ok(source) = source else {
+                continue;
+            };
+            let faults = target.faults(command, &source);
+            for fault in &faults {
+                self.refused(&path, frame, signal, fault);
+            }
+            let Some((from, unit)) = source.amount().filter(|_| faults.is_empty()) else {
+                continue;
+            };
+            let Ok(limits) = target.limits(from, unit) else {
+                continue;
+            };
+            match ranges.get(&from).map(|earlier| limits.meet(*earlier)) {
+                Some(None) => self.push(
+                    format!("{path}.from"),
+                    format!("No {from} is accepted by every signal it fills in"),
+                ),
+                both => {
+                    ranges.insert(from, both.flatten().unwrap_or(limits));
+                }
+            }
+        }
+        if let (Some(frame), Some(layout)) = (frame, layout.filter(|l| !l.is_empty()))
+            && let Err(error) = join(frame, layout)
+        {
+            self.push(path, error.to_string());
+        }
+    }
+
+    /// Puts a refused write on the signal where the signal is at fault, else on
+    /// the write.
+    fn refused(&mut self, path: &str, frame: &Frame, signal: &Signal, error: &WriteError) {
+        let on_signal = |key: &str| self.signal_field(frame, signal, key);
+        let field = match error {
+            // Reported on the signal's `writable`.
+            WriteError::ReadOnly(_) if signal.writable == Some(true) => return,
+            WriteError::ReadOnly(_) | WriteError::NotWritable | WriteError::NotANumber => {
+                format!("{path}.signal")
+            }
+            WriteError::Address | WriteError::Layout(_) => on_signal(""),
+            WriteError::Inexact("value")
+            | WriteError::UnknownEnumName(_)
+            | WriteError::AmbiguousEnumName(_)
+            | WriteError::OffStep(_)
+            | WriteError::DoesNotFit(_)
+            | WriteError::OutOfRange(_) => format!("{path}.value"),
+            WriteError::Inexact(key) => on_signal(&format!(".{key}")),
+            WriteError::MinAboveMax { .. } | WriteError::NoMin | WriteError::MinOffStep(_) => {
+                on_signal(".min")
+            }
+            WriteError::NoMax | WriteError::MaxOverPercent(_) => on_signal(".max"),
+            WriteError::Unit { .. } => on_signal(".unit"),
+            _ => format!("{path}.from"),
+        };
+        self.push(field, error.to_string());
+    }
+}

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use toml::Value;
 
+use crate::device::validate_device;
 use crate::isotp::{MAX_EXTENDED_ID, resolve};
 use crate::model::{
     Catalogue, Endianness, FrameChecksum, IsoTpTunnelAddressing, IsoTpTunnelPayload,
@@ -34,7 +35,8 @@ pub(crate) fn no_such_node(node: &str) -> String {
 /// Validate catalogue TOML. Returns all findings (empty = valid). A TOML
 /// syntax error yields a single `toml`-field error. `[meta]` and
 /// `[frame.modbus]` are [`wslib_modbus::validate`]'s: `[meta]`'s first, the
-/// Modbus frames' last.
+/// Modbus frames' last. What is no fault in `[device]` is
+/// [`crate::device::notes`]'s.
 pub fn validate(content: &str) -> Vec<ValidationError> {
     let table: toml::Table = match toml::from_str(content) {
         Ok(table) => table,
@@ -127,6 +129,7 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
     }
     validate_uds(&table, &mut errors);
     validate_uds_frames(&table, &mut errors);
+    validate_device(&Value::Table(table), content, &mut errors);
     errors
 }
 

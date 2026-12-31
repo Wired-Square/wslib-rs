@@ -13,6 +13,7 @@ use toml::Value;
 use wslib_modbus::{LengthRule, ModbusRtuOptions, Selector, VendorLen};
 use wslib_modbus::{ManifestError, ModbusManifest};
 
+use crate::device::read_device;
 use crate::model::*;
 use crate::mux_case::{compare_mux_case_keys, is_mux_case_key};
 use crate::rtu::rtu_options_for;
@@ -1109,6 +1110,21 @@ impl Catalogue {
             let raw = body
                 .and_then(|b| get(b, "signals"))
                 .and_then(Value::as_array);
+            // The manifest skips a signal it can't lay out, so its signals are
+            // a subsequence of the file's.
+            let mut entries = raw.into_iter().flatten();
+            for signal in &mut frame.signals {
+                let Some(entry) = entries.find(|raw| {
+                    as_str(raw, "name") == signal.name.as_deref()
+                        && as_u32(raw, "start_bit") == signal.start_bit
+                        && as_u32(raw, "bit_length") == signal.bit_length
+                }) else {
+                    break;
+                };
+                signal.writable = as_bool(entry, "writable");
+                signal.min = as_f64(entry, "min");
+                signal.max = as_f64(entry, "max");
+            }
             if let Some(raw) = raw.filter(|r| r.len() == frame.signals.len()) {
                 for (signal, raw) in frame.signals.iter_mut().zip(raw) {
                     signal.confidence = as_str(raw, "confidence").and_then(parse_confidence);
@@ -1187,6 +1203,7 @@ impl Catalogue {
             uds,
             frames,
             nodes,
+            device: read_device(root, &mut Vec::new()),
             effective_defaults,
         }
     }

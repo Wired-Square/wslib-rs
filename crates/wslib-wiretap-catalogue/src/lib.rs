@@ -10,6 +10,7 @@
 mod byte_name;
 pub mod dbc;
 pub mod decode;
+pub mod device;
 mod document;
 pub mod edit;
 pub mod framing_detect;

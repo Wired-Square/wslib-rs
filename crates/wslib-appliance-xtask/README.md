@@ -13,7 +13,7 @@ scripts, a systemd unit and a Dockerfile, as templates.
 cargo install wslib-appliance-xtask --registry wired-square --locked
 ```
 
-It renders for `wslib-appliance-config` 0.3.0, `wslib-appliance-store` 0.3.0
+It renders for `wslib-appliance-config` 0.4.0, `wslib-appliance-store` 0.3.0
 and `wslib-appliance-server` 0.5.0: the `/usr/share/<name>` layout, the
 `config.toml` keys and the store's directory are theirs.
 

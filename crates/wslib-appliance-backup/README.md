@@ -18,7 +18,9 @@ writes them.
   Behind a console, `hooks` serves that half to the console to seal, and
   `proxied_routes` to the administrators it asserts.
 - **`run_schedule`** takes a sealed backup into `<state_dir>/backups` at the
-  interval an administrator sets, under a passphrase of its own.
+  interval an administrator sets, under a passphrase of its own. It logs
+  nothing: its callback is handed a `ScheduleEvent` for each backup taken,
+  failed or rotated out. Log one as `Notice`'s docs show.
 
 ```rust
 impl Sections for MySections {
@@ -49,7 +51,7 @@ impl Sections for MySections {
 let backups = LocalBackups::new(NAME, version, &bootstrap.state_dir, MySections);
 let service = service
     .local_api(backups.routes())
-    .task(move |app, stop| backups.run_schedule(app, stop));
+    .task(move |app, stop| backups.run_schedule(app, stop, log_schedule_event));
 ```
 
 - **`names`** lists every section `capture` may put and `restore` reads, a

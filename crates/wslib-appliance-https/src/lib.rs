@@ -12,6 +12,7 @@
 //! # fn example() -> std::process::ExitCode {
 //! # use wslib_appliance_config::{ApplianceArgs, Resolver, ServingArgs};
 //! # use wslib_appliance_https::Server;
+//! # fn log_warning(_: &wslib_appliance_config::ConfigWarning) {}
 //! # use wslib_appliance_store::Store;
 //! # use wslib_appliance_types::Branding;
 //! # let (args, serving) = (ApplianceArgs::default(), ServingArgs::default());
@@ -20,9 +21,10 @@
 //! logs.feed(wslib_telemetry::Telemetry::new("info").journald()).init();
 //! wslib_appliance_https::daemon("myappliance", log_notice)
 //!     .run(|stop| async move {
-//!         let bootstrap = Resolver::new("myappliance", "MYAPPLIANCE")
-//!             .serving(&serving)
-//!             .resolve(&args)?;
+//!         let resolver = Resolver::new("myappliance", "MYAPPLIANCE").serving(&serving);
+//!         let (bootstrap, warnings) = resolver.resolve(&args);
+//!         warnings.iter().for_each(log_warning);
+//!         let bootstrap = bootstrap?;
 //!         let store = Store::open(&bootstrap.db, None).await?;
 //!
 //!         // `wslib_build_id::build_version!()` in a real product.
@@ -227,17 +229,18 @@ impl Server {
         install_test_provider();
         let notices = self.chassis.notices();
         let tls = Arc::new(backend::load_or_mint(&bootstrap.tls, None, notices).await?);
-        let serving_tls = backend::serving_tls(&tls);
-        serve::moved_port(&self.store, bootstrap.https_port).await;
+        if let Some(moved) = serve::moved_port(&self.store, bootstrap.https_port).await {
+            notices.tell(moved);
+        }
 
         let port = serve::HttpsPort::new(bootstrap.https_port);
         let built = self.build(tls, port.clone(), bootstrap).await?;
         let served = serve::run(
             built.https,
             built.control,
+            &built.state,
             bootstrap,
             port,
-            serving_tls,
             built.stop,
             stop,
         )

@@ -2,18 +2,14 @@
 //! names and the counter. Each check on a response itself is
 //! `wslib_auth_passkey`'s, and tested there.
 
-use std::cell::Cell;
+use std::error::Error;
 
-use wslib_appliance_store::StoreError;
+use wslib_appliance_store::{StoreError, sqlx};
 use wslib_appliance_types::{Role, User};
 use wslib_auth_passkey::testing::SoftPasskey;
 
 use super::*;
 use crate::tests::{store, user};
-
-thread_local! {
-    pub(super) static LAST_REFUSAL: Cell<Option<&'static str>> = const { Cell::new(None) };
-}
 
 const HOST: &str = "box.local:8443";
 const ORIGIN: &str = "https://box.local:8443";
@@ -22,13 +18,18 @@ fn rp() -> RelyingParty {
     RelyingParty::for_host(HOST).expect("a name")
 }
 
-/// Which check refused, by the reason it gave the journal.
-fn reason<T: std::fmt::Debug>(result: Result<T, AuthError>, ceremony: Ceremony) -> &'static str {
-    match result {
-        Err(AuthError::PasskeyRefused(c)) if c == ceremony => {
-            LAST_REFUSAL.take().expect("a refusal names its check")
-        }
-        other => panic!("{other:?}"),
+/// Which check refused, as the app reads it from the error's `source()`.
+fn reason<T: std::fmt::Debug>(result: Result<T, AuthError>, ceremony: Ceremony) -> String {
+    let refused = result.expect_err("refused");
+    assert_eq!(refused.to_string(), "the passkey was not accepted");
+    assert!(
+        matches!(refused, AuthError::PasskeyRefused(c, _) if c == ceremony),
+        "{refused:?}"
+    );
+    let refusal = refused.source().and_then(|why| why.downcast_ref());
+    match refusal.expect("the refusal, typed") {
+        PasskeyRefusal::Answer(why) => why.reason().to_string(),
+        refusal => refusal.to_string(),
     }
 }
 
@@ -254,11 +255,13 @@ async fn a_counter_that_did_not_move_is_refused_as_a_possible_clone() {
     let later = ours.sign_in_answer(&mut passkey);
     ours.sign_in(&later).await.expect("signed in");
 
+    let held = ours.store.passkeys(&ours.admin.id).await.unwrap();
     let refused = ours.sign_in(&earlier).await;
     assert!(
         matches!(
-            refused,
-            Err(AuthError::PasskeyCounterDidNotMove(Ceremony::SignIn))
+            &refused,
+            Err(AuthError::PasskeyCounterDidNotMove { ceremony: Ceremony::SignIn, user_id, passkey_id })
+                if *user_id == ours.admin.id && *passkey_id == held[0].id
         ),
         "§7.2 step 22: {refused:?}"
     );
@@ -291,6 +294,30 @@ async fn a_passkey_made_on_another_name_does_not_sign_in_here() {
         reason(ours.sign_in(&answer).await, Ceremony::SignIn),
         "the passkey was made on another host",
         "§7.2 step 15"
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_stored_key_names_its_passkey_and_keeps_the_check() {
+    let ours = Appliance::new().await;
+    let mut passkey = SoftPasskey::new();
+    ours.register(&ours.admin, &mut passkey).await;
+    let answer = ours.sign_in_answer(&mut passkey);
+    sqlx::query("UPDATE passkeys SET public_key = x'00'")
+        .execute(ours.store.pool())
+        .await
+        .unwrap();
+    let held = ours.store.passkeys(&ours.admin.id).await.unwrap();
+
+    let refused = ours.sign_in(&answer).await;
+    let Err(AuthError::PasskeyRefused(Ceremony::SignIn, refusal)) = refused else {
+        panic!("{refused:?}");
+    };
+    let why = refusal.source().and_then(|why| why.downcast_ref());
+    assert!(matches!(why, Some(Refused::StoredKey(_))), "{why:?}");
+    assert!(
+        matches!(&refusal, PasskeyRefusal::UnreadableKey { passkey_id, .. } if *passkey_id == held[0].id),
+        "{refusal:?}"
     );
 }
 

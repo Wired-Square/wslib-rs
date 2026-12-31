@@ -13,11 +13,11 @@ use axum::Router;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use wslib_appliance_config::Bootstrap;
-use wslib_appliance_core::ControlRouter;
-use wslib_appliance_core::backend::{self, ControlEndpoint, serve_control};
+use wslib_appliance_core::backend::{self, ControlEndpoint, Notices, serve_control};
+use wslib_appliance_core::{ApplianceState, ControlRouter, Notice};
 use wslib_appliance_store::Store;
 use wslib_appliance_types::Role;
-use wslib_http_server::{AcceptError, Bounds, Listener, Served, Tls};
+use wslib_http_server::{Bounds, Listener, Served, Tls};
 
 use crate::ServeError;
 
@@ -50,13 +50,15 @@ impl backend::Listening for HttpsPort {
 pub(crate) async fn run(
     https: Router,
     local: ControlRouter,
+    state: &ApplianceState,
     bootstrap: &Bootstrap,
     port: HttpsPort,
-    tls: Tls,
     root: CancellationToken,
     stop: impl Future<Output = ()>,
 ) -> Result<(), ServeError> {
     let _stopped = root.clone().drop_guard();
+    let tls = backend::serving_tls(&state.tls);
+    let notices = backend::notices(state);
 
     let address = SocketAddr::new(bootstrap.bind_address, bootstrap.https_port);
     let redirect = bootstrap
@@ -75,8 +77,8 @@ pub(crate) async fn run(
     // The first listener to fail stops the appliance, rather than leaving it half up.
     let listening = async {
         tokio::try_join!(
-            serve_tls(port, address, https, tls, root.clone()),
-            serve_redirect(redirect, serving, root.clone()),
+            serve_tls(port, address, https, tls, notices.clone(), root.clone()),
+            serve_redirect(redirect, serving, notices, root.clone()),
             serve_control(
                 local,
                 vec![ControlEndpoint::new(&bootstrap.socket, Role::Admin)],
@@ -94,15 +96,14 @@ pub(crate) async fn serve_tls(
     address: SocketAddr,
     router: Router,
     tls: Tls,
+    notices: Notices,
     stop: CancellationToken,
 ) -> Result<(), ServeError> {
-    let listener = listening(address, Bounds::SERVING).await?;
-    let address = listener.local_addr();
-    port.0.send_replace(address.port());
-    tracing::info!(%address, "listening");
+    let listener = listening(address, Bounds::SERVING, &notices).await?;
+    port.0.send_replace(listener.local_addr().port());
     wslib_http_server::serve_https(listener, router, tls, stop.cancelled_owned())
         .await
-        .map(|served| log_served(address, served))
+        .map(|served| tell_served(&notices, served, Bounds::SERVING))
         .map_err(serving_failed)
 }
 
@@ -111,47 +112,44 @@ pub(crate) async fn serve_tls(
 async fn serve_redirect(
     address: Option<SocketAddr>,
     https_port: watch::Receiver<u16>,
+    notices: &Notices,
     stop: CancellationToken,
 ) -> Result<(), ServeError> {
     let Some(address) = address else {
         return Ok(());
     };
-    let listener = listening(address, Bounds::REDIRECT).await?;
-    let address = listener.local_addr();
-    tracing::info!(%address, "redirecting to https");
+    let listener = listening(address, Bounds::REDIRECT, notices).await?;
     wslib_http_server::serve_redirect(listener, https_port, stop.cancelled_owned())
         .await
-        .map(|served| log_served(address, served))
+        .map(|served| tell_served(notices, served, Bounds::REDIRECT))
         .map_err(serving_failed)
 }
 
-async fn listening(address: SocketAddr, bounds: Bounds) -> Result<Listener, ServeError> {
+async fn listening(
+    address: SocketAddr,
+    bounds: Bounds,
+    notices: &Notices,
+) -> Result<Listener, ServeError> {
+    let notices = notices.clone();
     Listener::bind(address, bounds)
         .await
-        .map(|listener| listener.on_accept_error(log_accept_error))
+        .map(|listener| listener.on_accept_error(move |e| notices.tell(Notice::Accept(e))))
         .map_err(|source| ServeError::Bind {
             address: address.to_string(),
             source,
         })
 }
 
-fn log_accept_error(e: AcceptError) {
-    tracing::error!(error = std::error::Error::source(&e), "{e}");
-}
-
-fn log_served(address: SocketAddr, served: Served) {
-    if served.open_at_grace > 0 {
-        tracing::warn!(
-            %address,
-            connections = served.open_at_grace,
-            "closed connections still open at the grace period"
-        );
+fn tell_served(notices: &Notices, served: Served, Bounds { grace, .. }: Bounds) {
+    let connections = served.open_at_grace;
+    if connections > 0 {
+        notices.tell(Notice::OpenAtGrace { connections, grace });
     }
 }
 
 /// A port an earlier release's Settings moved the listener to, if not the
-/// configured one, warned of and not honoured.
-pub(crate) async fn moved_port(store: &Store, configured: u16) -> Option<u16> {
+/// configured one.
+pub(crate) async fn moved_port(store: &Store, configured: u16) -> Option<Notice> {
     let moved = store
         .box_state("https.port")
         .await
@@ -159,12 +157,7 @@ pub(crate) async fn moved_port(store: &Store, configured: u16) -> Option<u16> {
         .parse()
         .ok()
         .filter(|&moved| moved != configured)?;
-    tracing::warn!(
-        moved,
-        configured,
-        "the HTTPS port was moved to {moved} from Settings, and a moved port is no longer honoured; serving on the configured {configured}; to keep {moved}, set https_port = {moved} in config.toml"
-    );
-    Some(moved)
+    Some(Notice::HttpsPortNotMoved { moved, configured })
 }
 
 fn serving_failed(error: wslib_http_server::ServeError) -> ServeError {
@@ -174,6 +167,8 @@ fn serving_failed(error: wslib_http_server::ServeError) -> ServeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Severity;
+    use crate::testing::{Harness, Told};
     use std::net::Ipv4Addr;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -193,40 +188,53 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn what_the_listeners_tell_is_logged_and_a_clean_drain_is_not() {
-        let logs = wslib_telemetry::Logs::new(&["wslib_appliance_https"]);
-        let address = (Ipv4Addr::LOCALHOST, 8443).into();
-        tracing::subscriber::with_default(logs.subscriber(), || {
-            log_accept_error(AcceptError::Accept(std::io::Error::other("no descriptors")));
-            log_served(address, Served::default());
-            let mut served = Served::default();
-            served.open_at_grace = 2;
-            log_served(address, served);
+    #[tokio::test]
+    async fn connections_closed_at_the_grace_are_told_and_a_clean_drain_is_not() {
+        let told = Told::default();
+        let app = Harness::new().await;
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let reaching = reached.clone();
+        let held = axum::routing::get(async move || {
+            reaching.notify_one();
+            std::future::pending::<()>().await
         });
+        let port = HttpsPort::new(0);
+        let mut bound = port.0.subscribe();
+        let stop = CancellationToken::new();
+        let serving = tokio::spawn(serve_tls(
+            port,
+            (Ipv4Addr::LOCALHOST, 0).into(),
+            Router::new().route("/", held),
+            backend::serving_tls(&app.state().tls),
+            told.notices(),
+            stop.clone(),
+        ));
+        let port = *bound.wait_for(|&port| port != 0).await.expect("binds");
+        let address = (Ipv4Addr::LOCALHOST, port).into();
+        let mut peer = crate::tests::dial_tls(app.dir(), address, None).await;
+        peer.write_all(b"GET / HTTP/1.1\r\nhost: box\r\n\r\n")
+            .await
+            .expect("writes");
+        peer.flush().await.expect("writes");
+        reached.notified().await;
+        // The grace then passes as soon as nothing else is left to run.
+        tokio::time::pause();
+        stop.cancel();
+        serving.await.expect("joins").expect("serves");
+        tell_served(&told.notices(), Served::default(), Bounds::SERVING);
 
-        let records = logs.snapshot().records;
-        let said: Vec<_> = records
-            .iter()
-            .map(|r| (r.message.as_str(), r.fields.as_slice()))
-            .collect();
-        let field = |name: &str, value: &str| (name.to_string(), value.to_string());
-        assert_eq!(
-            said,
-            [
-                (
-                    "could not accept a connection",
-                    &[field("error", "no descriptors")][..]
-                ),
-                (
-                    "closed connections still open at the grace period",
-                    &[
-                        field("address", "127.0.0.1:8443"),
-                        field("connections", "2")
-                    ][..]
-                ),
-            ]
-        );
+        let told = told.take();
+        let [
+            notice @ Notice::OpenAtGrace {
+                connections: 1,
+                grace,
+            },
+        ] = &told[..]
+        else {
+            panic!("{told:?}");
+        };
+        assert_eq!(*grace, Bounds::SERVING.grace);
+        assert_eq!(notice.severity(), Severity::Warning);
     }
 
     /// Its control socket's parent is a file (on Windows, not a pipe name).
@@ -255,6 +263,7 @@ mod tests {
                 socket: Some(socket),
                 ..Default::default()
             })
+            .0
             .expect("resolves")
     }
 
@@ -281,6 +290,7 @@ mod tests {
             (Ipv4Addr::LOCALHOST, 0).into(),
             Router::new(),
             backend::serving_tls(&tls),
+            Told::default().notices(),
             CancellationToken::new(),
         ));
         let port = *bound.wait_for(|&port| port != 0).await.expect("binds");
@@ -353,19 +363,17 @@ mod tests {
     /// having to remember to cancel on the error path.
     #[tokio::test]
     async fn an_error_exit_from_serving_fires_the_handle_too() {
-        crate::install_test_provider();
-        let dir = TempDir::new().expect("a directory");
-        let tls = backend::minted_in(&dir).await;
-        let bootstrap = unbindable_bootstrap(dir.path());
+        let app = Harness::new().await;
+        let bootstrap = unbindable_bootstrap(app.dir());
 
         let stop = CancellationToken::new();
         let consumer = stop.child_token();
         let outcome = run(
             Router::new(),
             ControlRouter::empty(),
+            app.state(),
             &bootstrap,
             HttpsPort::new(bootstrap.https_port),
-            backend::serving_tls(&tls),
             stop,
             std::future::pending(),
         )
@@ -382,6 +390,7 @@ mod tests {
         let socket = dir.path().join("control.sock");
         let bootstrap = bootstrap(dir.path(), socket.clone());
         let store = Store::open_in_memory(None).await.expect("store");
+        store.set_box_state("https.port", "9443").await.unwrap();
         let branding = wslib_appliance_types::Branding::unbranded();
         let told = crate::testing::Told::default();
         let server =
@@ -400,6 +409,16 @@ mod tests {
                 .any(|notice| matches!(notice, crate::Notice::PairMinted { .. })),
             "a pair made before the server is built is told too: {told:?}"
         );
+        let moved = told.iter().find(|notice| {
+            matches!(
+                notice,
+                Notice::HttpsPortNotMoved {
+                    moved: 9443,
+                    configured: 0
+                }
+            )
+        });
+        assert_eq!(moved.expect("told").severity(), Severity::Warning);
 
         manager.stop();
         let served = tokio::time::timeout(crate::tests::WITHIN, serving)
@@ -412,10 +431,26 @@ mod tests {
     #[tokio::test]
     async fn a_port_moved_from_settings_is_reported_only_when_it_differs() {
         let store = Store::open_in_memory(None).await.expect("store");
-        assert_eq!(moved_port(&store, 8443).await, None);
-        for (kept, moved) in [("8443", None), ("9443", Some(9443))] {
-            store.set_box_state("https.port", kept).await.expect("set");
-            assert_eq!(moved_port(&store, 8443).await, moved, "{kept}");
-        }
+        assert!(moved_port(&store, 8443).await.is_none());
+        store
+            .set_box_state("https.port", "8443")
+            .await
+            .expect("set");
+        assert!(moved_port(&store, 8443).await.is_none());
+        store
+            .set_box_state("https.port", "9443")
+            .await
+            .expect("set");
+        let moved = moved_port(&store, 8443).await;
+        assert!(
+            matches!(
+                moved,
+                Some(Notice::HttpsPortNotMoved {
+                    moved: 9443,
+                    configured: 8443
+                })
+            ),
+            "{moved:?}"
+        );
     }
 }

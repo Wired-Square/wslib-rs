@@ -15,7 +15,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
-use wslib_appliance_auth::{AuthError, Awaiting, Refusal, Sessions, SignInError};
+use wslib_appliance_auth::{
+    AuthError, Authenticated, Awaiting, Mismatch, Refusal, Sessions, SignInError,
+};
 use wslib_appliance_store::{Account, Store};
 use wslib_appliance_types::passkey::{
     AssertionCredential, CreationOptions, PasskeyHost, PasskeyRegistration, PasskeyRename,
@@ -35,7 +37,7 @@ use wslib_secret::Secret;
 use crate::audit::Actor;
 use crate::extract::{Identity, SESSION_COOKIE, Vouches};
 use crate::reauth::wrong_password;
-use crate::{ApiError, ApplianceState, Reached, Viewer, audit, reauthenticate};
+use crate::{ApiError, ApplianceState, Notice, Reached, Viewer, audit, reauthenticate};
 
 #[cfg(test)]
 mod tests;
@@ -101,7 +103,7 @@ pub async fn sign_in_failed(app: &ApplianceState, e: SignInError) -> ApiError {
     let method = ("method", SignInMethod::Password.as_str());
     let (tried, target, why, fields) = match &refusal {
         Refusal::NoSuchAccount(tried) => (tried, PASSWORD, "no such account", vec![method]),
-        Refusal::WrongPassword(user) => (
+        Refusal::WrongPassword(user, _) => (
             &user.username,
             PASSWORD,
             "wrong password",
@@ -122,7 +124,39 @@ pub async fn sign_in_failed(app: &ApplianceState, e: SignInError) -> ApiError {
     };
     let message = format!("sign-in refused: {why}");
     crate::__audit_refusal(app, &Tried(tried), target, message, &fields).await;
+    if let Refusal::WrongPassword(user, why) = refusal {
+        tell_mismatch(app, user.id, why);
+    }
     ApiError::Refused
+}
+
+/// Tell the app what a wrong password's row and answer do not say.
+pub(crate) fn tell_mismatch(app: &ApplianceState, user_id: String, why: Mismatch) {
+    app.notices.tell(match why {
+        Mismatch::UnreadableHash(source) => Notice::PasswordHashUnreadable { user_id, source },
+        Mismatch::OverLong => Notice::PasswordOverLong { user_id },
+        _ => return,
+    });
+}
+
+/// Tell the app which check refused a passkey, or whose counter did not move.
+pub(crate) fn tell_passkey(app: &ApplianceState, e: &AuthError) {
+    app.notices.tell(match e {
+        AuthError::PasskeyRefused(ceremony, why) => Notice::PasskeyRefused {
+            ceremony: *ceremony,
+            source: why.clone(),
+        },
+        AuthError::PasskeyCounterDidNotMove {
+            ceremony,
+            user_id,
+            passkey_id,
+        } => Notice::PasskeyCounterDidNotMove {
+            ceremony: *ceremony,
+            user_id: user_id.clone(),
+            passkey_id: passkey_id.clone(),
+        },
+        _ => return,
+    });
 }
 
 /// The sessions of a backend whose resolver reports
@@ -176,16 +210,22 @@ pub fn reauthentication_route<W: ReauthenticationWindow>(window: W) -> Router<Ap
         .layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
-/// What a backend's sign-in answers once `account`'s password was right: 200
+/// What a backend's sign-in answers once an account's password was right: 200
 /// with a session, or 202 with a [`SecondStep`] held against this password hash.
 /// `proof` must have been begun before the password was checked.
 pub async fn password_proved(
     app: &ApplianceState,
     sessions: &impl HostSessions,
-    account: Account,
+    authenticated: Authenticated,
     proof: Proof,
 ) -> Result<Response, ApiError> {
+    let account = authenticated.account;
     let user = &account.user;
+    if let Some(source) = authenticated.not_rehashed {
+        let user_id = user.id.clone();
+        app.notices
+            .tell(Notice::PasswordNotRehashed { user_id, source });
+    }
     let (awaiting, step) = if totp_on(&app.store, &user.id).await? {
         (Awaiting::Code, "code")
     } else if app.store.totp_required(&user.id).await? {
@@ -306,6 +346,11 @@ async fn code_refused(
 ) -> ApiError {
     let why = match &e {
         AuthError::CodeRefused => "the code is wrong",
+        AuthError::UnreadableTotpKey => {
+            let user_id = user.id.clone();
+            app.notices.tell(Notice::TotpKeyUnreadable { user_id });
+            "the code is wrong"
+        }
         AuthError::CodeUsed => "the code was already used",
         AuthError::ClockSkew(_) => "the code is wrong and the clocks disagree",
         AuthError::TooManyCodes(_) => "too many wrong codes, so the password is likely known",
@@ -492,12 +537,13 @@ async fn passkey_refused(
     e: AuthError,
 ) -> ApiError {
     let why = match &e {
-        AuthError::PasskeyRefused(_) => "the passkey was not accepted",
-        AuthError::PasskeyCounterDidNotMove(_) => {
+        AuthError::PasskeyRefused(..) => "the passkey was not accepted",
+        AuthError::PasskeyCounterDidNotMove { .. } => {
             "the passkey's counter did not move, so it may have been cloned"
         }
         _ => return e.into(),
     };
+    tell_passkey(app, &e);
     let claimed = match wslib_appliance_auth::claimed_user_id(credential) {
         Some(id) => app.store.user_by_id(&id).await.ok().flatten(),
         None => None,
@@ -746,7 +792,8 @@ async fn register(
     let passkey = app
         .passkeys
         .finish_registration(&app.store, &rp, &user.id, &body.name, &body.credential)
-        .await?;
+        .await
+        .inspect_err(|e| tell_passkey(&app, e))?;
     audit!(
         &app, &who, "added a passkey",
         "passkey_id" => &passkey.id, "name" => &passkey.name, "host" => &passkey.host,

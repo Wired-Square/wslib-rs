@@ -9,7 +9,7 @@ sessions with the three checks that make revocation immediate.
 use wslib_appliance_auth::{Awaiting, PendingSignIns, Proof, Sessions, authenticate};
 
 let proof = Proof::begin();
-let account = authenticate(&store, "admin", &password).await?;
+let account = authenticate(&store, "admin", &password).await?.account;
 if totp_is_on {
     let begun = pending.begin(&account.user.id, account.password_hash.expose(), Awaiting::Code)?;
     // hand begun.token to the browser for the code step
@@ -20,6 +20,9 @@ if totp_is_on {
 }
 ```
 
+Nothing here logs: what went wrong is in the value or the error a call
+returns, with its cause behind `source()`.
+
 ## What it holds
 
 - **Passwords**: argon2id through `wslib-auth-password`. `authenticate` runs
@@ -29,7 +32,7 @@ if totp_is_on {
   cost. The `Refusal` it carries says which, and who was tried: write it to
   the audit log and never answer it. `wslib-appliance-core`'s
   `sign_in_failed` does both. A hash at weaker parameters is re-hashed at the
-  next sign-in.
+  next sign-in, and `Authenticated::not_rehashed` says why when it was not.
 - **TOTP and recovery codes** through `wslib-auth-totp`. TOTP codes are
   matched one step either side of the box's clock; when the browser's clock
   is more than a minute from the box's, a confirmation is refused unchecked

@@ -7,6 +7,7 @@
 
 use wslib_appliance_store::{Account, Store};
 use wslib_appliance_types::{MAX_PASSWORD_BYTES, MIN_PASSWORD_LEN};
+pub use wslib_auth_password::UnreadableHash;
 use wslib_auth_password::{PasswordError, Policy};
 use wslib_secret::Secret;
 
@@ -33,30 +34,34 @@ pub fn hash_password(password: &str) -> Result<String, AuthError> {
     Ok(POLICY.hash(password)?)
 }
 
-/// Whether `password` matches `account`'s stored PHC string. **Blocks.**
-///
-/// False rather than an error on a hash this cannot parse, or a password over
-/// [`MAX_PASSWORD_BYTES`]. A corrupt row must authenticate nobody, and neither
-/// must look different from a wrong password to whoever is trying — the log
-/// lines below are where they are visible instead.
-pub fn verify_password(account: &Account, password: &str) -> bool {
+/// Why a password did not verify: for the app, never for whoever is trying,
+/// who is told it is wrong whichever this is.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Mismatch {
+    #[error("the password is wrong")]
+    Wrong,
+
+    /// Over [`MAX_PASSWORD_BYTES`], so it is no account's password.
+    #[error("the password tried is over the maximum, so it cannot verify")]
+    OverLong,
+
+    /// No password verifies until the account's is set again.
+    #[error("the stored password hash is unreadable")]
+    UnreadableHash(#[source] UnreadableHash),
+}
+
+/// Verify `password` against `account`'s stored PHC string. **Blocks.**
+pub fn verify_password(account: &Account, password: &str) -> Result<(), Mismatch> {
     let stored = account.password_hash.expose();
-    let verified = wslib_auth_password::verify(stored, password);
-    if verified {
-        return true;
+    if wslib_auth_password::verify(stored, password) {
+        return Ok(());
     }
-    let user_id = &account.user.id;
-    if let Some(error) = wslib_auth_password::why_unreadable(stored) {
-        tracing::error!(
-            %user_id,
-            error = &error as &dyn std::error::Error,
-            "a stored password hash is unreadable"
-        );
-    }
-    if password.len() > MAX_PASSWORD_BYTES {
-        tracing::warn!(%user_id, "a password tried is over the maximum, so it cannot verify");
-    }
-    false
+    Err(match wslib_auth_password::why_unreadable(stored) {
+        Some(why) => Mismatch::UnreadableHash(why),
+        None if password.len() > MAX_PASSWORD_BYTES => Mismatch::OverLong,
+        None => Mismatch::Wrong,
+    })
 }
 
 /// Whether no new account may take `name`: one containing `:`, or starting with
@@ -72,6 +77,28 @@ pub fn is_reserved_username(name: &str) -> bool {
             .is_some_and(|start| start.eq_ignore_ascii_case(SOCKET))
 }
 
+/// An account whose password was right.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Authenticated {
+    pub account: Account,
+    /// Set when the stored hash is weaker than new ones and stays so.
+    pub not_rehashed: Option<NotRehashed>,
+}
+
+/// Why a sign-in left a weak password hash as it was. The sign-in stands.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum NotRehashed {
+    /// The change stands.
+    #[error("the password changed while its hash was re-made")]
+    PasswordChanged,
+
+    /// The next sign-in tries again.
+    #[error("the password's hash could not be re-made")]
+    Failed(#[from] AuthError),
+}
+
 /// Check a username and password.
 ///
 /// Every refusal is a [`SignInError::Refused`] for the caller to audit. A
@@ -85,12 +112,13 @@ pub fn is_reserved_username(name: &str) -> bool {
 /// A hash that `needs_rehash` is rewritten once the sign-in has passed every
 /// check, and the account is returned with the hash now stored. A rewrite lost
 /// to another sign-in's returns that one's hash; one lost to a password change,
-/// or failed, returns the account as it was verified.
+/// or failed, returns the account as it was verified, with
+/// [`why`](Authenticated::not_rehashed).
 pub async fn authenticate(
     store: &Store,
     username: &str,
     password: &str,
-) -> Result<Account, SignInError> {
+) -> Result<Authenticated, SignInError> {
     let account = store
         .user_by_username(username)
         .await
@@ -100,7 +128,10 @@ pub async fn authenticate(
     let candidate = password.to_string();
     let verified = off_thread(move || match &tried {
         Some(tried) => verify_password(tried, &candidate),
-        None => wslib_auth_password::verify_absent(&candidate),
+        None => {
+            wslib_auth_password::verify_absent(&candidate);
+            Err(Mismatch::Wrong)
+        }
     })
     .await?;
 
@@ -113,8 +144,9 @@ pub async fn authenticate(
         return Err(SignInError::Refused(Refusal::NoSuchAccount(tried)));
     };
 
-    if !verified {
-        return Err(SignInError::Refused(Refusal::WrongPassword(account.user)));
+    if let Err(why) = verified {
+        let refusal = Refusal::WrongPassword(account.user, why);
+        return Err(SignInError::Refused(refusal));
     }
 
     if !account.user.enabled {
@@ -124,47 +156,46 @@ pub async fn authenticate(
     Ok(rehashed(store, account, password).await)
 }
 
-async fn rehashed(store: &Store, account: Account, password: &str) -> Account {
-    if !wslib_auth_password::needs_rehash(account.password_hash.expose()) {
-        return account;
+async fn rehashed(store: &Store, account: Account, password: &str) -> Authenticated {
+    let (account, not_rehashed) =
+        if !wslib_auth_password::needs_rehash(account.password_hash.expose()) {
+            (account, None)
+        } else {
+            match rewrite(store, &account, password).await {
+                Ok(rewritten) => (rewritten, None),
+                Err(why) => (account, Some(why)),
+            }
+        };
+    Authenticated {
+        account,
+        not_rehashed,
     }
-    match rewrite(store, &account, password).await {
-        Ok(Some(rewritten)) => return rewritten,
-        Ok(None) => tracing::info!(
-            user_id = %account.user.id,
-            "the password changed while its hash was re-made; the change stands"
-        ),
-        Err(e) => tracing::warn!(
-            user_id = %account.user.id,
-            error = &e as &dyn std::error::Error,
-            "a password hash at old parameters was not re-hashed"
-        ),
-    }
-    account
 }
 
 /// `account` as stored once its hash is re-made, by this write or by a
-/// concurrent sign-in's; `None` if the password has changed since.
-async fn rewrite(
-    store: &Store,
-    account: &Account,
-    password: &str,
-) -> Result<Option<Account>, AuthError> {
+/// concurrent sign-in's.
+async fn rewrite(store: &Store, account: &Account, password: &str) -> Result<Account, NotRehashed> {
     let candidate = password.to_owned();
-    let fresh = off_thread(move || wslib_auth_password::rehash(&candidate)).await??;
+    let fresh = off_thread(move || wslib_auth_password::rehash(&candidate))
+        .await?
+        .map_err(AuthError::from)?;
     let (id, verified) = (&account.user.id, account.password_hash.expose());
-    if store.rehash_password(id, verified, &fresh).await? {
+    let written = store.rehash_password(id, verified, &fresh).await;
+    if written.map_err(AuthError::from)? {
         let password_hash = Secret::new(fresh);
-        return Ok(Some(Account {
+        return Ok(Account {
             password_hash,
             ..account.clone()
-        }));
+        });
     }
-    let Some(stored) = store.user_by_id(id).await? else {
-        return Ok(None);
-    };
+    let stored = store.user_by_id(id).await.map_err(AuthError::from)?;
+    let stored = stored.ok_or(NotRehashed::PasswordChanged)?;
     let candidate = password.to_owned();
-    off_thread(move || verify_password(&stored, &candidate).then_some(stored)).await
+    off_thread(move || match verify_password(&stored, &candidate) {
+        Ok(()) => Ok(stored),
+        Err(_) => Err(NotRehashed::PasswordChanged),
+    })
+    .await?
 }
 
 #[cfg(test)]
@@ -200,10 +231,11 @@ mod tests {
         let store = store().await;
         let created = user(&store, "admin", Role::Admin).await;
 
-        let account = authenticate(&store, "admin", PASSWORD)
+        let signed_in = authenticate(&store, "admin", PASSWORD)
             .await
             .expect("the password");
-        assert_eq!(account.user.id, created.id);
+        assert_eq!(signed_in.account.user.id, created.id);
+        assert!(signed_in.not_rehashed.is_none(), "nothing to re-hash");
 
         let after = stored(&store, &created.id).await;
         assert_eq!(
@@ -222,17 +254,40 @@ mod tests {
             .await
             .expect("disable");
         let disabled = stored(&store, &disabled.id).await.user;
+        let corrupt = user(&store, "corrupt", Role::Viewer).await;
+        store
+            .set_password(&corrupt.id, "not a phc string")
+            .await
+            .expect("corrupt the row");
+        let over_long = "x".repeat(MAX_PASSWORD_BYTES + 1);
 
-        for (username, password, why) in [
-            ("nobody", PASSWORD, Refusal::NoSuchAccount("nobody".into())),
+        type Is<'a> = &'a dyn Fn(&Refusal) -> bool;
+        let no_such = |name: &'static str| move |refusal: &Refusal| matches!(refusal, Refusal::NoSuchAccount(tried) if tried == name);
+        let cases: [(&str, &str, Is); 6] = [
+            ("nobody", PASSWORD, &no_such("nobody")),
+            ("Onboarding", PASSWORD, &no_such("\"Onboarding\"")),
             (
-                "Onboarding",
-                PASSWORD,
-                Refusal::NoSuchAccount("\"Onboarding\"".into()),
+                "admin",
+                "the wrong password",
+                &|refusal| matches!(refusal, Refusal::WrongPassword(user, Mismatch::Wrong) if *user == admin),
             ),
-            ("admin", "the wrong password", Refusal::WrongPassword(admin)),
-            ("disabled", PASSWORD, Refusal::Disabled(disabled)),
-        ] {
+            (
+                "admin",
+                &over_long,
+                &|refusal| matches!(refusal, Refusal::WrongPassword(user, Mismatch::OverLong) if *user == admin),
+            ),
+            (
+                "corrupt",
+                PASSWORD,
+                &|refusal| matches!(refusal, Refusal::WrongPassword(user, Mismatch::UnreadableHash(_)) if *user == corrupt),
+            ),
+            (
+                "disabled",
+                PASSWORD,
+                &|refusal| matches!(refusal, Refusal::Disabled(user) if *user == disabled),
+            ),
+        ];
+        for (username, password, is) in cases {
             let e = authenticate(&store, username, password)
                 .await
                 .expect_err("must refuse");
@@ -240,25 +295,45 @@ mod tests {
             assert_eq!(format!("{e:?}"), "Refused(Refusal)");
             assert!(std::error::Error::source(&e).is_none());
             assert!(
-                matches!(e, SignInError::Refused(refusal) if refusal == why),
+                matches!(e, SignInError::Refused(refusal) if is(&refusal)),
                 "{username}"
             );
         }
     }
 
     #[tokio::test]
-    async fn a_corrupt_row_refuses_rather_than_erroring_differently() {
+    async fn an_unreadable_hash_keeps_the_hashers_reason_and_quotes_none_of_it() {
         let store = store().await;
-        let created = user(&store, "admin", Role::Admin).await;
-        store
-            .set_password(&created.id, "not a phc string")
-            .await
-            .expect("corrupt the row");
+        let corrupt = user_with_hash(&store, "$argon2id$v=19$s3cr3t").await;
+        let account = stored(&store, &corrupt.id).await;
+        let mismatch = verify_password(&account, PASSWORD).expect_err("unreadable");
+        let why = std::error::Error::source(&mismatch).expect("the reason");
+        assert!(why.is::<UnreadableHash>(), "{why:?}");
+        let because = why.source().expect("the parser's error");
+        let said = format!("{mismatch} {mismatch:?} {why} {because}");
+        assert!(!said.contains("s3cr3t"), "{said}");
+    }
 
-        let e = authenticate(&store, "admin", PASSWORD)
+    #[tokio::test]
+    async fn a_re_hash_that_fails_leaves_the_sign_in_good_and_says_why() {
+        let store = store().await;
+        let created = user_with_hash(&store, WEAK_HASH).await;
+        sqlx::query(
+            "CREATE TRIGGER full BEFORE UPDATE OF password_hash ON users \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .execute(store.pool())
+        .await
+        .expect("a store that refuses the write");
+
+        let signed_in = authenticate(&store, "admin", PASSWORD)
             .await
-            .expect_err("must refuse");
-        assert!(matches!(e, SignInError::Refused(_)), "{e:?}");
+            .expect("not a failed sign-in");
+        assert_eq!(signed_in.account.user.id, created.id);
+        assert_eq!(signed_in.account.password_hash.expose(), WEAK_HASH);
+        let why = signed_in.not_rehashed.expect("why not");
+        let cause = std::error::Error::source(&why).and_then(|e| e.downcast_ref());
+        assert!(matches!(cause, Some(AuthError::Store(_))), "{why:?}");
     }
 
     #[tokio::test]
@@ -266,16 +341,17 @@ mod tests {
         let store = store().await;
         let created = user_with_hash(&store, WEAK_HASH).await;
 
-        let account = authenticate(&store, "admin", PASSWORD)
+        let signed_in = authenticate(&store, "admin", PASSWORD)
             .await
             .expect("sign in");
         let rewritten = stored(&store, &created.id).await.password_hash;
         assert_ne!(rewritten.expose(), WEAK_HASH);
         assert_eq!(
-            account.password_hash.expose(),
+            signed_in.account.password_hash.expose(),
             rewritten.expose(),
             "returned as written"
         );
+        assert!(signed_in.not_rehashed.is_none(), "re-hashed");
     }
 
     #[tokio::test]
@@ -320,14 +396,18 @@ mod tests {
         }
         held.commit().await.expect("commit");
 
-        let account = signing_in
+        let signed_in = signing_in
             .await
             .expect("the task")
             .expect("not a failed sign-in");
         assert_eq!(
-            account.password_hash.expose(),
+            signed_in.account.password_hash.expose(),
             WEAK_HASH,
             "the hash it verified"
+        );
+        assert!(
+            matches!(signed_in.not_rehashed, Some(NotRehashed::PasswordChanged)),
+            "{signed_in:?}"
         );
         let after = stored(&store, &created.id).await;
         assert_eq!(after.password_hash.expose(), "changed");

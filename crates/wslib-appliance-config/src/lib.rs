@@ -1,8 +1,8 @@
 //! The settings that have to be known before there is a database.
 //!
 //! The order is `flag > env > file > package > default`; an unrecognised key in
-//! either file refuses to start, and each setting read and ignored is warned
-//! about, unless the package's value lost. A product's own keys go under `[app]`.
+//! either file refuses to start, and each setting read and ignored is a
+//! [`ConfigWarning`], unless the package's value lost. A product's own keys go under `[app]`.
 //!
 //! The package's file is `<PREFIX>_PACKAGE_CONFIG`: absolute, readable, and
 //! without `[app]`. Defaults come from systemd's `STATE_DIRECTORY`,
@@ -29,11 +29,53 @@ pub use wslib_http_scaffold::BasePath;
 /// Re-exported, because [`Bootstrap::app`] is one of its types.
 pub use toml;
 
-/// A setting more than one source answered: the losing spelling and the one in force.
-#[derive(Debug, PartialEq, Eq)]
-struct Shadowed {
-    ignored: String,
-    winner: String,
+/// How serious something the appliance reports is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// Something asked for was not done.
+    Error,
+    /// The appliance went on without something it should have had.
+    Warning,
+    Info,
+}
+
+/// Something [`Resolver::resolve`] found that does not stop the appliance.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ConfigWarning {
+    /// As a product with no browser bundle has it.
+    #[error("there is no browser bundle at {}, so only the API is served", path.display())]
+    NoBundle { path: PathBuf },
+
+    #[error("the default browser bundle cannot be served from, so only the API is served")]
+    BundleUnservable(#[source] ConfigError),
+
+    /// A setting more than one source answered, by the losing spelling and the
+    /// one in force.
+    #[error(
+        "{ignored} is ignored, because {winner} answers it too and wins (the configuration file is {})",
+        config_path.display()
+    )]
+    Ignored {
+        config_path: PathBuf,
+        ignored: String,
+        winner: String,
+    },
+
+    #[error(
+        "{} is readable by every account on this box; chmod 0640 if anything in it is not theirs to read",
+        path.display()
+    )]
+    ReadableByEveryone { path: PathBuf },
+}
+
+impl ConfigWarning {
+    pub fn severity(&self) -> Severity {
+        match self {
+            Self::NoBundle { .. } => Severity::Info,
+            _ => Severity::Warning,
+        }
+    }
 }
 
 /// Everything that has to be known before the database is open; only
@@ -192,41 +234,28 @@ pub fn default_ui_dir(name: &str) -> PathBuf {
     PathBuf::from(format!("/usr/share/{name}/ui"))
 }
 
-/// The bundle directory, or `None` when there is no bundle to serve, by the rule
-/// on [`Bootstrap::ui`].
-fn bundle_at(path: PathBuf, named: bool) -> Result<Option<PathBuf>, ConfigError> {
-    let unservable = match std::fs::metadata(&path) {
-        Ok(meta) if meta.is_dir() => return Ok(Some(path)),
-        Ok(_) => ConfigError::Ui {
-            path: path.clone(),
+fn bundle_at(path: PathBuf) -> Result<PathBuf, ConfigError> {
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_dir() => Ok(path),
+        Ok(_) => Err(ConfigError::Ui {
+            path,
             because: "this is not a directory".to_string(),
-        },
-        Err(source) => ConfigError::UiUnreadable {
-            path: path.clone(),
-            source,
-        },
-    };
-
-    if named {
-        return Err(unservable);
+        }),
+        Err(source) => Err(ConfigError::UiUnreadable { path, source }),
     }
-    match &unservable {
-        ConfigError::UiUnreadable { source, .. }
+}
+
+fn default_bundle(path: PathBuf, warnings: &mut Vec<ConfigWarning>) -> Option<PathBuf> {
+    match bundle_at(path) {
+        Ok(bundle) => return Some(bundle),
+        Err(ConfigError::UiUnreadable { path, source })
             if source.kind() == std::io::ErrorKind::NotFound =>
         {
-            tracing::info!(
-                ui = %path.display(),
-                "no browser bundle here, so this appliance serves its API and nothing else"
-            );
+            warnings.push(ConfigWarning::NoBundle { path });
         }
-        _ => tracing::warn!(
-            ui = %path.display(),
-            error = &unservable as &dyn std::error::Error,
-            "there is something at the default browser-bundle location that cannot be served \
-             from, so this appliance is serving its API only"
-        ),
+        Err(unservable) => warnings.push(ConfigWarning::BundleUnservable(unservable)),
     }
-    Ok(None)
+    None
 }
 
 /// The file at `path`, refusing a retired or unrecognised key outside `[app]`.
@@ -249,17 +278,6 @@ fn known_keys_from(path: &Path, named: bool) -> Result<FileConfig, ConfigError> 
         });
     }
     Ok(file)
-}
-
-fn warn_about_shadowed(path: &Path, shadowed: &[Shadowed]) {
-    for s in shadowed {
-        tracing::warn!(
-            config = %path.display(),
-            ignored = %s.ignored,
-            winner = %s.winner,
-            "this setting is being ignored — it is answered somewhere else, and that wins"
-        );
-    }
 }
 
 /// Resolves the bootstrap settings for the product whose files are spelt `name`
@@ -286,14 +304,22 @@ impl Resolver {
         self
     }
 
-    /// Read the file the flags point at and settle every setting against it.
-    pub fn resolve(&self, args: &ApplianceArgs) -> Result<Bootstrap, ConfigError> {
-        let (bootstrap, shadowed) = self.settle(args)?;
-        warn_about_shadowed(&bootstrap.config_path, &shadowed);
-        Ok(bootstrap)
+    /// Read the file the flags point at and settle every setting against it,
+    /// with what was found on the way, whether or not it settled.
+    pub fn resolve(
+        &self,
+        args: &ApplianceArgs,
+    ) -> (Result<Bootstrap, ConfigError>, Vec<ConfigWarning>) {
+        let mut warnings = Vec::new();
+        let settled = self.settle(args, &mut warnings);
+        (settled, warnings)
     }
 
-    fn settle(&self, args: &ApplianceArgs) -> Result<(Bootstrap, Vec<Shadowed>), ConfigError> {
+    fn settle(
+        &self,
+        args: &ApplianceArgs,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> Result<Bootstrap, ConfigError> {
         let config_dir = systemd_dir("CONFIGURATION_DIRECTORY");
 
         let named = args
@@ -313,12 +339,15 @@ impl Resolver {
         };
 
         let file = known_keys_from(&config_path, named.is_some())?;
-        warn_if_everyone_can_read(&config_path);
+        if everyone_can_read(&config_path) {
+            warnings.push(ConfigWarning::ReadableByEveryone {
+                path: config_path.clone(),
+            });
+        }
         let package = self.package_file()?;
 
         let state_dir = systemd_dir("STATE_DIRECTORY");
         let runtime_dir = systemd_dir("RUNTIME_DIRECTORY");
-        let mut shadowed = Vec::new();
         let serving = &self.serving;
 
         let redirect_port = self
@@ -326,7 +355,8 @@ impl Resolver {
                 Key::REDIRECT_PORT,
                 serving.redirect_port,
                 [file.redirect_port, package.redirect_port],
-                &mut shadowed,
+                &config_path,
+                warnings,
             )?
             .unwrap_or(0);
 
@@ -335,7 +365,8 @@ impl Resolver {
                 Key::DB,
                 args.db.clone(),
                 [file.db, package.db],
-                &mut shadowed,
+                &config_path,
+                warnings,
             )?
             .unwrap_or_else(|| state_dir.join(format!("{}.db", self.name)));
         let bind_address = self
@@ -343,7 +374,8 @@ impl Resolver {
                 Key::BIND_ADDRESS,
                 serving.bind_address,
                 [file.bind_address, package.bind_address],
-                &mut shadowed,
+                &config_path,
+                warnings,
             )?
             .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         let https_port = self
@@ -351,7 +383,8 @@ impl Resolver {
                 Key::HTTPS_PORT,
                 serving.https_port,
                 [file.https_port, package.https_port],
-                &mut shadowed,
+                &config_path,
+                warnings,
             )?
             .unwrap_or(8443);
         let socket = self
@@ -359,7 +392,8 @@ impl Resolver {
                 Key::SOCKET,
                 args.socket.clone(),
                 [file.socket, package.socket],
-                &mut shadowed,
+                &config_path,
+                warnings,
             )?
             .unwrap_or_else(|| default_socket(&runtime_dir, &self.name));
         let tls = {
@@ -367,13 +401,15 @@ impl Resolver {
                 Key::TLS_CERT,
                 serving.tls_cert.clone(),
                 [file.tls.cert, package.tls.cert],
-                &mut shadowed,
+                &config_path,
+                warnings,
             )?;
             let key = self.pick(
                 Key::TLS_KEY,
                 serving.tls_key.clone(),
                 [file.tls.key, package.tls.key],
-                &mut shadowed,
+                &config_path,
+                warnings,
             )?;
             let default = Tls::default_in(&state_dir);
             match (cert, key) {
@@ -388,10 +424,11 @@ impl Resolver {
             Key::UI,
             args.ui.clone(),
             [file.ui, package.ui],
-            &mut shadowed,
+            &config_path,
+            warnings,
         )? {
-            Some(asked_for) => bundle_at(asked_for, true)?,
-            None => bundle_at(default_ui_dir(&self.name), false)?,
+            Some(asked_for) => Some(bundle_at(asked_for)?),
+            None => default_bundle(default_ui_dir(&self.name), warnings),
         };
 
         let base_path = self
@@ -399,11 +436,12 @@ impl Resolver {
                 Key::BASE_PATH,
                 args.base_path.clone(),
                 [file.base_path, package.base_path],
-                &mut shadowed,
+                &config_path,
+                warnings,
             )?
             .unwrap_or_default();
 
-        let bootstrap = Bootstrap {
+        Ok(Bootstrap {
             name: self.name.clone(),
             state_dir,
             config_dir,
@@ -420,8 +458,7 @@ impl Resolver {
             app: file.app,
             browser_onboarding: self.switch("ONBOARDING", "browser", "socket")?,
             proxied: self.proxied()?,
-        };
-        Ok((bootstrap, shadowed))
+        })
     }
 
     /// The file `<PREFIX>_PACKAGE_CONFIG` names, or an empty one when it is unset.
@@ -549,7 +586,8 @@ impl Resolver {
         key: Key,
         flag: Option<T>,
         [file, package]: [Option<T>; 2],
-        shadowed: &mut Vec<Shadowed>,
+        config_path: &Path,
+        warnings: &mut Vec<ConfigWarning>,
     ) -> Result<Option<T>, ConfigError>
     where
         T: FromStr,
@@ -575,7 +613,8 @@ impl Resolver {
             return Ok(package);
         };
         for (loser, _) in answered {
-            shadowed.push(Shadowed {
+            warnings.push(ConfigWarning::Ignored {
+                config_path: config_path.to_path_buf(),
                 ignored: key.spell(loser, &self.env_prefix),
                 winner: key.spell(winner, &self.env_prefix),
             });
@@ -672,21 +711,15 @@ impl Key {
 /// The configuration directory is traversable by every account, so the file is
 /// as private as its own mode.
 #[cfg(unix)]
-fn warn_if_everyone_can_read(config_path: &Path) {
+fn everyone_can_read(config_path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    if let Ok(metadata) = std::fs::metadata(config_path)
-        && metadata.permissions().mode() & 0o004 != 0
-    {
-        tracing::warn!(
-            config = %config_path.display(),
-            "this file is readable by every account on this box; chmod 0640 if anything in it \
-             is not theirs to read"
-        );
-    }
+    std::fs::metadata(config_path).is_ok_and(|file| file.permissions().mode() & 0o004 != 0)
 }
 
 #[cfg(not(unix))]
-fn warn_if_everyone_can_read(_config_path: &Path) {}
+fn everyone_can_read(_config_path: &Path) -> bool {
+    false
+}
 
 /// The first entry of a systemd directory variable, which is a colon-separated
 /// list; absent is the empty path.
@@ -784,6 +817,26 @@ mod tests {
         Resolver::new("testapp", PREFIX)
     }
 
+    impl Resolver {
+        fn settled(&self, args: &ApplianceArgs) -> Result<Bootstrap, ConfigError> {
+            self.resolve(args).0
+        }
+    }
+
+    /// What was ignored and for what, from the warnings that say so.
+    fn ignored(warnings: &[ConfigWarning]) -> Vec<(&str, &str)> {
+        let mut pairs = Vec::new();
+        for warning in warnings {
+            if let ConfigWarning::Ignored {
+                ignored, winner, ..
+            } = warning
+            {
+                pairs.push((ignored.as_str(), winner.as_str()));
+            }
+        }
+        pairs
+    }
+
     #[test]
     fn every_settings_three_spellings_are_the_ones_that_are_declared() {
         use std::collections::BTreeSet;
@@ -858,9 +911,8 @@ mod tests {
     #[test]
     fn nothing_configured_at_all_still_starts() {
         let _env = Env::set(&[]);
-        let (b, shadowed) = resolver()
-            .settle(&ApplianceArgs::default())
-            .expect("defaults alone must resolve");
+        let (b, warnings) = resolver().resolve(&ApplianceArgs::default());
+        let b = b.expect("defaults alone must resolve");
 
         assert_eq!(b.db, PathBuf::from("testapp.db"));
         #[cfg(unix)]
@@ -871,23 +923,27 @@ mod tests {
         assert_eq!(b.bind_address, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         assert_eq!(b.https_port, 8443);
         assert_eq!(b.redirect_port, None);
-        assert!(shadowed.is_empty());
         assert_eq!(b.ui, None);
+        let [ConfigWarning::NoBundle { path }] = &warnings[..] else {
+            panic!("{warnings:?}");
+        };
+        assert_eq!(*path, default_ui_dir("testapp"));
+        assert_eq!(warnings[0].severity(), Severity::Info);
     }
 
     #[test]
     fn the_configuration_directory_is_the_units_else_the_named_files() {
         let _env = Env::set(&[("CONFIGURATION_DIRECTORY", "/etc/testapp")]);
         let (dir, named) = with_file("");
-        let b = resolver().resolve(&named).expect("resolves");
+        let b = resolver().settled(&named).expect("resolves");
         assert_eq!(b.config_dir, PathBuf::from("/etc/testapp"));
         drop(_env);
 
         let _env = Env::set(&[]);
-        let b = resolver().resolve(&named).expect("resolves");
+        let b = resolver().settled(&named).expect("resolves");
         assert_eq!(b.config_dir, dir.path());
         let b = resolver()
-            .resolve(&ApplianceArgs::default())
+            .settled(&ApplianceArgs::default())
             .expect("resolves");
         assert_eq!(
             b.config_dir,
@@ -904,7 +960,7 @@ mod tests {
             ("CONFIGURATION_DIRECTORY", "/etc/testapp"),
         ]);
         let b = resolver()
-            .resolve(&ApplianceArgs::default())
+            .settled(&ApplianceArgs::default())
             .expect("resolves");
 
         assert_eq!(b.db, PathBuf::from("/var/lib/testapp/testapp.db"));
@@ -922,7 +978,7 @@ mod tests {
     fn a_units_second_state_directory_does_not_become_one_path_with_a_colon_in_it() {
         let _env = Env::set(&[("STATE_DIRECTORY", "/var/lib/testapp:/var/lib/testapp-spool")]);
         let b = resolver()
-            .resolve(&ApplianceArgs::default())
+            .settled(&ApplianceArgs::default())
             .expect("resolves");
         assert_eq!(b.state_dir, PathBuf::from("/var/lib/testapp"));
         assert_eq!(b.db, PathBuf::from("/var/lib/testapp/testapp.db"));
@@ -933,14 +989,14 @@ mod tests {
         let _env = Env::set(&[("TESTAPP_HTTPS_PORT", "9001")]);
         let (_dir, args) = with_file("https_port = 1234\nbind_address = \"127.0.0.1\"\n");
 
-        let b = resolver().resolve(&args).expect("resolves");
+        let b = resolver().settled(&args).expect("resolves");
         assert_eq!(b.https_port, 9001);
         let b = resolver()
             .serving(&ServingArgs {
                 https_port: Some(4443),
                 ..Default::default()
             })
-            .resolve(&args)
+            .settled(&args)
             .expect("resolves");
         assert_eq!(b.https_port, 4443);
         assert_eq!(b.bind_address, "127.0.0.1".parse::<IpAddr>().unwrap());
@@ -952,7 +1008,7 @@ mod tests {
             let _env = Env::set(env);
             let (_dir, mut args) = with_file(file);
             args.base_path = flag.map(|f| f.parse().unwrap());
-            resolver().resolve(&args).map(|b| b.base_path.to_string())
+            resolver().settled(&args).map(|b| b.base_path.to_string())
         };
         let env = [("TESTAPP_BASE_PATH", "/apps/env")];
         let file = "base_path = \"apps/file\"\n";
@@ -972,26 +1028,75 @@ mod tests {
 
     #[test]
     fn every_setting_that_was_answered_twice_is_named() {
-        let _env = Env::set(&[("TESTAPP_DB", "/tmp/from-env.db")]);
-        let (_dir, args) = with_file("https_port = 1234\ndb = \"/tmp/from-file.db\"\n");
+        let _env = Env::set(&[
+            ("TESTAPP_DB", "/tmp/from-env.db"),
+            ("TESTAPP_REDIRECT_PORT", "80"),
+        ]);
+        let (_dir, args) =
+            with_file("https_port = 1234\ndb = \"/tmp/from-file.db\"\nredirect_port = 0\n");
         let serving = ServingArgs {
             https_port: Some(4443),
             ..Default::default()
         };
 
-        let (_, shadowed) = resolver()
-            .serving(&serving)
-            .settle(&args)
-            .expect("resolves");
-
-        let lost = |ignored: &str, winner: &str| Shadowed {
-            ignored: ignored.to_string(),
-            winner: winner.to_string(),
-        };
+        let (b, warnings) = resolver().serving(&serving).resolve(&args);
+        assert!(b.is_ok(), "{b:?}");
         assert_eq!(
-            shadowed,
-            [lost("db", "TESTAPP_DB"), lost("https_port", "--https-port")]
+            ignored(&warnings),
+            [
+                ("redirect_port", "TESTAPP_REDIRECT_PORT"),
+                ("db", "TESTAPP_DB"),
+                ("https_port", "--https-port")
+            ]
         );
+        let first = warnings
+            .iter()
+            .find(|w| matches!(w, ConfigWarning::Ignored { .. }))
+            .expect("one");
+        assert_eq!(first.severity(), Severity::Warning);
+        assert_eq!(
+            first.to_string(),
+            format!(
+                "redirect_port is ignored, because TESTAPP_REDIRECT_PORT answers it too and \
+                 wins (the configuration file is {})",
+                args.config.expect("named").display()
+            )
+        );
+    }
+
+    #[test]
+    fn a_warning_found_before_a_refusal_comes_back_with_it() {
+        let _env = Env::set(&[
+            ("TESTAPP_DB", "/tmp/from-env.db"),
+            ("TESTAPP_HTTPS_PORT", "many"),
+        ]);
+        let (_dir, args) = with_file("db = \"/tmp/from-file.db\"\n");
+        let (refused, warnings) = resolver().resolve(&args);
+        assert!(
+            matches!(refused, Err(ConfigError::EnvUnusable { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(ignored(&warnings), [("db", "TESTAPP_DB")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_every_account_can_read_is_warned_about_and_a_private_one_is_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = Env::set(&[("TESTAPP_HTTPS_PORT", "many")]);
+        let (_dir, args) = with_file("");
+        let file = args.config.clone().expect("named");
+        let warned = |mode| {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).expect("chmod");
+            resolver().resolve(&args).1
+        };
+        assert!(warned(0o640).is_empty());
+        let warnings = warned(0o644);
+        let [warning @ ConfigWarning::ReadableByEveryone { path }] = &warnings[..] else {
+            panic!("{warnings:?}");
+        };
+        assert_eq!(*path, file);
+        assert_eq!(warning.severity(), Severity::Warning);
     }
 
     #[test]
@@ -999,7 +1104,7 @@ mod tests {
         let _env = Env::set(&[]);
         let (_dir, args) = with_file("bnid = \"0.0.0.0\"\n");
         let e = resolver()
-            .resolve(&args)
+            .settled(&args)
             .expect_err("an unrecognised key must be fatal");
         assert!(e.to_string().contains("bnid"), "{e}");
     }
@@ -1009,7 +1114,7 @@ mod tests {
         let _env = Env::set(&[]);
         let (_dir, args) = with_file("ssh_user = \"root\"\n");
         let e = resolver()
-            .resolve(&args)
+            .settled(&args)
             .expect_err("a retired key is fatal");
         assert!(
             matches!(&e, ConfigError::Retired { key, .. } if key == "ssh_user"),
@@ -1027,13 +1132,13 @@ mod tests {
         let _env = Env::set(&[]);
         let (_dir, args) = with_file("");
         assert_eq!(
-            resolver().resolve(&args).expect("resolves").redirect_port,
+            resolver().settled(&args).expect("resolves").redirect_port,
             None
         );
 
         let (_dir, args) = with_file("redirect_port = 8080\n");
         assert_eq!(
-            resolver().resolve(&args).expect("resolves").redirect_port,
+            resolver().settled(&args).expect("resolves").redirect_port,
             Some(8080)
         );
     }
@@ -1042,7 +1147,7 @@ mod tests {
     fn an_unusable_variable_is_refused_by_name_and_value() {
         let _env = Env::set(&[("TESTAPP_HTTPS_PORT", "eight thousand")]);
         let e = resolver()
-            .resolve(&ApplianceArgs::default())
+            .settled(&ApplianceArgs::default())
             .expect_err("a port that is not a number must fail");
         let rendered = e.to_string();
         assert!(rendered.contains("TESTAPP_HTTPS_PORT"), "{rendered}");
@@ -1053,7 +1158,7 @@ mod tests {
     fn an_empty_variable_is_not_an_answer() {
         let _env = Env::set(&[("TESTAPP_DB", "")]);
         let b = resolver()
-            .resolve(&ApplianceArgs::default())
+            .settled(&ApplianceArgs::default())
             .expect("resolves");
         assert_eq!(b.db, PathBuf::from("testapp.db"));
     }
@@ -1064,7 +1169,7 @@ mod tests {
         let resolved = |vars: &[(&str, &str)]| {
             let _env = Env::set(vars);
             resolver()
-                .resolve(&ApplianceArgs::default())
+                .settled(&ApplianceArgs::default())
                 .map(|b| b.browser_onboarding)
         };
         assert_eq!(resolved(&[]).ok(), Some(false));
@@ -1085,7 +1190,7 @@ mod tests {
         let resolved = |vars: &[(&str, &str)]| {
             let _env = Env::set(vars);
             resolver()
-                .resolve(&ApplianceArgs::default())
+                .settled(&ApplianceArgs::default())
                 .map(|b| b.proxied)
         };
         let (path, uid) = ("TESTAPP_APP_SOCKET", "TESTAPP_CONSOLE_UID");
@@ -1133,7 +1238,7 @@ mod tests {
                 let _env = Env::set(&[(other, value)]);
                 unsafe { std::env::set_var(raw, std::ffi::OsStr::from_bytes(b"/run/\xff")) };
                 let e = resolver()
-                    .resolve(&ApplianceArgs::default())
+                    .settled(&ApplianceArgs::default())
                     .expect_err("refused");
                 assert!(
                     matches!(&e, ConfigError::Env { var, because, .. } if var == raw && because == "not UTF-8"),
@@ -1151,7 +1256,7 @@ mod tests {
         let resolved = |vars: &[(&str, &str)]| {
             let _env = Env::set(vars);
             resolver()
-                .resolve(&ApplianceArgs::default())
+                .settled(&ApplianceArgs::default())
                 .map(|b| b.proxied.and_then(|p| p.hooks_socket))
         };
         let (path, uid, var) = (
@@ -1185,7 +1290,7 @@ mod tests {
             let _env = Env::set(&[(path, app), (uid, "0")]);
             unsafe { std::env::set_var(var, std::ffi::OsStr::from_bytes(b"/run/\xff")) };
             let e = resolver()
-                .resolve(&ApplianceArgs::default())
+                .settled(&ApplianceArgs::default())
                 .expect_err("refused");
             assert!(
                 matches!(&e, ConfigError::Env { var: refused, because, .. } if refused == var && because == "not UTF-8"),
@@ -1202,7 +1307,7 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            resolver().resolve(&args).is_err(),
+            resolver().settled(&args).is_err(),
             "naming a file that is not there means the flag did nothing"
         );
     }
@@ -1223,17 +1328,20 @@ mod tests {
         let file = here.join("index.html");
         std::fs::write(&file, "<!doctype html>").expect("write");
 
+        let mut warnings = Vec::new();
         assert_eq!(
-            bundle_at(here.clone(), false).ok(),
-            Some(Some(here.clone()))
+            default_bundle(here.clone(), &mut warnings),
+            Some(here.clone())
         );
-        assert_eq!(
-            bundle_at(here, true).ok(),
-            Some(Some(dir.path().to_path_buf()))
-        );
+        assert!(warnings.is_empty());
+        assert_eq!(bundle_at(here.clone()).ok(), Some(here));
 
-        assert_eq!(bundle_at(absent.clone(), false).ok(), Some(None));
-        let unread = bundle_at(absent.clone(), true).expect_err("named and missing");
+        assert_eq!(default_bundle(absent.clone(), &mut warnings), None);
+        assert!(
+            matches!(&warnings[..], [ConfigWarning::NoBundle { path }] if *path == absent),
+            "{warnings:?}"
+        );
+        let unread = bundle_at(absent.clone()).expect_err("named and missing");
         assert_eq!(
             unread.to_string(),
             format!("the browser bundle at {} cannot be read", absent.display())
@@ -1246,11 +1354,19 @@ mod tests {
         // `ENOTDIR` rather than an unreadable directory, which root can read.
         let under_a_file = file.join("ui");
         for hopeless in [file.clone(), under_a_file] {
-            assert_eq!(bundle_at(hopeless.clone(), false).ok(), Some(None));
-            assert!(bundle_at(hopeless, true).is_err());
+            let mut warnings = Vec::new();
+            assert_eq!(default_bundle(hopeless.clone(), &mut warnings), None);
+            let [warning @ ConfigWarning::BundleUnservable(_)] = &warnings[..] else {
+                panic!("{warnings:?}");
+            };
+            assert_eq!(warning.severity(), Severity::Warning);
+            let why = std::error::Error::source(warning).expect("the refusal");
+            let named = bundle_at(hopeless).expect_err("not a directory");
+            assert!(why.is::<ConfigError>());
+            assert_eq!(why.to_string(), named.to_string());
         }
         assert!(matches!(
-            bundle_at(file, true),
+            bundle_at(file),
             Err(ConfigError::Ui { because, .. }) if because == "this is not a directory"
         ));
     }
@@ -1285,7 +1401,7 @@ mod tests {
     fn an_environment_value_that_will_not_parse_keeps_the_parsers_error() {
         let _env = Env::set(&[("TESTAPP_HTTPS_PORT", "many")]);
         let e = resolver()
-            .resolve(&ApplianceArgs::default())
+            .settled(&ApplianceArgs::default())
             .expect_err("refused");
         assert_eq!(e.to_string(), r#"TESTAPP_HTTPS_PORT="many" is not usable"#);
         assert!(
@@ -1302,7 +1418,7 @@ mod tests {
         let dir = TempDir::new().expect("temp dir");
         assert!(
             !resolver()
-                .resolve(&ApplianceArgs::default())
+                .settled(&ApplianceArgs::default())
                 .expect("resolves")
                 .tls
                 .named,
@@ -1314,7 +1430,7 @@ mod tests {
                 tls_cert: Some(dir.path().join("theirs.pem")),
                 ..Default::default()
             })
-            .resolve(&ApplianceArgs::default())
+            .settled(&ApplianceArgs::default())
             .expect("resolves")
             .tls;
         assert_eq!(
@@ -1328,7 +1444,7 @@ mod tests {
         std::fs::write(&config, "[tls]\nkey = \"/etc/ours/key.pem\"\n").expect("write");
         assert!(
             resolver()
-                .resolve(&ApplianceArgs {
+                .settled(&ApplianceArgs {
                     config: Some(config),
                     ..Default::default()
                 })
@@ -1345,7 +1461,7 @@ mod tests {
         let dir = TempDir::new().expect("temp dir");
         assert!(
             resolver()
-                .resolve(&ApplianceArgs::default())
+                .settled(&ApplianceArgs::default())
                 .expect("resolves")
                 .app
                 .is_empty(),
@@ -1356,7 +1472,7 @@ mod tests {
         std::fs::write(&config, "[app]\npoll_seconds = 30\nanything = \"at all\"\n")
             .expect("write");
         let app = resolver()
-            .resolve(&ApplianceArgs {
+            .settled(&ApplianceArgs {
                 config: Some(config),
                 ..Default::default()
             })
@@ -1380,7 +1496,7 @@ mod tests {
         let config = dir.path().join("config.toml");
         std::fs::write(&config, format!("ui = {by_file:?}\n")).expect("write");
 
-        let resolves = |args: ApplianceArgs| resolver().resolve(&args).expect("resolves").ui;
+        let resolves = |args: ApplianceArgs| resolver().settled(&args).expect("resolves").ui;
         assert_eq!(
             resolves(ApplianceArgs {
                 ui: Some(by_flag.clone()),
@@ -1397,7 +1513,7 @@ mod tests {
         );
 
         let e = resolver()
-            .resolve(&ApplianceArgs {
+            .settled(&ApplianceArgs {
                 ui: Some(dir.path().join("gone")),
                 ..Default::default()
             })
@@ -1411,7 +1527,7 @@ mod tests {
         let bundle = dir.path().join("ui");
         std::fs::create_dir(&bundle).expect("mkdir");
 
-        let resolve = || resolver().resolve(&ApplianceArgs::default());
+        let resolve = || resolver().settled(&ApplianceArgs::default());
         let _env = Env::set(&[("TESTAPP_UI", bundle.to_str().expect("utf-8"))]);
         assert_eq!(resolve().expect("resolves").ui, Some(bundle));
 
@@ -1428,7 +1544,7 @@ mod tests {
             dir.path().join("config.toml").to_str().unwrap(),
         )]);
         let b = resolver()
-            .resolve(&ApplianceArgs::default())
+            .settled(&ApplianceArgs::default())
             .expect("resolves");
         assert_eq!(b.https_port, 1234);
     }
@@ -1449,14 +1565,13 @@ mod tests {
             vars.extend_from_slice(env);
             let _env = Env::set(&vars);
             let (_dir, args) = with_file(file);
-            let (b, shadowed) = resolver()
+            let (b, warnings) = resolver()
                 .serving(&ServingArgs {
                     https_port: flag,
                     ..Default::default()
                 })
-                .settle(&args)
-                .expect("resolves");
-            (b.https_port, shadowed.len())
+                .resolve(&args);
+            (b.expect("resolves").https_port, ignored(&warnings).len())
         };
         let env = [("TESTAPP_HTTPS_PORT", "3000")];
         let file = "https_port = 2000\n";
@@ -1472,7 +1587,7 @@ mod tests {
         let _env = Env::set(&[]);
         let (_dir, args) = with_file("");
         assert_eq!(
-            resolver().resolve(&args).expect("resolves").https_port,
+            resolver().settled(&args).expect("resolves").https_port,
             8443
         );
     }
@@ -1482,7 +1597,7 @@ mod tests {
         for vars in [&[][..], &[("TESTAPP_PACKAGE_CONFIG", " ")][..]] {
             let _env = Env::set(vars);
             let b = resolver()
-                .resolve(&ApplianceArgs::default())
+                .settled(&ApplianceArgs::default())
                 .expect("resolves");
             assert_eq!(b.https_port, 8443, "{vars:?}");
         }
@@ -1492,7 +1607,7 @@ mod tests {
     fn a_package_file_that_was_named_and_is_missing_refuses_naming_both() {
         let _env = Env::set(&[("TESTAPP_PACKAGE_CONFIG", "/nonexistent/testapp/config.toml")]);
         let e = resolver()
-            .resolve(&ApplianceArgs::default())
+            .settled(&ApplianceArgs::default())
             .expect_err("refused");
         assert!(
             matches!(&e, ConfigError::EnvUnusable { var, .. } if var == "TESTAPP_PACKAGE_CONFIG"),
@@ -1514,7 +1629,7 @@ mod tests {
         let package = package_file(&dir, "bind_address = \"::\"\nhttps_port = 9443\n");
         let _env = Env::set(&[("TESTAPP_PACKAGE_CONFIG", &package)]);
         let (_dir, args) = with_file("[tls]\ncert = \"/etc/testapp/cert.pem\"\n");
-        let b = resolver().resolve(&args).expect("resolves");
+        let b = resolver().settled(&args).expect("resolves");
         assert_eq!(b.https_port, 9443);
         assert_eq!(b.bind_address.to_string(), "::");
         assert_eq!(b.tls.cert, PathBuf::from("/etc/testapp/cert.pem"));
@@ -1530,7 +1645,7 @@ mod tests {
             let package = package_file(&dir, body);
             let _env = Env::set(&[("TESTAPP_PACKAGE_CONFIG", &package)]);
             let e = resolver()
-                .resolve(&ApplianceArgs::default())
+                .settled(&ApplianceArgs::default())
                 .expect_err("refused");
             let e = e.to_string();
             assert!(e.contains("package.toml") && e.contains(refused), "{e}");
@@ -1543,7 +1658,7 @@ mod tests {
         let package = package_file(&dir, "[app]\npoll_seconds = 30\n");
         let _env = Env::set(&[("TESTAPP_PACKAGE_CONFIG", &package)]);
         let (_dir, args) = with_file("[app]\npoll_seconds = 5\n");
-        let e = resolver().resolve(&args).expect_err("refused").to_string();
+        let e = resolver().settled(&args).expect_err("refused").to_string();
         assert!(
             e.contains("package.toml") && e.contains("[app]") && e.contains("configuration file"),
             "{e}"
@@ -1554,7 +1669,7 @@ mod tests {
     fn a_relative_package_file_refuses() {
         let _env = Env::set(&[("TESTAPP_PACKAGE_CONFIG", "share/config.toml")]);
         let e = resolver()
-            .resolve(&ApplianceArgs::default())
+            .settled(&ApplianceArgs::default())
             .expect_err("refused");
         assert!(
             matches!(&e, ConfigError::Env { var, because, .. }

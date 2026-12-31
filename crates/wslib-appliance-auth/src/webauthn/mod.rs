@@ -1,10 +1,10 @@
 //! Passkeys: [`wslib_auth_passkey`]'s ceremonies over the store's passkeys and
 //! accounts.
 //!
-//! Every refusal of a response is one error outward, [`AuthError::PasskeyRefused`],
-//! and a journal line inward naming the check; a counter that did not move is
-//! its own, [`AuthError::PasskeyCounterDidNotMove`], as a sign of a cloned
-//! authenticator.
+//! Every refusal of a response is [`AuthError::PasskeyRefused`], one sentence
+//! outward whose [`PasskeyRefusal`] names the check; a counter that did not
+//! move is its own, [`AuthError::PasskeyCounterDidNotMove`], as a sign of a
+//! cloned authenticator.
 
 use wslib_appliance_store::{Account, NewPasskey, Passkey, PasskeyUse, Store};
 use wslib_appliance_types::User;
@@ -26,6 +26,31 @@ pub enum Ceremony {
     Registration,
     SignIn,
     Reauthentication,
+}
+
+/// Why a passkey was not accepted.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum PasskeyRefusal {
+    #[error("the browser's answer failed a check")]
+    Answer(#[source] Refused),
+
+    /// The passkey works again only once it is registered again.
+    #[error("the stored key of the passkey {passkey_id} is unreadable")]
+    UnreadableKey { passkey_id: String, source: Refused },
+
+    #[error("no such passkey")]
+    NoSuchPasskey,
+
+    #[error("the passkey's account is gone")]
+    AccountGone,
+
+    #[error("the account is disabled")]
+    AccountDisabled,
+
+    /// Between its lookup and its use.
+    #[error("the passkey was removed")]
+    Removed,
 }
 
 /// Who a passkey signed in, and with which of their passkeys.
@@ -78,7 +103,7 @@ impl Passkeys {
         let new = self
             .ceremonies
             .finish_registration(rp, user_id, credential)
-            .map_err(|refusal| refused(Ceremony::Registration, None, refusal))?;
+            .map_err(refused(Ceremony::Registration))?;
         let passkey = store
             .add_passkey(
                 user_id,
@@ -113,14 +138,19 @@ impl Passkeys {
         let assertion = self
             .ceremonies
             .read_sign_in(rp, credential)
-            .map_err(|refusal| refused(ceremony, None, refusal))?;
+            .map_err(refused(ceremony))?;
         let (passkey, sign_count) = verify(store, ceremony, &assertion).await?;
-        let account = store
-            .user_by_id(&passkey.user_id)
-            .await?
-            .ok_or_else(|| rejected(ceremony, "the passkey's account is gone"))?;
+        let account =
+            store
+                .user_by_id(&passkey.user_id)
+                .await?
+                .ok_or(AuthError::PasskeyRefused(
+                    ceremony,
+                    PasskeyRefusal::AccountGone,
+                ))?;
         if !account.user.enabled {
-            return Err(rejected(ceremony, "the account is disabled"));
+            let disabled = PasskeyRefusal::AccountDisabled;
+            return Err(AuthError::PasskeyRefused(ceremony, disabled));
         }
         count(store, ceremony, &passkey, sign_count).await?;
         Ok(PasskeySignIn {
@@ -168,7 +198,7 @@ impl Passkeys {
         let assertion = self
             .ceremonies
             .read_reauthentication(rp, user_id, credential)
-            .map_err(|refusal| refused(ceremony, None, refusal))?;
+            .map_err(refused(ceremony))?;
         let (passkey, sign_count) = verify(store, ceremony, &assertion).await?;
         count(store, ceremony, &passkey, sign_count).await?;
         Ok(passkey.id)
@@ -204,14 +234,24 @@ async fn verify(
     let passkey = store
         .passkey_by_credential_id(assertion.credential_id())
         .await?
-        .ok_or_else(|| rejected(ceremony, "no such passkey"))?;
+        .ok_or(AuthError::PasskeyRefused(
+            ceremony,
+            PasskeyRefusal::NoSuchPasskey,
+        ))?;
     let sign_count = assertion
         .verify(&StoredPasskey {
             user_id: &passkey.user_id,
             rp_id: &passkey.rp_id,
             public_key: &passkey.public_key,
         })
-        .map_err(|refusal| refused(ceremony, Some(&passkey.id), refusal))?;
+        .map_err(|source| match source {
+            Refused::StoredKey(_) => {
+                let passkey_id = passkey.id.clone();
+                let unreadable = PasskeyRefusal::UnreadableKey { passkey_id, source };
+                AuthError::PasskeyRefused(ceremony, unreadable)
+            }
+            _ => refused(ceremony)(source),
+        })?;
     Ok((passkey, sign_count))
 }
 
@@ -224,30 +264,17 @@ async fn count(
 ) -> Result<(), AuthError> {
     match store.use_passkey(&passkey.id, sign_count).await? {
         PasskeyUse::Used => Ok(()),
-        PasskeyUse::CounterDidNotMove => {
-            tracing::warn!(
-                user_id = %passkey.user_id,
-                passkey_id = %passkey.id,
-                ?ceremony,
-                "passkey refused: its counter did not move, so it may have been cloned"
-            );
-            Err(AuthError::PasskeyCounterDidNotMove(ceremony))
+        PasskeyUse::CounterDidNotMove => Err(AuthError::PasskeyCounterDidNotMove {
+            ceremony,
+            user_id: passkey.user_id.clone(),
+            passkey_id: passkey.id.clone(),
+        }),
+        PasskeyUse::NoSuchPasskey => {
+            Err(AuthError::PasskeyRefused(ceremony, PasskeyRefusal::Removed))
         }
-        PasskeyUse::NoSuchPasskey => Err(rejected(ceremony, "the passkey was removed")),
     }
 }
 
-fn refused(ceremony: Ceremony, passkey_id: Option<&str>, refusal: Refused) -> AuthError {
-    if let Refused::StoredKey(why) = refusal {
-        tracing::error!(passkey_id, why, "a stored passkey key is unreadable");
-        return AuthError::PasskeyRefused(ceremony);
-    }
-    rejected(ceremony, refusal.reason())
-}
-
-fn rejected(ceremony: Ceremony, reason: &'static str) -> AuthError {
-    tracing::warn!(?ceremony, reason, "passkey refused");
-    #[cfg(test)]
-    tests::LAST_REFUSAL.set(Some(reason));
-    AuthError::PasskeyRefused(ceremony)
+fn refused(ceremony: Ceremony) -> impl FnOnce(Refused) -> AuthError {
+    move |why| AuthError::PasskeyRefused(ceremony, PasskeyRefusal::Answer(why))
 }

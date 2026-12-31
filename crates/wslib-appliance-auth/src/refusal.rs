@@ -5,16 +5,15 @@ use std::fmt;
 
 use wslib_appliance_types::User;
 
-use crate::AuthError;
+use crate::{AuthError, Mismatch};
 
 /// Why a sign-in was refused: for the audit log, never for whoever is trying,
 /// so its `Debug` tells nothing.
-#[derive(Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// The name tried, quoted if [`is_reserved_username`](crate::is_reserved_username)
     /// refuses it, and otherwise as it came.
     NoSuchAccount(String),
-    WrongPassword(User),
+    WrongPassword(User, Mismatch),
     Disabled(User),
     /// Disabled, or its sessions ended, since its credential check began.
     Revoked(User),

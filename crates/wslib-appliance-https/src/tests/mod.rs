@@ -5,6 +5,7 @@ mod extract;
 mod factors;
 mod foreign_cookie;
 mod listener;
+mod notices;
 mod reauth;
 mod refusals;
 

@@ -13,6 +13,7 @@
 //! # use wslib_appliance_config::{ApplianceArgs, Resolver};
 //! # use wslib_appliance_server::{AppSocket, Server};
 //! # fn log_notice(_: wslib_appliance_server::Notice) {}
+//! # fn log_warning(_: &wslib_appliance_config::ConfigWarning) {}
 //! # use wslib_appliance_store::Store;
 //! # use wslib_appliance_types::Branding;
 //! # let args = ApplianceArgs::default();
@@ -22,7 +23,10 @@
 //! logs.feed(wslib_telemetry::Telemetry::new("info").journald()).init();
 //! wslib_appliance_server::daemon("myappliance", log_notice)
 //!     .run(|stop| async move {
-//!         let bootstrap = Resolver::new("myappliance", "MYAPPLIANCE").resolve(&args)?;
+//!         let resolver = Resolver::new("myappliance", "MYAPPLIANCE");
+//!         let (bootstrap, warnings) = resolver.resolve(&args);
+//!         warnings.iter().for_each(log_warning);
+//!         let bootstrap = bootstrap?;
 //!         let store = Store::open(&bootstrap.db, None).await?;
 //!         let proxied = bootstrap.proxied.as_ref().ok_or("not behind a console")?;
 //!         let socket = AppSocket::new(&proxied.app_socket, proxied.console_uid);

@@ -2,9 +2,16 @@
 
 ## 0.6.0
 
-- On wslib-appliance-core 0.5.0. A stored schedule or backup state that will
-  not parse, and the cause of a backup route's 500, reach the app as a
-  `Notice` and are no longer logged.
+- On wslib-appliance-core 0.5.0. The crate logs nothing. A stored schedule or
+  backup state that will not parse, the cause of a backup route's 500, a
+  reserved setting that a bundle carried and the restore left out, and a
+  restored schedule that could not be checked reach the app as a `Notice`.
+- **Breaking:** `run_schedule` takes a last argument, called with a
+  `ScheduleEvent` for each scheduled backup taken or failed, each rotation or
+  failure to rotate, a change made to the backups' directory's mode, and a
+  check of the schedule that failed. `Display` says what happened, `source()`
+  is the typed cause and `severity()` how serious it is; a failed backup's is
+  a `ScheduleError`. What the schedule's screen shows is as before.
 
 ## 0.5.0
 

@@ -14,7 +14,7 @@ use wslib_secret::Secret;
 
 use crate::audit::Actor;
 use crate::extract::{Identity, Principal, Vouches};
-use crate::factors::SignedIn;
+use crate::factors::{SignedIn, tell_mismatch, tell_passkey};
 use crate::{ApiError, ApplianceState, Reached, audit};
 
 /// How long a resolver's [`Principal::reauthenticated_at`] stands in for the
@@ -87,13 +87,14 @@ async fn prove_passkey(
         .await
     {
         Ok(_) => return Ok(()),
-        Err(e @ AuthError::PasskeyRefused(_)) => (e, "the passkey was not accepted"),
-        Err(e @ AuthError::PasskeyCounterDidNotMove(_)) => (
+        Err(e @ AuthError::PasskeyRefused(..)) => (e, "the passkey was not accepted"),
+        Err(e @ AuthError::PasskeyCounterDidNotMove { .. }) => (
             e,
             "the passkey's counter did not move, so it may have been cloned",
         ),
         Err(e) => return Err(e.into()),
     };
+    tell_passkey(app, &e);
     audit!(
         warn: app, who, format!("re-authentication refused: {why}"),
         "user_id" => id, "what" => what, "method" => "passkey",
@@ -165,8 +166,12 @@ pub async fn prove_password(
     .map_err(|e| unjoined("check the password", e))?;
 
     match verified {
-        true => Ok(account),
-        false => Err(wrong_password(app, &SignedIn(&account.user), id, what).await),
+        Ok(()) => Ok(account),
+        Err(why) => {
+            let refused = wrong_password(app, &SignedIn(&account.user), id, what).await;
+            tell_mismatch(app, account.user.id, why);
+            Err(refused)
+        }
     }
 }
 

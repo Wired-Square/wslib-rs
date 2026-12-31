@@ -290,6 +290,7 @@ pub fn bootstrap_in(dir: &std::path::Path) -> wslib_appliance_config::Bootstrap 
             config: Some(config),
             ..Default::default()
         })
+        .0
         .expect("an empty configuration file resolves")
 }
 

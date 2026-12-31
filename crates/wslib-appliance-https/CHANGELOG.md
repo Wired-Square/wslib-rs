@@ -15,6 +15,13 @@
   `spawn_sweeper`, `TaskTable`, `ApiError::internal`).
 - `Notice`, `Severity`, `SweepEvent` and `Panicked` are exported, and
   `testing::Harness::notices` answers those told since the last call.
+- This crate logs nothing either. An accept error, the connections closed at
+  the grace period, and an HTTPS port kept in the settings by an earlier
+  release and no longer read are each a `Notice`; the port's comes before
+  anything is served.
+- Gone without a replacement: "listening" and "redirecting to https".
+- On wslib-appliance-config 0.4, whose `Resolver::resolve` returns its
+  warnings beside its result.
 
 ## 0.4.0
 

@@ -149,7 +149,7 @@ fn accept(
     browser_time: SystemTime,
     now: SystemTime,
 ) -> Result<(u64, Attempt<String>), AuthError> {
-    let key = key(secret, user_id)?;
+    let key = key(secret)?;
     let attempt = attempts.admit(user_id)?;
     match key.accepted_step(code, now) {
         Some(step) => Ok((step, attempt)),
@@ -162,11 +162,8 @@ fn accept(
 
 /// A stored key that is not 160 bits in base32 signs nobody in, like a
 /// password hash that cannot be read.
-fn key(secret: &Secret, user_id: &str) -> Result<Key, AuthError> {
-    Key::from_base32(secret.expose()).ok_or_else(|| {
-        tracing::error!(user_id, "a stored TOTP key is unreadable");
-        AuthError::CodeRefused
-    })
+fn key(secret: &Secret) -> Result<Key, AuthError> {
+    Key::from_base32(secret.expose()).ok_or(AuthError::UnreadableTotpKey)
 }
 
 #[cfg(test)]
@@ -379,11 +376,33 @@ mod tests {
     fn a_stored_key_of_the_wrong_length_signs_nobody_in() {
         for stored in ["", "A", "MZXW6YTBOI", &"A".repeat(40)] {
             assert!(
-                matches!(key(&Secret::new(stored), "u1"), Err(AuthError::CodeRefused)),
+                matches!(key(&Secret::new(stored)), Err(AuthError::UnreadableTotpKey)),
                 "{stored:?}"
             );
         }
-        assert!(key(&Secret::new("A".repeat(32)), "u1").is_ok());
+        assert!(key(&Secret::new("A".repeat(32))).is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_key_reads_as_a_wrong_code_and_counts_as_none() {
+        let store = store().await;
+        let attempts = CodeAttempts::default();
+        let (admin, secret) = confirmed(&store, &attempts).await;
+        wslib_appliance_store::sqlx::query("UPDATE totp SET secret = 'AAAA'")
+            .execute(store.pool())
+            .await
+            .expect("corrupt the key");
+        let later = at(NOW + 60);
+        let right = code_at(&secret, later);
+        let refused = verify_totp_at(&store, &attempts, &admin.id, &right, later, later)
+            .await
+            .expect_err("no key to check it against");
+        assert!(
+            matches!(refused, AuthError::UnreadableTotpKey),
+            "{refused:?}"
+        );
+        assert_eq!(refused.to_string(), AuthError::CodeRefused.to_string());
+        assert_eq!(attempts.wrong_count(&admin.id), 0);
     }
 
     #[tokio::test]

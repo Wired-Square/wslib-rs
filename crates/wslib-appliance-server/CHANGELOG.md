@@ -12,6 +12,8 @@
   `spawn_sweeper`, `TaskTable`, `ApiError::internal`).
 - `Notice`, `Severity`, `SweepEvent` and `Panicked` are exported, and
   `testing::Harness::notices` answers those told since the last call.
+- On wslib-appliance-config 0.4, whose `Resolver::resolve` returns its
+  warnings beside its result.
 
 ## 0.4.0
 

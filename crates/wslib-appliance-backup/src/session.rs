@@ -6,8 +6,8 @@ use std::path::Path;
 use axum::Router;
 use wslib_appliance_core::{ApplianceState, CancellationToken, Mount};
 
-use crate::Sections;
 use crate::routes::Engine;
+use crate::{ScheduleEvent, Sections};
 
 /// The backup routes and the schedule on a backend whose callers are its own
 /// accounts, over a product's [`Sections`].
@@ -34,9 +34,15 @@ impl<S: Sections> SessionBackups<S> {
     }
 
     /// Take a scheduled backup whenever one is due, until `stop` fires; until
-    /// it has started, the schedule stays off.
-    pub async fn run_schedule(self, app: ApplianceState, stop: CancellationToken) {
-        self.0.run_schedule(app, stop).await;
+    /// it has started, the schedule stays off. `report` is called between its
+    /// own steps, so it must not block.
+    pub async fn run_schedule(
+        self,
+        app: ApplianceState,
+        stop: CancellationToken,
+        report: impl FnMut(ScheduleEvent) + Send + 'static,
+    ) {
+        self.0.run_schedule(app, stop, report).await;
     }
 }
 

@@ -599,7 +599,7 @@ mod tests {
             // SAFETY: nothing else here reads this variable, and every read of
             // the environment in this crate's tests goes through std's lock.
             unsafe { std::env::set_var("MYAPPLIANCE_PACKAGE_CONFIG", &package) };
-            let b = Resolver::new("myappliance", "MYAPPLIANCE").resolve(&ApplianceArgs {
+            let (b, _) = Resolver::new("myappliance", "MYAPPLIANCE").resolve(&ApplianceArgs {
                 config: etc.map(|_| config.clone()),
                 ..ApplianceArgs::default()
             });

@@ -1,4 +1,5 @@
 use super::*;
+use crate::{ScheduleError, ScheduleEvent};
 use axum::http::StatusCode;
 use axum::http::header;
 use serde_json::json;
@@ -74,7 +75,8 @@ async fn has_the_password(app: &Harness, username: &str) -> bool {
         .await
         .unwrap()
         .is_some_and(|account| {
-            account.user.enabled && wslib_appliance_auth::verify_password(&account, PASSWORD)
+            let proved = wslib_appliance_auth::verify_password(&account, PASSWORD);
+            account.user.enabled && proved.is_ok()
         })
 }
 
@@ -107,6 +109,7 @@ async fn rig() -> Rig {
     tokio::spawn(rig.backups.clone().run_schedule(
         rig.app.state().clone(),
         wslib_appliance_server::CancellationToken::new(),
+        drop,
     ));
     tokio::task::yield_now().await;
     rig
@@ -444,6 +447,7 @@ async fn served_with_sessions_a_missing_password_is_refused_as_a_wrong_one_is() 
     tokio::spawn(backups.run_schedule(
         app.state().clone(),
         wslib_appliance_server::CancellationToken::new(),
+        drop,
     ));
     tokio::task::yield_now().await;
     let admin = app.admin("admin").await;
@@ -971,7 +975,7 @@ async fn forgetting_the_passphrase_switches_the_schedule_off_and_leaves_the_file
     let Rig { app, backups } = rig().await;
     let admin = account(&app, "admin", Role::Admin).await;
     switch_on(&app, &admin, 1, 2).await;
-    backups.check(app.state()).await.expect("check");
+    backups.check(app.state(), &mut drop).await.expect("check");
 
     // No body and no password.
     let response = app
@@ -995,7 +999,7 @@ async fn forgetting_the_passphrase_switches_the_schedule_off_and_leaves_the_file
 
     // A tick that would otherwise be due does nothing.
     app.store().clear_box_state(STATE_KEY).await.unwrap();
-    backups.check(app.state()).await.expect("check");
+    backups.check(app.state(), &mut drop).await.expect("check");
     let view = body_json(
         app.get("/api/backup/schedule")
             .header(ACCOUNT, &admin)
@@ -1030,7 +1034,7 @@ async fn a_due_schedule_writes_a_file_records_the_run_and_serves_it_back() {
     let admin = account(&app, "admin", Role::Admin).await;
     switch_on(&app, &admin, 1, 1).await;
 
-    backups.check(app.state()).await.expect("check");
+    backups.check(app.state(), &mut drop).await.expect("check");
     let view = body_json(
         app.get("/api/backup/schedule")
             .header(ACCOUNT, &admin)
@@ -1063,7 +1067,7 @@ async fn a_due_schedule_writes_a_file_records_the_run_and_serves_it_back() {
     }
 
     // Not due again: nothing changes.
-    backups.check(app.state()).await.expect("check");
+    backups.check(app.state(), &mut drop).await.expect("check");
     assert_eq!(
         body_json(
             app.get("/api/backup/schedule")
@@ -1193,7 +1197,7 @@ async fn a_run_on_a_clock_that_is_behind_keeps_the_file_it_wrote() {
     std::fs::write(backups.dir.join(&older), "{}").unwrap();
     std::fs::write(backups.dir.join(&newer), "{}").unwrap();
 
-    backups.check(app.state()).await.expect("check");
+    backups.check(app.state(), &mut drop).await.expect("check");
     let view = body_json(
         app.get("/api/backup/schedule")
             .header(ACCOUNT, &admin)
@@ -1283,6 +1287,65 @@ async fn a_restored_schedule_on_a_box_that_does_not_run_one_is_switched_off_and_
     assert_sentences(warnings(&report));
     let schedule = stored_schedule(app.state()).await.unwrap();
     assert!(!schedule.enabled);
+}
+
+#[tokio::test]
+async fn a_restored_schedule_that_cannot_be_checked_is_told_and_said_in_the_report() {
+    let old = rig().await;
+    let admin = account(&old.app, "admin", Role::Admin).await;
+    switch_on(&old.app, &admin, 12, 3).await;
+    let bundle = take(&old.app, &admin).await;
+
+    let app = mounted_on(over_accounts().await).await.app;
+    let admin = account(&app, "admin", Role::Admin).await;
+    wslib_appliance_store::sqlx::query(
+        "CREATE TRIGGER full BEFORE UPDATE ON settings WHEN NEW.key = 'backup.schedule' \
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .execute(app.store().pool())
+    .await
+    .unwrap();
+    app.notices();
+
+    let restored = restore_chosen(&app, &admin, &bundle, json!({ "settings": true })).await;
+    assert_eq!(restored.status(), StatusCode::OK);
+    let report = body_json(restored).await;
+    assert_eq!(
+        warnings(&report),
+        ["The backup schedule this file carried could not be checked; look at it under Backup."]
+    );
+    let told = app.notices();
+    let [notice @ Notice::RestoredScheduleUnchecked(_)] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!(notice.severity(), Severity::Warning);
+    let source = std::error::Error::source(notice).expect("a cause");
+    assert!(source.is::<StoreError>(), "{source:?}");
+}
+
+#[tokio::test]
+async fn a_carried_reserved_key_is_told_by_name_and_never_by_value() {
+    let Rig { app, .. } = rig().await;
+    let admin = account(&app, "admin", Role::Admin).await;
+    let mut snapshot = Snapshot::capture(app.store()).await.unwrap();
+    snapshot.put_setting("secret.planted\n", "d0not1eak");
+    let bundle = snapshot.seal(&Secret::new(PASSPHRASE), &provenance());
+    app.notices();
+
+    let settings = json!({ "settings": true });
+    let restored = restore_chosen(&app, &admin, &bundle.unwrap(), settings).await;
+    assert_eq!(restored.status(), StatusCode::OK);
+    let told = app.notices();
+    let [notice @ Notice::ReservedSettingLeftOut { key }] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!(key, "secret.planted\n");
+    assert_eq!(notice.severity(), Severity::Warning);
+    let said = format!("{notice} {notice:?}");
+    assert!(
+        !said.contains("d0not1eak") && !said.contains('\n'),
+        "{said}"
+    );
 }
 
 #[tokio::test]
@@ -1391,6 +1454,111 @@ async fn app_roles_the_routes_would_not_write_are_a_damaged_file_on_either_resto
     }
 }
 
+/// What one check of the schedule reports.
+async fn checked(app: &Harness, backups: &Engine<(), ()>) -> Vec<ScheduleEvent> {
+    let mut events = Vec::new();
+    let mut report = |event| events.push(event);
+    let check = backups.check(app.state(), &mut report);
+    check.await.expect("check");
+    events
+}
+
+#[tokio::test]
+async fn a_scheduled_backup_reports_what_it_took_and_rotated() {
+    let Rig { app, backups } = rig().await;
+    let admin = account(&app, "admin", Role::Admin).await;
+    switch_on(&app, &admin, 1, 1).await;
+    std::fs::create_dir_all(&backups.dir).unwrap();
+    let old = schedule::file_name(
+        NAME,
+        wslib_appliance_store::now() - chrono::Duration::days(1),
+    );
+    std::fs::write(backups.dir.join(&old), "{}").unwrap();
+    wslib_file_atomic::keep_mode(&backups.dir, 0o700).unwrap();
+
+    let events = checked(&app, &backups).await;
+    let written = stored_state(app.state()).await.unwrap().file.unwrap();
+    let [
+        rotated @ ScheduleEvent::Rotated { files },
+        taken @ ScheduleEvent::Taken { file },
+    ] = &events[..]
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!((files, file), (&vec![old], &written));
+    assert_eq!(
+        (rotated.severity(), taken.severity()),
+        (Severity::Info, Severity::Info)
+    );
+}
+
+#[tokio::test]
+async fn a_rotation_that_fails_is_reported_and_the_backup_is_still_taken() {
+    let Rig { app, backups } = rig().await;
+    let admin = account(&app, "admin", Role::Admin).await;
+    switch_on(&app, &admin, 1, 1).await;
+    let old = schedule::file_name(
+        NAME,
+        wslib_appliance_store::now() - chrono::Duration::days(1),
+    );
+    std::fs::create_dir_all(backups.dir.join(old)).unwrap();
+    wslib_file_atomic::keep_mode(&backups.dir, 0o700).unwrap();
+
+    let events = checked(&app, &backups).await;
+    let [
+        failed @ ScheduleEvent::NotRotated(_),
+        ScheduleEvent::Taken { .. },
+    ] = &events[..]
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(failed.severity(), Severity::Warning);
+    assert!(std::error::Error::source(failed).is_some_and(|e| e.is::<std::io::Error>()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_backup_directory_at_another_mode_is_reported_with_both() {
+    let Rig { app, backups } = rig().await;
+    let admin = account(&app, "admin", Role::Admin).await;
+    switch_on(&app, &admin, 1, 1).await;
+    std::fs::create_dir_all(&backups.dir).unwrap();
+    wslib_file_atomic::keep_mode(&backups.dir, 0o750).unwrap();
+
+    let events = checked(&app, &backups).await;
+    let [
+        changed @ ScheduleEvent::DirectoryModeChanged { .. },
+        ScheduleEvent::Taken { .. },
+    ] = &events[..]
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(changed.severity(), Severity::Info);
+    let dir = backups.dir.display();
+    assert_eq!(
+        changed.to_string(),
+        format!("changed the mode of {dir} from 750 to 700")
+    );
+}
+
+#[tokio::test]
+async fn a_check_the_store_refuses_reaches_the_callback_through_the_running_schedule() {
+    let app = Harness::new().await;
+    let backups = crate::SessionBackups::new(NAME, "0.1.0-test", app.dir(), ());
+    app.store().close().await;
+    let (report, mut reported) = tokio::sync::mpsc::unbounded_channel();
+    tokio::time::pause();
+    tokio::spawn(
+        backups.run_schedule(app.state().clone(), app.shutdown(), move |event| {
+            report.send(event).expect("the test is listening")
+        }),
+    );
+    let event = reported.recv().await.expect("an event");
+    assert!(matches!(event, ScheduleEvent::CheckFailed(_)), "{event:?}");
+    assert_eq!(event.severity(), Severity::Warning);
+    assert!(std::error::Error::source(&event).is_some_and(|e| e.is::<StoreError>()));
+}
+
 #[tokio::test]
 async fn a_schedule_that_cannot_seal_records_the_error_and_still_anchors_the_run() {
     let Rig { app, backups } = rig().await;
@@ -1409,7 +1577,12 @@ async fn a_schedule_that_cannot_seal_records_the_error_and_still_anchors_the_run
         .await
         .unwrap();
 
-    backups.check(app.state()).await.expect("check");
+    let events = checked(&app, &backups).await;
+    let [event @ ScheduleEvent::Failed(ScheduleError::NoPassphrase)] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(event.severity(), Severity::Warning);
+    assert!(std::error::Error::source(event).is_some_and(|e| e.is::<ScheduleError>()));
     let state = stored_state(app.state()).await.unwrap();
     assert!(
         state.last_run_at.is_some(),
@@ -2754,6 +2927,7 @@ async fn while_totp_is_on_a_take_a_schedule_and_a_restore_take_a_code_or_a_passk
     tokio::spawn(backups.run_schedule(
         app.state().clone(),
         wslib_appliance_server::CancellationToken::new(),
+        drop,
     ));
     tokio::task::yield_now().await;
     app.serving_on(8443);
@@ -3026,11 +3200,13 @@ async fn a_scheduled_backup_whose_passphrase_cannot_be_read_says_each_cause() {
             rig.app.state(),
             &BackupSchedule::default(),
             chrono::Utc::now(),
+            &mut drop,
         )
         .await
         .expect_err("the store is closed");
+    assert!(matches!(why, ScheduleError::PassphraseUnread(_)), "{why:?}");
     let pool = wslib_appliance_store::sqlx::Error::PoolClosed.to_string();
-    assert_eq!(why, format!("the database query failed: {pool}"));
+    assert_eq!(why.said(), format!("the database query failed: {pool}"));
 }
 
 #[tokio::test]
@@ -3043,14 +3219,24 @@ async fn a_scheduled_backup_that_will_not_seal_says_why() {
         .await
         .unwrap();
     let why = backups
-        .take_scheduled(app.state(), &BackupSchedule::default(), chrono::Utc::now())
+        .take_scheduled(
+            app.state(),
+            &BackupSchedule::default(),
+            chrono::Utc::now(),
+            &mut drop,
+        )
         .await
         .expect_err("past the cap");
     let refused = backups
         .seal(app.state(), &Secret::new(PASSPHRASE), BTreeSet::new())
         .await
         .expect_err("past the cap");
-    assert_eq!(why, refused.to_string());
+    assert_eq!(why.said(), refused.to_string());
+    let cause = std::error::Error::source(&why).and_then(|e| e.downcast_ref());
+    assert!(
+        matches!(cause, Some(ApiError::PayloadTooLarge(_))),
+        "{why:?}"
+    );
     assert!(matches!(refused, ApiError::PayloadTooLarge(_)));
 }
 

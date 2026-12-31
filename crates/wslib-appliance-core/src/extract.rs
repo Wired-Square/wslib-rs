@@ -280,7 +280,14 @@ async fn unclamped(parts: &Parts, app: &ApplianceState) -> Result<Identity, ApiE
 async fn session_user(parts: &Parts, app: &ApplianceState) -> Result<User, ApiError> {
     let sessions = app.sessions.get().ok_or(ApiError::Unauthenticated)?;
     let token = crate::session_token_in(&parts.headers).ok_or(ApiError::Unauthenticated)?;
-    Ok(sessions.resolve(&app.store, &token).await?)
+    match sessions.resolve(&app.store, &token).await {
+        Err(wslib_appliance_auth::AuthError::NoSession { ended: Some(user) }) => {
+            app.notices
+                .tell(crate::Notice::EndedSessionRefused { user });
+            Err(ApiError::Unauthenticated)
+        }
+        resolved => Ok(resolved?),
+    }
 }
 
 #[cfg(not(feature = "sessions"))]

@@ -1482,6 +1482,13 @@ mod limits {
     }
 
     #[test]
+    fn a_reading_at_a_max_binary_floats_can_not_hold_is_in_range() {
+        let text = hybrid(&[("max = 50\n", "max = 50.3\n")]);
+        assert_eq!(rated(&text, 503), Some(dec!(50300)));
+        assert_eq!(rated(&text, 504), None);
+    }
+
+    #[test]
     fn a_reading_that_failed_is_not_a_capability() {
         let catalogue = Catalogue::parse(HYBRID).unwrap();
         let rated = catalogue.capability(CapabilityName::Rated).unwrap();

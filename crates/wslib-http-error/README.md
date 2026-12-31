@@ -62,10 +62,13 @@ async fn record(mut response: Response) -> Response {
   and an HTTP client's error can name `https://user:password@host`, so never
   log it without that.
 - **Record the cause through `wslib_error::Chain`, never with `{:?}`.** A
-  database error's `Debug` can hold the row that failed a check, which its
-  `Display` leaves out. The `ApiError`'s own `Debug` withholds the cause. A
-  cause's `Display` can still hold personal details, such as a name or a
-  path, so treat the log as private.
+  database error's `Debug` can hold the row that failed a check. The
+  `ApiError`'s own `Debug` withholds the cause.
+- **A cause's `Display` can hold the row too.** sqlx's Postgres error displays
+  the server's message alone, but tokio-postgres's `DbError` adds `DETAIL`,
+  so `Chain` writes it. An app on tokio-postgres records the `code()` and
+  `message()` of `Error::as_db_error` instead. Any cause can name a person or
+  a path, so treat the log as private.
 - The recorder takes the `ApiError` out of the response, so where a request
   passes two recorders, the inner one records and the outer finds nothing.
   wslib-appliance-core has one round every route mounted on it, so an app

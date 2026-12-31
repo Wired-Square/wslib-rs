@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1
+
+- Docs: a database error's `Display` can hold the row that failed a check, as
+  its `Debug` can. The README said it could not, which is true of sqlx and not
+  of tokio-postgres, whose `DbError` displays `DETAIL`. **An app that records
+  a tokio-postgres error through `Chain` may have rows in its log:** the README
+  says what to record instead. No code change.
+
 ## 0.2.0
 
 - The crate no longer logs, and `tracing` and wslib-telemetry are gone. An app
@@ -20,7 +28,7 @@
   `internal` is and keeping its cause the same way.
 - `ApiError`'s `Debug` says that there is a cause and withholds it, as a
   database error's `Debug` can hold the row. Record a cause by its `Display`,
-  never with `{:?}`.
+  never with `{:?}`; for tokio-postgres see 0.2.1.
 
 ## 0.1.3
 

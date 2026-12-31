@@ -15,8 +15,8 @@ use crate::ApiErrorBody;
 /// [`unavailable`](Self::unavailable) or [`bad_gateway`](Self::bad_gateway)
 /// failure is its `source()`, as it was given, credentials in a URL included.
 /// Record it by its `Display`, through `wslib_error::Chain`, and never by its
-/// `Debug`, which for a database error can hold the row. This type's own
-/// `Debug` says only that there is one.
+/// `Debug`, which for a database error can hold the row, as tokio-postgres's
+/// `Display` can too. This type's own `Debug` says only that there is one.
 #[derive(Clone)]
 pub struct ApiError(Box<Parts>);
 

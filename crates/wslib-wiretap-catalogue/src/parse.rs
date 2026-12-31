@@ -287,6 +287,7 @@ fn normalise_signal(raw: &Value, inherited: bool) -> Signal {
         display: get(raw, "display").and_then(crate::model::display_hint_from_toml),
         inherited: inherited || as_bool(raw, "_inherited").unwrap_or(false),
         notes: parse_notes(raw),
+        writable: as_bool(raw, "writable"),
         ..Default::default()
     }
 }
@@ -1124,13 +1125,9 @@ impl Catalogue {
                 signal.writable = as_bool(entry, "writable");
                 signal.min = as_f64(entry, "min");
                 signal.max = as_f64(entry, "max");
-            }
-            if let Some(raw) = raw.filter(|r| r.len() == frame.signals.len()) {
-                for (signal, raw) in frame.signals.iter_mut().zip(raw) {
-                    signal.confidence = as_str(raw, "confidence").and_then(parse_confidence);
-                    signal.notes = parse_notes(raw);
-                    signal.precision = as_precision(raw);
-                }
+                signal.confidence = as_str(entry, "confidence").and_then(parse_confidence);
+                signal.notes = parse_notes(entry);
+                signal.precision = as_precision(entry);
             }
             let mut inherited = Vec::new();
             // The device address is never set on the register itself — it's
@@ -2039,6 +2036,22 @@ notes = "seen"
         assert_eq!(reg.signals[0].confidence, Some(Confidence::High));
         assert_eq!(reg.signals[0].notes, ["seen"]);
         assert!(reg.inherited_fields.contains(&"interval".to_string()));
+    }
+
+    #[test]
+    fn a_modbus_signal_keeps_its_notes_confidence_and_precision_beside_one_that_is_skipped() {
+        let toml = r#"
+[frame.modbus.1]
+signals = [
+  { name = "wide", start_bit = 0, bit_length = 80 },
+  { name = "v", start_bit = 0, bit_length = 16, confidence = "high", notes = "seen", precision = 2 },
+]
+"#;
+        let signals = &Catalogue::parse(toml).unwrap().frames[0].signals;
+        assert_eq!(signals.len(), 1);
+        assert_eq!(signals[0].confidence, Some(Confidence::High));
+        assert_eq!(signals[0].notes, ["seen"]);
+        assert_eq!(signals[0].precision, Some(2));
     }
 
     #[test]

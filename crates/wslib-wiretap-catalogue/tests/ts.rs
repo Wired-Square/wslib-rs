@@ -5,7 +5,9 @@
 use ts_rs::{Config, TS};
 use wslib_modbus::{LengthRule, ModbusSignal, ModbusWrite, Selector, VendorLen};
 use wslib_wiretap_catalogue::device::{
-    CapabilityName, CommandInfo, CommandWrite, Device, IdentifyValue, WriteValue,
+    AmountUnit, CapabilityName, CapabilitySource, CommandInfo, CommandName, CommandStep,
+    CommandWrite, Device, DeviceCommand, DeviceLimits, DeviceModbus, DeviceModel, DeviceReadings,
+    FlowDirection, FromName, IdentifyValue, SignalRef, TriedOn, WriteValue,
 };
 use wslib_wiretap_catalogue::model::{
     CanConfig, Catalogue, ChecksumParameters, Confidence, DisplayHint, EffectiveDefaults, Frame,
@@ -279,6 +281,66 @@ fn a_device_is_served_camel_case_with_its_names_as_the_file_has_them() {
     assert_eq!(
         decl::<CapabilityName>(),
         "type CapabilityName = \"rated\" | \"max_charge\" | \"max_discharge\" | \"max_import\" | \"max_export\";"
+    );
+    assert_eq!(
+        decl::<CommandName>(),
+        "type CommandName = \"charge\" | \"discharge\" | \"self_consume\" | \"charge_only\" | \
+         \"preserve\" | \"limit_solar\" | \"limit_output\";"
+    );
+    assert_eq!(
+        decl::<FromName>(),
+        "type FromName = \"power\" | \"max_charge_power\" | \"max_discharge_power\" | \
+         \"max_export_power\" | \"max_import_power\" | \"max_solar_power\" | \
+         \"max_output_power\" | \"max_output_percent\" | \"min\";"
+    );
+    assert_eq!(
+        decl::<AmountUnit>(),
+        "type AmountUnit = \"watts\" | \"percent\";"
+    );
+}
+
+#[test]
+fn every_part_of_a_device_is_declared() {
+    assert_eq!(
+        decl::<DeviceModbus>(),
+        "type DeviceModbus = { port?: number | null, };"
+    );
+    assert_eq!(
+        decl::<SignalRef>(),
+        "type SignalRef = { frame?: string | null, signal?: string | null, };"
+    );
+    assert_eq!(
+        decl::<DeviceModel>(),
+        "type DeviceModel = { identify?: IdentifyValue | null, };"
+    );
+    assert_eq!(
+        decl::<DeviceReadings>(),
+        "type DeviceReadings = { level?: SignalRef | null, voltage?: SignalRef | null, \
+         current?: SignalRef | null, power?: SignalRef | null, positive?: FlowDirection | null, };"
+    );
+    assert_eq!(
+        decl::<FlowDirection>(),
+        "type FlowDirection = \"charging\" | \"discharging\";"
+    );
+    assert_eq!(
+        decl::<CapabilitySource>(),
+        "type CapabilitySource = number | SignalRef;"
+    );
+    assert_eq!(
+        decl::<DeviceCommand>(),
+        "type DeviceCommand = { steps: Array<CommandStep>, };"
+    );
+    assert_eq!(
+        decl::<CommandStep>(),
+        "type CommandStep = { frame?: string | null, writes: Array<CommandWrite>, };"
+    );
+    assert_eq!(
+        decl::<DeviceLimits>(),
+        "type DeviceLimits = { writesPerRegisterPerDay?: number | null, };"
+    );
+    assert_eq!(
+        decl::<TriedOn>(),
+        "type TriedOn = { model?: string | null, firmware?: string | null, };"
     );
 }
 

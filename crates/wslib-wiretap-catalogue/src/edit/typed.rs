@@ -62,6 +62,9 @@ pub struct SignalFields {
     pub byte_order: Option<Endianness>,
     pub min: Option<f64>,
     pub max: Option<f64>,
+    /// Whether a command may write it. Not written when false, which means the
+    /// same as absent.
+    pub writable: Option<bool>,
     pub format: Option<String>,
     #[cfg_attr(
         feature = "ts",
@@ -496,17 +499,19 @@ pub(super) enum Field {
     Value(Value),
     /// The listed keys are written and any other key is kept.
     Record(Record),
+    /// A [`Field::Record`] that is an inline table where there is none yet.
+    Inline(Record),
     /// Keyed by data, so a key that is not listed is removed.
     Map(Vec<(String, Field)>),
 }
 
 pub(super) type Record = Vec<(&'static str, Field)>;
 
-fn val(v: impl Into<Value>) -> Field {
+pub(super) fn val(v: impl Into<Value>) -> Field {
     Field::Value(v.into())
 }
 
-fn opt(v: Option<impl Into<Value>>) -> Field {
+pub(super) fn opt(v: Option<impl Into<Value>>) -> Field {
     v.map_or(Field::Absent, val)
 }
 
@@ -518,7 +523,7 @@ fn map(entries: Vec<(String, Field)>) -> Field {
     }
 }
 
-fn uint(v: Option<impl Into<u64>>) -> Field {
+pub(super) fn uint(v: Option<impl Into<u64>>) -> Field {
     opt(v.map(|n| n.into() as i64))
 }
 
@@ -530,7 +535,7 @@ fn trimmed(v: &Option<String>) -> Option<&str> {
     v.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn text(v: &Option<String>) -> Field {
+pub(super) fn text(v: &Option<String>) -> Field {
     opt(trimmed(v))
 }
 
@@ -669,6 +674,7 @@ impl SignalFields {
             ("endianness", Field::Absent),
             ("min", opt(self.min)),
             ("max", opt(self.max)),
+            ("writable", opt(self.writable.filter(|w| *w))),
             ("format", text(&self.format)),
             ("confidence", opt(self.confidence.map(Confidence::as_str))),
             ("enum", map(labels.collect())),
@@ -1196,7 +1202,7 @@ fn protocol_of(key: &str) -> Option<Protocol> {
     .find(|p| p.as_str() == key)
 }
 
-fn write_record(tbl: &mut dyn TableLike, record: Record) {
+pub(super) fn write_record(tbl: &mut dyn TableLike, record: Record) {
     for (key, field) in record {
         write_field(tbl, key, field);
     }
@@ -1219,6 +1225,17 @@ pub(super) fn write_field(tbl: &mut dyn TableLike, key: &str, field: Field) {
             }
         },
         Field::Record(record) => write_record(child_table(tbl, key), record),
+        Field::Inline(record) => {
+            if let Some(item) = tbl.get_mut(key)
+                && item.is_table_like()
+            {
+                edit_table(item, |child| write_record(child, record));
+            } else {
+                let mut child = InlineTable::new();
+                write_record(&mut child, record);
+                write_field(tbl, key, val(child));
+            }
+        }
         Field::Map(entries) => {
             let child = child_table(tbl, key);
             let stale: Vec<String> = child

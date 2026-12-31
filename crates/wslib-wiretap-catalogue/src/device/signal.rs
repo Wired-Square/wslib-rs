@@ -70,6 +70,8 @@ pub enum WriteError {
     OutOfRange(Decimal),
     #[error("the signal has no min to send")]
     NoMin,
+    #[error("min {0} is below zero, so it can't be sent as an amount")]
+    NegativeMin(Decimal),
     #[error("min {0} is not on the signal's step")]
     MinOffStep(Decimal),
     #[error("a signal filled in needs a max")]
@@ -525,6 +527,9 @@ impl<'a> Target<'a> {
             Source::From(_) if is_enum => return Err(WriteError::NotANumber),
             Source::From(_) => {
                 let min = self.grid.min.ok_or(WriteError::NoMin)?;
+                if min < Decimal::ZERO {
+                    return Err(WriteError::NegativeMin(min));
+                }
                 self.grid
                     .exactly(min)
                     .filter(|raw| self.grid.raw.contains(raw))

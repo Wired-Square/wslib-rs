@@ -7,13 +7,16 @@ Vector DBC. It takes bytes and returns values, with no I/O and no clock; the
 Modbus register map, poll schedules and RTU framing are wslib-modbus's.
 
 ```rust
-use wslib_wiretap_catalogue::{Catalogue, decode, validate};
+use wslib_wiretap_catalogue::{Catalogue, CatalogueError, decode, validate};
 
-let catalogue = Catalogue::parse(&text)?;     // shorthands and mirror/copy resolved
-let findings = validate::validate(&text);     // field path and message
-let frame = catalogue.frame(0x123).unwrap();
-for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
-    println!("{} = {}", s.name, s.display);
+fn show(text: &str, bytes: &[u8]) -> Result<(), CatalogueError> {
+    let catalogue = Catalogue::parse(text)?;     // shorthands and mirror/copy resolved
+    let findings = validate::validate(text);     // field path and message
+    let frame = catalogue.frame(0x123).unwrap();
+    for s in decode::decode_frame(&catalogue, frame, bytes).signals {
+        println!("{} = {}", s.name, s.display);
+    }
+    Ok(())
 }
 ```
 
@@ -63,7 +66,8 @@ for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
   text to the current schema. The typed ops (`SetFrame`, `UpsertSignal`,
   `SetTunnel`, `SetUdsEntry` and the rest) take form values and own the keys
   they model: one left unset is removed, and one they do not model is never
-  touched.
+  touched. A renamed Modbus frame or signal takes `[device]`'s references to it
+  along.
 - `mirror::MirrorTracker`: does a mirrored frame still agree with its source?
   Frames go in as `wslib_wiretap_protocol::FrameKey`, as a standard and an
   extended frame can share a number.
@@ -74,6 +78,43 @@ for s in decode::decode_frame(&catalogue, frame, &bytes).signals {
   not parse, and the filename rules.
 - `byte_name` and `parse_byte_name`: the name a field cut without a catalogue
   is saved under.
+
+## Driving a device
+
+A catalogue's `[device]` says which model a product is, what it can handle and
+the commands that drive it over Modbus. A command is planned whole, before
+anything is sent, and only for a device whose model is known:
+
+```rust
+use std::error::Error;
+
+use rust_decimal::Decimal;
+use wslib_wiretap_catalogue::Catalogue;
+use wslib_wiretap_catalogue::device::{CommandName, FromName, IdentifyValue, WriteRequest};
+
+/// `code` is what the device's identify signal just read.
+fn charge(catalogue: &Catalogue, code: i64, watts: Decimal) -> Result<Vec<WriteRequest>, Box<dyn Error>> {
+    let device = catalogue.identify(&IdentifyValue::Number(code))?;
+    let limits = catalogue.command_limits(CommandName::Charge)?;
+    let amounts = limits
+        .iter()
+        .map(|(from, limit)| match from {
+            FromName::Power => (*from, watts.min(limit.highest)),
+            _ => (*from, limit.highest),
+        })
+        .collect();
+    Ok(device.plan(CommandName::Charge, &amounts)?)
+}
+```
+
+Nothing here sends. Send one `WriteRequest` per call, in order, and stop at the
+first failure. Never hand several to `wslib_modbus`'s `write_verified` at once:
+it joins neighbouring registers, so two steps would go out as one write. An
+amount outside its limits is refused, not brought inside them.
+
+`validate::validate` reports what is wrong with the section, and
+`device::notes` what is only unfinished. `device::COMMANDS` lists the commands
+and the amounts each takes.
 
 Catalogues already written read and write unchanged, byte for byte.
 `tests/fixtures/uds.toml` shows the ISO-TP tunnel and UDS keys 0.5.0 adds.
@@ -88,5 +129,5 @@ snake_case an edit op's fields and a tunnel's or framing's values had before
 0.5.0, and a `validate_*_fields` input's before 0.6.0, is still read.
 
 ```toml
-wslib-wiretap-catalogue = { version = "0.7", registry = "wired-square" }
+wslib-wiretap-catalogue = { version = "0.8", registry = "wired-square" }
 ```

@@ -132,8 +132,8 @@ pub struct Signal {
     /// Modbus-specific: how many registers (or coils) this signal spans.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modbus_register_count: Option<u16>,
-    /// Modbus-specific: the author's claim that a command may write it. Absent
-    /// is "not said", and refuses a write as `false` does.
+    /// The author's claim that a command may write it, used for Modbus alone.
+    /// Absent is "not said", and refuses a write as `false` does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writable: Option<bool>,
 }

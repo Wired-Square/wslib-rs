@@ -108,6 +108,12 @@ impl Reader<'_> {
         let Some(t) = self.table(device, "device", "capability") else {
             return BTreeMap::new();
         };
+        for name in t.keys().filter(|n| CapabilityName::parse(n).is_none()) {
+            self.find(
+                &format!("device.capability.{name}"),
+                &format!("'{name}' is not a known capability, so it limits nothing"),
+            );
+        }
         CapabilityName::ALL
             .iter()
             .filter_map(|name| {

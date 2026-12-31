@@ -183,7 +183,11 @@ pub enum WriteValue {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceLimits {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "writes_per_register_per_day",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub writes_per_register_per_day: Option<u32>,
 }
 

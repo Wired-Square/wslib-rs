@@ -9436,7 +9436,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-wiretap-catalogue"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "can-dbc",
  "can-dbc-pest",

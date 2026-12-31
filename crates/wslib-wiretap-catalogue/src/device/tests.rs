@@ -319,6 +319,21 @@ mod names {
     }
 
     #[test]
+    fn the_lists_are_served_as_data() {
+        use serde_json::json;
+        assert_eq!(
+            json!(COMMANDS)[5],
+            json!({
+                "name": "limit_solar",
+                "description": "Hold the panels to the most they may make.",
+                "takes": ["max_solar_power", "min"],
+            })
+        );
+        assert_eq!(json!(FromName::ALL)[8], "min");
+        assert_eq!(json!(CapabilityName::ALL)[0], "rated");
+    }
+
+    #[test]
     fn only_a_forced_command_takes_a_rate() {
         for command in COMMANDS {
             let forced = matches!(command.name, CommandName::Charge | CommandName::Discharge);
@@ -776,6 +791,51 @@ mod findings {
     }
 
     #[test]
+    fn positive_on_a_solar_input() {
+        one_finding(
+            &hybrid(&[(
+                "[device.capability]",
+                "[[ device.solar ]]\npositive = \"charging\"\n[device.capability]",
+            )]),
+            "device.solar[0].positive",
+            "for the battery only",
+        );
+    }
+
+    #[test]
+    fn a_capability_name_that_is_not_known() {
+        one_finding(
+            &hybrid(&[("max_charge    =", "max_chrage =")]),
+            "device.capability.max_chrage",
+            "not a known capability",
+        );
+    }
+
+    #[test]
+    fn from_min_on_a_signal_whose_min_is_below_zero() {
+        let signed = |min: i32| {
+            hybrid(&[
+                ("from = \"power\"", "from = \"min\""),
+                (
+                    "unit = \"W\"\nmax = 10000",
+                    &format!("signed = true\nunit = \"W\"\nmin = {min}\nmax = 10000"),
+                ),
+            ])
+        };
+        assert!(validate(&signed(0)).is_empty());
+        one_finding(&signed(-10000), &format!("{POWER}.from"), "below zero");
+        assert!(matches!(
+            Catalogue::parse(&signed(-10000))
+                .unwrap()
+                .command_limits(CommandName::Charge),
+            Err(PlanError::Step {
+                source: StepError::Write(refused),
+                ..
+            }) if *refused.reason == WriteError::NegativeMin(dec!(-10000))
+        ));
+    }
+
+    #[test]
     fn a_command_with_no_steps() {
         one_finding(
             &hybrid(&[(
@@ -1153,10 +1213,10 @@ mod limits {
     #[test]
     fn a_negative_min_leaves_zero_the_lowest_amount() {
         let limits = of(
-            r#"{ name = "A", start_bit = 0, bit_length = 16, signed = true, unit = "W", min = -500, max = 500, writable = true }"#,
+            r#"{ name = "A", start_bit = 0, bit_length = 16, signed = true, unit = "W", min = -10000, max = 10000, writable = true }"#,
             FROM_POWER,
         );
-        assert_eq!(limits[&FromName::Power], watts(dec!(0), dec!(500)));
+        assert_eq!(limits[&FromName::Power], watts(dec!(0), dec!(10000)));
     }
 
     #[test]
@@ -1395,7 +1455,7 @@ mod planning {
     fn a_signed_signal_sends_a_negative_value_in_twos_complement() {
         let text = one("signed = true, min = -500, max = 500", "value = -5");
         assert_eq!(sent(&text, &[]), [0xFFFB]);
-        let at_min = one("signed = true, min = -500, max = 500", "from = \"min\"");
+        let at_min = one("signed = true, min = -500, max = 500", "value = -500");
         assert_eq!(sent(&at_min, &[]), [(-500i16) as u16]);
     }
 
@@ -1495,6 +1555,10 @@ mod planning {
             ),
             (one("min = 0", from_power), NoMax),
             (one("max = 9", "from = \"min\""), NoMin),
+            (
+                one("signed = true, min = -5", "from = \"min\""),
+                NegativeMin(dec!(-5)),
+            ),
             (
                 one("factor = 10, min = 55", "from = \"min\""),
                 MinOffStep(dec!(55)),

@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.8.0
+
+- Breaking, new public fields: `Catalogue::device`, `Signal::writable` and
+  `edit::SignalFields::writable`. A struct literal that names every field
+  needs them.
+- Breaking: `EditOp` gains the thirteen `[device]` ops below, which an
+  exhaustive match must take.
+- Breaking: `UpsertSignal` owns `writable`, so a form that doesn't send it
+  removes it from the file, as with `min` and `max`. It is written when true.
+  `false` means the same as absent and isn't written.
+- Fix: a parsed Modbus `Signal` has the `min` and `max` the file gives it. It
+  had neither, so a form that filled itself from it and saved with
+  `UpsertSignal` removed both from the file.
+- Fix: a parsed Modbus `Signal` keeps its `notes`, `confidence` and
+  `precision` where another signal in its frame has a layout that is skipped.
+  All of them were dropped, and saving such a form removed the first two.
+- `[device]` describes the product a catalogue is for: its kind and make, its
+  port, how to tell its models apart, where its battery and solar readings
+  are, what it can handle, and the commands that drive it over Modbus.
+  `Catalogue::device` is the section as `device::Device`. A part that can't be
+  read is left out and reported, and loses nothing else. A file without the
+  section reads as it did.
+- A signal's `writable = true` is its author's claim that a command may write
+  it. No command writes a signal without it.
+- `validate` reports what is wrong with a `[device]`. `device::notes` returns
+  what is only unfinished or worth a look, which is no fault.
+- `device::COMMANDS` lists every command with a description and the `from`
+  names it takes. `CommandName::ALL`, `FromName::ALL` and
+  `CapabilityName::ALL` list the names; all four serialise.
+- `Catalogue::identify` matches the value read from a device to one model and
+  gives an `IdentifiedDevice`, the only thing that plans a command.
+  `IdentifiedDevice::plan` works the whole command out into `WriteRequest`s, or
+  gives the first reason none may be sent. `Catalogue::command_limits` gives
+  the lowest and highest of each amount a command needs, in watts or percent,
+  and `Catalogue::capability` what the device can handle. An amount outside
+  its limits is refused, never brought inside them.
+- Send one `WriteRequest` per call, in order, and stop at the first failure.
+  Don't hand several to wslib-modbus's `write_verified` at once: it joins
+  neighbouring registers, and two steps would go out as one write.
+- `EditOp::SetDevice`, `SetDeviceModbus`, `SetDeviceIdentify`,
+  `SetDeviceModel`, `SetDeviceBattery`, `SetDeviceSolar`,
+  `SetDeviceCapability`, `SetDeviceCommand`, `RemoveDeviceCommand`,
+  `SetDeviceStep`, `MoveDeviceStep`, `SetDeviceLimits` and `SetDeviceTriedOn`
+  write each part of `[device]`, in whichever form the file has it. They take
+  the parts as `Device` serves them. A part left out is removed. A moved step
+  takes its comments along.
+- Every op that renames a `[frame.modbus]` frame or signal, the generic ones
+  too, updates `[device]`'s references to it. Where another signal in the
+  frame still has the old name they are left alone. Deleting a frame or signal
+  leaves its references, and `validate` reports them.
+
 ## 0.7.0
 
 - Breaking: `MirrorTracker` tells a standard frame from an extended one with

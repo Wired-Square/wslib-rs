@@ -300,6 +300,12 @@ impl<'a> Check<'a> {
 
     fn readings(&mut self) {
         for (path, readings) in all_readings(self.device) {
+            if path != BATTERY && readings.positive.is_some() {
+                self.push(
+                    format!("{path}.positive"),
+                    "positive is for the battery only, as solar flows one way",
+                );
+            }
             for (key, reference) in [("level", &readings.level), ("voltage", &readings.voltage)] {
                 if let Some(reference) = reference {
                     self.reference(&format!("{path}.{key}"), reference);

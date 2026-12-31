@@ -1,6 +1,7 @@
 use super::*;
 use crate::Catalogue;
 use crate::edit::{EditOp, apply_edit, apply_edits};
+use crate::model::Signal;
 use crate::validate::validate;
 use serde_json::json;
 
@@ -396,6 +397,111 @@ fn signed_false_is_not_written() {
     };
     assert!(!written(false).contains("signed"));
     assert!(written(true).contains("signed = true"));
+}
+
+#[test]
+fn writable_is_written_when_true_and_removed_when_false_or_unset() {
+    let write = |text: &str, writable| {
+        let signal = SignalFields {
+            writable,
+            ..sig("temp", 0, 16)
+        };
+        edit(text, update(&["frame", "can", "0x100"], 0, signal))
+    };
+    let marked = write(ONE_SIGNAL, Some(true));
+    assert_eq!(marked, format!("{ONE_SIGNAL}writable = true\n"));
+    for unmarked in [Some(false), None] {
+        assert_eq!(write(&marked, unmarked), ONE_SIGNAL);
+    }
+}
+
+/// The served signal as a form holds it. Every field is named, so a new one
+/// doesn't compile until it is served and in the file below.
+fn as_a_form_fills_itself(signal: &Signal) -> SignalFields {
+    SignalFields {
+        name: signal.name.clone().unwrap(),
+        start_bit: signal.start_bit.unwrap(),
+        bit_length: signal.bit_length.unwrap(),
+        factor: signal.factor,
+        offset: signal.offset,
+        unit: signal.unit.clone(),
+        signed: signal.signed,
+        byte_order: signal.endianness,
+        min: signal.min,
+        max: signal.max,
+        writable: signal.writable,
+        format: signal
+            .format
+            .map(|f| json!(f).as_str().unwrap().to_string()),
+        confidence: signal.confidence,
+        enum_map: signal
+            .enum_map
+            .iter()
+            .flatten()
+            .map(|(value, label)| (value.to_string(), label.clone()))
+            .collect(),
+        notes: signal.notes.clone(),
+        display: signal.display.clone(),
+    }
+}
+
+#[test]
+fn a_signal_saved_as_it_was_served_keeps_every_key_in_every_protocol() {
+    let keys = [
+        "name = \"s\"",
+        "start_bit = 0",
+        "bit_length = 16",
+        "factor = 0.5",
+        "offset = -2",
+        "unit = \"V\"",
+        "signed = true",
+        "byte_order = \"little\"",
+        "min = -5",
+        "max = 5.5",
+        "writable = true",
+        "format = \"hex\"",
+        "confidence = \"low\"",
+        "enum = { 1 = \"on\", 2 = \"off\" }",
+        "notes = [\"a\", \"b\"]",
+        "display = { widget = \"gauge\", max = 100 }",
+        "word_order = \"little\"",
+        "precision = 2",
+        "vendor_tag = 7",
+    ];
+    for (protocol, key, own) in [
+        (Protocol::Can, "0x100", "length = 8"),
+        (Protocol::Serial, "0x100", "length = 8"),
+        (Protocol::Modbus, "100", "length = 4"),
+        (Protocol::Uds, "vin", "request = \"22 F1 90\""),
+    ] {
+        let path = frame_path(protocol, key);
+        let frame = format!("[{}]\n{own}\n", path.join("."));
+        for text in [
+            format!("{frame}signals = [{{ {} }}]\n", keys.join(", ")),
+            format!(
+                "{frame}\n[[ {}.signals ]]\n{}\n",
+                path.join("."),
+                keys.join("\n")
+            ),
+        ] {
+            let catalogue = Catalogue::parse(&text).unwrap();
+            let served = &catalogue.frame_by_key(protocol, key).unwrap().signals[0];
+            let signal = as_a_form_fills_itself(served);
+            let unset: Vec<_> = signal
+                .record()
+                .into_iter()
+                .filter(|(_, field)| matches!(field, Field::Absent))
+                .map(|(key, _)| key)
+                .collect();
+            assert_eq!(unset, ["endianness"], "only the legacy alias");
+            let save = EditOp::UpsertSignal {
+                owner_path: path.to_vec(),
+                index: Some(0),
+                signal,
+            };
+            assert_eq!(edit(&text, save), text);
+        }
+    }
 }
 
 #[test]

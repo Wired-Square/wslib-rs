@@ -4,9 +4,9 @@
 
 use ts_rs::{Config, TS};
 use wslib_wiretap_catalogue::edit::{
-    CanConfigFields, EditOp, FrameFields, HeaderFieldFields, Mask, MetaFields, ModbusConfigFields,
-    MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields, TunnelFields,
-    UdsConfigFields, UdsEntryFields, UdsHexBytes, UdsTableName,
+    CanConfigFields, DeviceFields, EditOp, FrameFields, HeaderFieldFields, Mask, MetaFields,
+    ModbusConfigFields, MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields,
+    SolarFields, TunnelFields, UdsConfigFields, UdsEntryFields, UdsHexBytes, UdsTableName,
 };
 
 fn decl<T: TS>() -> String {
@@ -24,7 +24,8 @@ fn the_field_sets_are_camel_case() {
         "type SignalFields = { name?: string, startBit?: number, bitLength?: number, \
          factor?: number | null, offset?: number | null, unit?: string | null, \
          signed?: boolean | null, byteOrder?: Endianness | \"\" | null, \
-         min?: number | null, max?: number | null, format?: string | null, \
+         min?: number | null, max?: number | null, writable?: boolean | null, \
+         format?: string | null, \
          confidence?: Confidence | \"\" | null, enum?: { [key in string]: string }, \
          notes?: string | Array<string> | null, display?: DisplayHint | null, };"
     );
@@ -127,7 +128,36 @@ fn every_edit_op_is_tagged_on_op() {
          } | { \"op\": \"SetTunnel\", key: string, tunnel?: TunnelFields | null, \
          } | { \"op\": \"SetUdsConfig\", config: UdsConfigFields, \
          } | { \"op\": \"SetUdsEntry\", node?: string | null, table: UdsTableName, \
-         key: number, entry?: UdsEntryFields | null, };"
+         key: number, entry?: UdsEntryFields | null, \
+         } | { \"op\": \"SetDevice\", device: DeviceFields, \
+         } | { \"op\": \"SetDeviceModbus\", modbus?: DeviceModbus | null, \
+         } | { \"op\": \"SetDeviceIdentify\", identify?: SignalRef | null, \
+         } | { \"op\": \"SetDeviceModel\", name: string, renameFrom?: string | null, \
+         model?: DeviceModel | null, } | { \"op\": \"SetDeviceBattery\", \
+         battery?: DeviceReadings | null, } | { \"op\": \"SetDeviceSolar\", \
+         index?: number | null, input?: SolarFields | null, \
+         } | { \"op\": \"SetDeviceCapability\", \
+         capability: { [key in CapabilityName]?: CapabilitySource }, \
+         } | { \"op\": \"SetDeviceCommand\", name: string, renameFrom?: string | null, \
+         } | { \"op\": \"RemoveDeviceCommand\", name: string, \
+         } | { \"op\": \"SetDeviceStep\", command: string, index?: number | null, \
+         step?: CommandStep | null, } | { \"op\": \"MoveDeviceStep\", command: string, \
+         from: number, to: number, } | { \"op\": \"SetDeviceLimits\", \
+         limits?: DeviceLimits | null, } | { \"op\": \"SetDeviceTriedOn\", \
+         index?: number | null, entry?: TriedOn | null, };"
+    );
+}
+
+#[test]
+fn the_device_field_sets_are_optional_throughout() {
+    assert_eq!(
+        decl::<DeviceFields>(),
+        "type DeviceFields = { kind?: string | null, make?: string | null, };"
+    );
+    assert_eq!(
+        decl::<SolarFields>(),
+        "type SolarFields = { level?: SignalRef | null, voltage?: SignalRef | null, \
+         current?: SignalRef | null, power?: SignalRef | null, };"
     );
 }
 

@@ -55,3 +55,7 @@ pub use uds::{
     DeclaredSafety, DtcFormat, ServiceSafety, UdsConfig, UdsEntry, UdsService, UdsTables,
 };
 pub use uds_frame::{DidRead, DidRecord, UdsSide};
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

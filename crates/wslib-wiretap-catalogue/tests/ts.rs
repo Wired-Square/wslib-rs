@@ -6,9 +6,10 @@ use ts_rs::{Config, TS};
 use wslib_modbus::{LengthRule, ModbusSignal, ModbusWrite, Selector, VendorLen};
 use wslib_wiretap_catalogue::device::{
     AmountUnit, CapabilityInfo, CapabilityName, CapabilitySource, CommandInfo, CommandName,
-    CommandStep, CommandWrite, Device, DeviceCan, DeviceCommand, DeviceLimits, DeviceMeter,
-    DeviceModbus, DeviceModel, DeviceProtocol, DeviceReadings, FlowDirection, FromInfo, FromName,
-    IdentifyValue, KindInfo, KindName, MeterDirection, SignalRef, TriedOn, WriteValue,
+    CommandStep, CommandWrite, Device, DeviceBattery, DeviceCan, DeviceCommand, DeviceLimits,
+    DeviceMeter, DeviceModbus, DeviceModel, DeviceProtocol, DeviceSolar, DeviceSolarTotal,
+    FlowDirection, FromInfo, FromName, IdentifyValue, KindInfo, KindName, MeterDirection,
+    SignalRef, TriedOn, WriteValue,
 };
 use wslib_wiretap_catalogue::model::{
     CanConfig, Catalogue, ChecksumParameters, Confidence, DisplayHint, EffectiveDefaults, Frame,
@@ -263,8 +264,8 @@ fn a_device_is_served_camel_case_with_its_names_as_the_file_has_them() {
          protocol?: DeviceProtocol | null, protocolInUse?: DeviceProtocol | null, \
          unknownProtocol?: string | null, modbus?: DeviceModbus | null, \
          can?: DeviceCan | null, identify?: SignalRef | null, \
-         models?: { [key in string]: DeviceModel }, battery?: DeviceReadings | null, \
-         solar?: Array<DeviceReadings>, meters?: Array<DeviceMeter>, \
+         models?: { [key in string]: DeviceModel }, battery?: DeviceBattery | null, \
+         solarTotal?: DeviceSolarTotal | null, solar?: Array<DeviceSolar>, meters?: Array<DeviceMeter>, \
          capability?: { [key in CapabilityName]?: CapabilitySource }, \
          commands?: { [key in string]: DeviceCommand }, limits?: DeviceLimits | null, \
          triedOn?: Array<TriedOn>, };"
@@ -345,9 +346,20 @@ fn every_part_of_a_device_is_declared() {
         "type DeviceModel = { identify?: IdentifyValue | null, };"
     );
     assert_eq!(
-        decl::<DeviceReadings>(),
-        "type DeviceReadings = { level?: SignalRef | null, voltage?: SignalRef | null, \
-         current?: SignalRef | null, power?: SignalRef | null, positive?: FlowDirection | null, };"
+        decl::<DeviceBattery>(),
+        "type DeviceBattery = { level?: SignalRef | null, voltage?: SignalRef | null, \
+         current?: SignalRef | null, power?: SignalRef | null, positive?: FlowDirection | null, \
+         charged?: SignalRef | null, discharged?: SignalRef | null, \
+         chargedFromGrid?: SignalRef | null, chargedFromSolar?: SignalRef | null, };"
+    );
+    assert_eq!(
+        decl::<DeviceSolarTotal>(),
+        "type DeviceSolarTotal = { generated?: SignalRef | null, };"
+    );
+    assert_eq!(
+        decl::<DeviceSolar>(),
+        "type DeviceSolar = { level?: SignalRef | null, voltage?: SignalRef | null, \
+         current?: SignalRef | null, power?: SignalRef | null, generated?: SignalRef | null, };"
     );
     assert_eq!(
         decl::<FlowDirection>(),

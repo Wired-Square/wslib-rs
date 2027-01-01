@@ -96,6 +96,12 @@ A device of any kind can list meters, each a `[[ device.meter ]]`, served as
 `Device::meters`. A meter's totals are running totals, and its voltage and
 current never stand in for its power.
 
+`[device.battery]`, `[device.solar_total]` and each `[[ device.solar ]]` can
+give running totals of energy. The library adds and subtracts none of them. A
+battery's `charged_from_grid` and `charged_from_solar` are inside its `charged`,
+so never add them to it. `[device.solar_total]` wins over the inputs, which add
+up to the device's total only where it is left out and every input has one.
+
 This version only listens to a device on CAN: it plans no command for one and
 asks it for no value. That is a limit of this version, not of CAN.
 

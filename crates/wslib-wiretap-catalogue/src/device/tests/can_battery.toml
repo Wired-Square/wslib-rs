@@ -26,6 +26,8 @@ level = { frame = "0x505", signal = "Level" }
 voltage = { frame = "1285", signal = "Voltage" }
 current = { frame = "0x605", signal = "Current" }
 positive = "charging"
+charged = { frame = "0x705", signal = "Charged" }
+discharged = { frame = "0x705", signal = "Discharged" }
 
 [device.capability]
 max_charge = { frame = "0x605", signal = "Max_Charge" }
@@ -61,3 +63,11 @@ signals = [{ name = "Max_Charge", start_bit = 48, bit_length = 16, unit = "kW", 
 [frame.can.0x605]
 mirror_of = "0x505"
 signals = [{ name = "Extra", start_bit = 8, bit_length = 8, unit = "kW", max = 9 }]
+
+[frame.can.0x705]
+length = 8
+interval_ms = 1000
+signals = [
+  { name = "Charged", start_bit = 0, bit_length = 32, unit = "Wh" },
+  { name = "Discharged", start_bit = 32, bit_length = 32, unit = "Wh" },
+]

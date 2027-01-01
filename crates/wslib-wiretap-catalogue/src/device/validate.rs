@@ -89,11 +89,18 @@ pub fn notes(content: &str) -> Vec<ValidationError> {
             "No interval here or in [meta.can], so nothing tells when a value from it is old",
         ));
     }
-    for (path, readings) in all_readings(device) {
-        if path == BATTERY && readings.level.is_none() {
-            notes.push(finding(format!("{path}.level"), "Not filled in yet"));
-        }
-        if readings.power.is_none() && (readings.voltage.is_none() || readings.current.is_none()) {
+    if device.battery.as_ref().is_some_and(|b| b.level.is_none()) {
+        notes.push(finding("device.battery.level", "Not filled in yet"));
+    }
+    let battery = (device.battery.iter()).map(|b| {
+        (
+            "device.battery".to_string(),
+            [&b.power, &b.voltage, &b.current],
+        )
+    });
+    let solar = listed_solar(device).map(|(path, s)| (path, [&s.power, &s.voltage, &s.current]));
+    for (path, [power, voltage, current]) in battery.chain(solar) {
+        if power.is_none() && (voltage.is_none() || current.is_none()) {
             notes.push(finding(
                 format!("{path}.power"),
                 "Not filled in yet: give power, or voltage and current",
@@ -169,6 +176,7 @@ pub fn notes(content: &str) -> Vec<ValidationError> {
             ));
         }
     }
+    notes.extend(unfilled_energy_totals(device, kind.map(|kind| kind.name)));
     let written = written_spans(&catalogue, device);
     for (name, found) in capability_signals(&catalogue, device) {
         let ResolvedSignal { frame, signal, .. } = found;
@@ -201,12 +209,59 @@ pub(super) fn finding(field: impl Into<String>, message: impl Into<String>) -> V
     err(field, message)
 }
 
-const BATTERY: &str = "device.battery";
-
-fn all_readings(device: &Device) -> impl Iterator<Item = (String, &DeviceReadings)> {
-    let battery = device.battery.iter().map(|b| (BATTERY.to_string(), b));
+fn listed_solar(device: &Device) -> impl Iterator<Item = (String, &DeviceSolar)> {
     let solar = device.solar.iter().enumerate();
-    battery.chain(solar.map(|(idx, input)| (format!("device.solar[{idx}]"), input)))
+    solar.map(|(idx, input)| (format!("device.solar[{idx}]"), input))
+}
+
+/// Each running total of the battery and the solar that the file gives.
+fn energy_totals(device: &Device) -> impl Iterator<Item = (String, &SignalRef)> {
+    let battery = device.battery.iter().flat_map(|b| {
+        [
+            ("charged", &b.charged),
+            ("discharged", &b.discharged),
+            ("charged_from_grid", &b.charged_from_grid),
+            ("charged_from_solar", &b.charged_from_solar),
+        ]
+        .map(|(key, total)| (format!("device.battery.{key}"), total))
+    });
+    let whole = device.solar_total.iter();
+    let whole = whole.map(|t| ("device.solar_total.generated".to_string(), &t.generated));
+    let inputs = listed_solar(device).map(|(path, s)| (format!("{path}.generated"), &s.generated));
+    (battery.chain(whole).chain(inputs)).filter_map(|(path, total)| Some((path, total.as_ref()?)))
+}
+
+fn unfilled_energy_totals(device: &Device, kind: Option<KindName>) -> Vec<ValidationError> {
+    let (takes_battery, takes_solar) = match kind {
+        None | Some(KindName::Inverter) => (true, true),
+        Some(KindName::HvBattery) => (true, false),
+        Some(KindName::Meter) => (false, false),
+    };
+    let mut notes = Vec::new();
+    if let Some(battery) = device.battery.as_ref().filter(|_| takes_battery) {
+        for (key, total) in [
+            ("charged", &battery.charged),
+            ("discharged", &battery.discharged),
+        ] {
+            if total.is_none() {
+                notes.push(finding(
+                    format!("device.battery.{key}"),
+                    "Not filled in yet",
+                ));
+            }
+        }
+    }
+    let has_solar = device.solar_total.is_some() || !device.solar.is_empty();
+    let has_whole = (device.solar_total.as_ref()).is_some_and(|total| total.generated.is_some());
+    let inputs_add_up =
+        !device.solar.is_empty() && device.solar.iter().all(|input| input.generated.is_some());
+    if takes_solar && has_solar && !has_whole && !inputs_add_up {
+        notes.push(finding(
+            "device.solar_total.generated",
+            "Not filled in yet: give the whole device's, or every input's",
+        ));
+    }
+    notes
 }
 
 fn listed_meters(device: &Device) -> impl Iterator<Item = (String, &DeviceMeter)> {
@@ -214,29 +269,29 @@ fn listed_meters(device: &Device) -> impl Iterator<Item = (String, &DeviceMeter)
     meters.map(|(idx, meter)| (format!("device.meter[{idx}]"), meter))
 }
 
-/// What a meter's reading must be in.
-enum MeterUnit {
+/// What a reading must be in.
+enum WantedUnit {
     AnyPower,
     AnyEnergy,
     Only(Unit),
 }
 
-impl MeterUnit {
+impl WantedUnit {
     fn takes(&self, unit: &Unit) -> bool {
         match self {
-            MeterUnit::AnyPower => unit.dimension() == Some(Dimension::Power),
-            MeterUnit::AnyEnergy => unit.dimension() == Some(Dimension::Energy),
-            MeterUnit::Only(only) => unit == only,
+            WantedUnit::AnyPower => unit.dimension() == Some(Dimension::Power),
+            WantedUnit::AnyEnergy => unit.dimension() == Some(Dimension::Energy),
+            WantedUnit::Only(only) => unit == only,
         }
     }
 }
 
-impl fmt::Display for MeterUnit {
+impl fmt::Display for WantedUnit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            MeterUnit::AnyPower => f.write_str("a unit of power"),
-            MeterUnit::AnyEnergy => f.write_str("a unit of energy"),
-            MeterUnit::Only(unit) => unit.fmt(f),
+            WantedUnit::AnyPower => f.write_str("a unit of power"),
+            WantedUnit::AnyEnergy => f.write_str("a unit of energy"),
+            WantedUnit::Only(unit) => unit.fmt(f),
         }
     }
 }
@@ -244,8 +299,8 @@ impl fmt::Display for MeterUnit {
 /// Each reading the file gives, by its key.
 fn meter_readings(
     meter: &DeviceMeter,
-) -> impl Iterator<Item = (&'static str, MeterUnit, &SignalRef)> {
-    use MeterUnit::{AnyEnergy, AnyPower, Only};
+) -> impl Iterator<Item = (&'static str, WantedUnit, &SignalRef)> {
+    use WantedUnit::{AnyEnergy, AnyPower, Only};
     [
         ("power", AnyPower, &meter.power),
         ("imported", AnyEnergy, &meter.imported),
@@ -275,9 +330,12 @@ fn capability_signals<'a>(
 
 /// The CAN frames `[device]` reads that no interval is known for.
 fn unpaced_can_frames<'a>(catalogue: &'a Catalogue, device: &'a Device) -> BTreeSet<&'a str> {
-    let readings = all_readings(device)
-        .flat_map(|(_, r)| [&r.level, &r.voltage, &r.current, &r.power])
-        .flatten();
+    let battery = device.battery.iter();
+    let battery = battery.flat_map(|b| [&b.level, &b.voltage, &b.current, &b.power]);
+    let solar = device.solar.iter();
+    let solar = solar.flat_map(|s| [&s.level, &s.voltage, &s.current, &s.power]);
+    let readings = (battery.chain(solar).flatten())
+        .chain(energy_totals(device).map(|(_, reference)| reference));
     let metered = device.meters.iter().flat_map(meter_readings);
     let found = (device.identify.iter().chain(readings))
         .chain(metered.map(|(_, _, reference)| reference))
@@ -439,6 +497,24 @@ impl<'a> Check<'a> {
             .ok()
     }
 
+    fn reference_in(
+        &mut self,
+        wanted: &WantedUnit,
+        path: &str,
+        reference: &SignalRef,
+    ) -> Option<ResolvedSignal<'a>> {
+        let found = self.reference(path, reference)?;
+        let given = found.signal.unit.as_deref().unwrap_or_default();
+        if !wanted.takes(&Unit::parse(given)) {
+            let has = match given {
+                "" => "has no unit".to_string(),
+                given => format!("is in {given}"),
+            };
+            self.push(path, format!("Needs a signal in {wanted}; this one {has}"));
+        }
+        Some(found)
+    }
+
     /// The table that gives a signal, and its path: the frame's own where the
     /// signal is the frame's shorthand, and the mirrored frame's where it is
     /// inherited.
@@ -545,38 +621,44 @@ impl<'a> Check<'a> {
     }
 
     fn readings(&mut self) {
-        for (path, readings) in all_readings(self.device) {
-            if path != BATTERY && readings.positive.is_some() {
-                self.push(
-                    format!("{path}.positive"),
-                    "Only for the battery, as solar flows one way",
-                );
-            }
-            for (key, reference) in [("level", &readings.level), ("voltage", &readings.voltage)] {
+        let device = self.device;
+        if let Some(battery) = &device.battery {
+            for (key, reference) in [("level", &battery.level), ("voltage", &battery.voltage)] {
                 if let Some(reference) = reference {
-                    self.reference(&format!("{path}.{key}"), reference);
+                    self.reference(&format!("device.battery.{key}"), reference);
                 }
             }
-            for (key, reference) in [("current", &readings.current), ("power", &readings.power)] {
+            for (key, reference) in [("current", &battery.current), ("power", &battery.power)] {
                 let Some(reference) = reference else { continue };
-                let field = format!("{path}.{key}");
+                let field = format!("device.battery.{key}");
                 let found = self.reference(&field, reference);
-                // Solar flows one way, so its signals are often unsigned and
-                // it has no direction to give.
-                if path != BATTERY {
-                    continue;
-                }
                 if found.is_some_and(|found| found.signal.signed != Some(true)) {
                     self.push(
                         field,
                         "Needs a signed signal, for positive to give its direction",
                     );
                 }
-                let positive = format!("{path}.positive");
-                if readings.positive.is_none() {
+                if battery.positive.is_none() {
+                    let positive = "device.battery.positive".to_string();
                     self.missing(positive, "Needed for current and power");
                 }
             }
+        }
+        // Solar flows one way, so its signals are often unsigned.
+        for (path, input) in listed_solar(device) {
+            for (key, reference) in [
+                ("level", &input.level),
+                ("voltage", &input.voltage),
+                ("current", &input.current),
+                ("power", &input.power),
+            ] {
+                if let Some(reference) = reference {
+                    self.reference(&format!("{path}.{key}"), reference);
+                }
+            }
+        }
+        for (path, total) in energy_totals(device) {
+            self.reference_in(&WantedUnit::AnyEnergy, &path, total);
         }
     }
 
@@ -584,17 +666,9 @@ impl<'a> Check<'a> {
         for (path, meter) in listed_meters(self.device) {
             for (key, wanted, reference) in meter_readings(meter) {
                 let field = format!("{path}.{key}");
-                let Some(found) = self.reference(&field, reference) else {
+                let Some(found) = self.reference_in(&wanted, &field, reference) else {
                     continue;
                 };
-                let given = found.signal.unit.as_deref().unwrap_or_default();
-                if !wanted.takes(&Unit::parse(given)) {
-                    let has = match given {
-                        "" => "has no unit".to_string(),
-                        given => format!("is in {given}"),
-                    };
-                    self.push(field, format!("Needs a signal in {wanted}; this one {has}"));
-                }
                 if key == "power" && found.signal.signed == Some(true) && meter.positive.is_none() {
                     let positive = format!("{path}.positive");
                     self.missing(positive, "Needed for a signed power");

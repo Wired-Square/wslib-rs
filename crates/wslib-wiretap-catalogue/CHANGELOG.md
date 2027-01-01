@@ -25,6 +25,19 @@
 - `device::notes` reports a kind that isn't one of them, and a command or
   capability the kind doesn't take. A battery's commands are "Not filled in
   yet" only where the kind takes them. Planning doesn't read the kind.
+- Breaking: `device::DeviceReadings` is now `DeviceBattery` and `DeviceSolar`,
+  as each has energy totals of its own. `DeviceSolar` has no `positive`, which
+  `validate` still reports. It also replaces `edit::SolarFields`.
+- Breaking, new public fields: `DeviceBattery`'s `charged`, `discharged`,
+  `charged_from_grid` and `charged_from_solar`, `DeviceSolar::generated`, and
+  `Device::solar_total`, which is `[device.solar_total]` with a `generated` for
+  the whole device. All are running totals, and the library adds up none.
+- Breaking: `SetDeviceBattery` and `SetDeviceSolar` own those keys, so a form
+  that doesn't send them removes them from the file. `EditOp` gains
+  `SetDeviceSolarTotal`.
+- `validate` reports an energy total whose signal has no unit of energy.
+  `device::notes` says where `charged`, `discharged` or the device's solar total
+  is not filled in yet, in a section the file has and its kind takes.
 - Fix: `migrate` keeps a frame's own `interval` where it also has one under
   `[tx]`. It wrote the `[tx]` one as `interval_ms`, which changed a CAN or
   serial frame's interval and stopped every Modbus frame being read.

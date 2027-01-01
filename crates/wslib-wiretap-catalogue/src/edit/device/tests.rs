@@ -154,6 +154,7 @@ mod whole {
             ops.push(json!({ "op": "SetDeviceModel", "name": name, "model": model }));
         }
         ops.push(json!({ "op": "SetDeviceBattery", "battery": device.battery }));
+        ops.push(json!({ "op": "SetDeviceSolarTotal", "total": device.solar_total }));
         for input in &device.solar {
             ops.push(json!({ "op": "SetDeviceSolar", "input": input }));
         }
@@ -551,6 +552,73 @@ scale = 2
                 "removing a solar input needs its index"
             );
         }
+    }
+
+    const TOTALS: &str = r#"[device.battery]
+charged = { frame = "e", signal = "C" } # lifetime
+charged_from_grid = { frame = "e", signal = "G" }
+generated = { frame = "e", signal = "S" }
+
+[device.solar_total] # the whole device
+charged = 1
+generated = { frame = "e", signal = "S" } # lifetime
+
+[[ device.solar ]]
+charged = 1
+generated = { frame = "e", signal = "S1" }
+"#;
+
+    #[test]
+    fn saving_the_energy_totals_unchanged_changes_nothing() {
+        let device = device(TOTALS);
+        let ops = json!([
+            { "op": "SetDeviceBattery", "battery": device.battery },
+            { "op": "SetDeviceSolarTotal", "total": device.solar_total },
+            { "op": "SetDeviceSolar", "index": 0, "input": device.solar[0] },
+        ]);
+        let ops: Vec<EditOp> = serde_json::from_value(ops).unwrap();
+        assert_eq!(apply_edits(TOTALS, &ops).unwrap(), TOTALS);
+    }
+
+    #[test]
+    fn an_op_owns_its_own_sections_totals_and_keeps_anothers() {
+        let total = |signal: &str| json!({ "frame": "f", "signal": signal });
+        let set = json!([
+            { "op": "SetDeviceBattery", "battery": {
+                "discharged": total("D"), "chargedFromSolar": total("P"), "generated": total("X")
+            } },
+            { "op": "SetDeviceSolarTotal", "total": { "generated": total("S"), "charged": 2 } },
+            { "op": "SetDeviceSolar", "index": 0, "input": {} },
+        ]);
+        let set: Vec<EditOp> = serde_json::from_value(set).unwrap();
+        assert_eq!(
+            apply_edits(TOTALS, &set).unwrap(),
+            r#"[device.battery]
+generated = { frame = "e", signal = "S" }
+discharged = { frame = "f", signal = "D" }
+charged_from_solar = { frame = "f", signal = "P" }
+
+[device.solar_total] # the whole device
+charged = 1
+generated = { frame = "f", signal = "S" } # lifetime
+
+[[ device.solar ]]
+charged = 1
+"#
+        );
+    }
+
+    #[test]
+    fn the_whole_solar_total_is_added_and_removed_apart_from_the_inputs() {
+        let total = json!({ "generated": { "frame": "e", "signal": "S" } });
+        let text = headers("[[ device.solar ]]\nname = \"roof\"\n");
+        let added = edit(
+            &text,
+            json!({ "op": "SetDeviceSolarTotal", "total": total }),
+        );
+        assert!(device(&added).solar_total.unwrap().generated.is_some());
+        assert_eq!(device(&added).solar.len(), 1);
+        assert_eq!(edit(&added, json!({ "op": "SetDeviceSolarTotal" })), text);
     }
 
     #[test]

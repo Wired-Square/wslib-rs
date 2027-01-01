@@ -11,7 +11,7 @@ const READINGS: [&str; 6] = [
     "frequency",
 ];
 
-const FRAMES: &str = r#"
+pub(super) const FRAMES: &str = r#"
 [frame.modbus.out]
 register_number = 100
 signals = [{ name = "A", start_bit = 0, bit_length = 16 }, { name = "B", start_bit = 16, bit_length = 16 }]

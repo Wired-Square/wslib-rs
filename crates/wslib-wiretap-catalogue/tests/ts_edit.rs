@@ -6,7 +6,7 @@ use ts_rs::{Config, TS};
 use wslib_wiretap_catalogue::edit::{
     CanConfigFields, DeviceFields, EditOp, FrameFields, HeaderFieldFields, Mask, MetaFields,
     ModbusConfigFields, MuxFields, SerialChecksumFields, SerialConfigFields, SignalFields,
-    SolarFields, TunnelFields, UdsConfigFields, UdsEntryFields, UdsHexBytes, UdsTableName,
+    TunnelFields, UdsConfigFields, UdsEntryFields, UdsHexBytes, UdsTableName,
 };
 
 fn decl<T: TS>() -> String {
@@ -136,8 +136,9 @@ fn every_edit_op_is_tagged_on_op() {
          } | { \"op\": \"SetDeviceIdentify\", identify?: SignalRef | null, \
          } | { \"op\": \"SetDeviceModel\", name: string, renameFrom?: string | null, \
          model?: DeviceModel | null, } | { \"op\": \"SetDeviceBattery\", \
-         battery?: DeviceReadings | null, } | { \"op\": \"SetDeviceSolar\", \
-         index?: number | null, input?: SolarFields | null, \
+         battery?: DeviceBattery | null, } | { \"op\": \"SetDeviceSolarTotal\", \
+         total?: DeviceSolarTotal | null, } | { \"op\": \"SetDeviceSolar\", \
+         index?: number | null, input?: DeviceSolar | null, \
          } | { \"op\": \"SetDeviceMeter\", index?: number | null, meter?: DeviceMeter | null, \
          } | { \"op\": \"SetDeviceCapability\", \
          capability: { [key in CapabilityName]?: CapabilitySource }, \
@@ -157,11 +158,6 @@ fn the_device_field_sets_are_optional_throughout() {
         decl::<DeviceFields>(),
         "type DeviceFields = { kind?: string | null, make?: string | null, \
          protocol?: DeviceProtocol | null, };"
-    );
-    assert_eq!(
-        decl::<SolarFields>(),
-        "type SolarFields = { level?: SignalRef | null, voltage?: SignalRef | null, \
-         current?: SignalRef | null, power?: SignalRef | null, };"
     );
 }
 

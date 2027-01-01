@@ -12,9 +12,9 @@ use super::list::{List, edit_list};
 use super::typed::{Field, Record, opt, text, uint, val, write_record};
 use super::{edit_table, item_at_mut, key_list, navigate_create, norm};
 use crate::device::{
-    CapabilityName, CapabilitySource, CommandStep, CommandWrite, DeviceCan, DeviceLimits,
-    DeviceMeter, DeviceModbus, DeviceModel, DeviceProtocol, DeviceReadings, FlowDirection,
-    IdentifyValue, MeterDirection, SignalRef, TriedOn, WriteValue,
+    CapabilityName, CapabilitySource, CommandStep, CommandWrite, DeviceBattery, DeviceCan,
+    DeviceLimits, DeviceMeter, DeviceModbus, DeviceModel, DeviceProtocol, DeviceSolar,
+    DeviceSolarTotal, FlowDirection, IdentifyValue, MeterDirection, SignalRef, TriedOn, WriteValue,
 };
 
 /// `[device]`'s own keys, for [`super::EditOp::SetDevice`].
@@ -28,19 +28,6 @@ pub struct DeviceFields {
     /// Left out, the key is removed, unless what it holds is no protocol this
     /// version knows.
     pub protocol: Option<DeviceProtocol>,
-}
-
-/// One solar input, for [`super::EditOp::SetDeviceSolar`]: a battery's readings
-/// without `positive`, which the op removes, as solar flows one way.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-#[serde(default, rename_all = "camelCase")]
-pub struct SolarFields {
-    pub level: Option<SignalRef>,
-    pub voltage: Option<SignalRef>,
-    pub current: Option<SignalRef>,
-    pub power: Option<SignalRef>,
 }
 
 fn exact(v: &Option<String>) -> Field {
@@ -180,7 +167,7 @@ pub(super) fn set_model(
 
 pub(super) fn set_battery(
     doc: &mut DocumentMut,
-    battery: Option<&DeviceReadings>,
+    battery: Option<&DeviceBattery>,
 ) -> Result<(), String> {
     let record = battery.map(|b| {
         let positive = b.positive.map(|positive| match positive {
@@ -193,15 +180,27 @@ pub(super) fn set_battery(
             ("current", reference(&b.current)),
             ("power", reference(&b.power)),
             ("positive", opt(positive)),
+            ("charged", reference(&b.charged)),
+            ("discharged", reference(&b.discharged)),
+            ("charged_from_grid", reference(&b.charged_from_grid)),
+            ("charged_from_solar", reference(&b.charged_from_solar)),
         ]
     });
     set_part(doc, "battery", record)
 }
 
+pub(super) fn set_solar_total(
+    doc: &mut DocumentMut,
+    total: Option<&DeviceSolarTotal>,
+) -> Result<(), String> {
+    let record = total.map(|t| vec![("generated", reference(&t.generated))]);
+    set_part(doc, "solar_total", record)
+}
+
 pub(super) fn set_solar(
     doc: &mut DocumentMut,
     index: Option<usize>,
-    input: Option<&SolarFields>,
+    input: Option<&DeviceSolar>,
 ) -> Result<(), String> {
     let record = input.map(|i| {
         vec![
@@ -209,6 +208,7 @@ pub(super) fn set_solar(
             ("voltage", reference(&i.voltage)),
             ("current", reference(&i.current)),
             ("power", reference(&i.power)),
+            ("generated", reference(&i.generated)),
             ("positive", Field::Absent),
         ]
     });

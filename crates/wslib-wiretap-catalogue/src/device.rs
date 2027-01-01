@@ -72,10 +72,14 @@ pub struct Device {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub models: BTreeMap<String, DeviceModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub battery: Option<DeviceReadings>,
+    pub battery: Option<DeviceBattery>,
+    /// `[device.solar_total]`, which wins over what the inputs add up to. Left
+    /// out, they add up to the device's only where each one has `generated`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solar_total: Option<DeviceSolarTotal>,
     /// `[[ device.solar ]]`, one per input.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub solar: Vec<DeviceReadings>,
+    pub solar: Vec<DeviceSolar>,
     /// `[[ device.meter ]]`, one per meter it reports.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub meters: Vec<DeviceMeter>,
@@ -153,12 +157,13 @@ pub enum IdentifyValue {
     Text(String),
 }
 
-/// `[device.battery]` or one `[[ device.solar ]]`: where each reading is. `power`
-/// is used before `voltage` and `current` where all three are given.
+/// `[device.battery]`: where each reading is. `power` is used before `voltage`
+/// and `current` where all three are given. The energies are running totals,
+/// never ones that reset each day.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-pub struct DeviceReadings {
+pub struct DeviceBattery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<SignalRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,6 +175,49 @@ pub struct DeviceReadings {
     /// What a positive `current` or `power` means.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub positive: Option<FlowDirection>,
+    /// All the energy put into the battery, wherever it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charged: Option<SignalRef>,
+    /// All the energy taken out of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discharged: Option<SignalRef>,
+    /// The part of `charged` that came from the grid: inside it, so never added
+    /// to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charged_from_grid: Option<SignalRef>,
+    /// As `charged_from_grid`, from this device's own solar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charged_from_solar: Option<SignalRef>,
+}
+
+/// One `[[ device.solar ]]`: where each of an input's readings is. `power` is
+/// used before `voltage` and `current` where all three are given.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceSolar {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<SignalRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voltage: Option<SignalRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<SignalRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<SignalRef>,
+    /// The energy this input has made, a running total: a part of
+    /// [`Device::solar_total`] where that is given, so never added to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated: Option<SignalRef>,
+}
+
+/// `[device.solar_total]`: what all of the device's solar has made.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceSolarTotal {
+    /// A running total, never one that resets each day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated: Option<SignalRef>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

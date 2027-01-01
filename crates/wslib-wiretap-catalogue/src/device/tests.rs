@@ -8,6 +8,7 @@ use super::modbus::join;
 use super::*;
 use crate::model::{Catalogue, Frame, LimitKey, Protocol, ValidationError};
 
+mod energy;
 mod kinds;
 mod meters;
 mod transports;
@@ -1345,6 +1346,9 @@ mod noted {
                 "device.command.charge",
                 "device.command.discharge",
                 "device.command.self_consume",
+                "device.battery.charged",
+                "device.battery.discharged",
+                "device.solar_total.generated",
             ]
         );
     }

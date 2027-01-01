@@ -899,7 +899,7 @@ fn each_reference(device: &mut dyn TableLike, respell: Respell) {
             respell_label(model, "identify", &reference, respell);
         }
     }
-    for part in ["battery", "capability"] {
+    for part in ["battery", "solar_total", "capability"] {
         for table in children(device.get_mut(part)) {
             respell_table(table, respell);
         }

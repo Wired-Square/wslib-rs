@@ -53,6 +53,27 @@ async fn in_memory_a_pool_query_waits_until_the_transaction_ends() {
 }
 
 #[tokio::test]
+async fn in_memory_a_cancelled_acquire_does_not_lose_the_database() {
+    let db = Database::open_in_memory(&[]).await.expect("open");
+    note(&db).await;
+    for _ in 0..100 {
+        while db.pool().num_idle() == 0 {
+            tokio::task::yield_now().await;
+        }
+        // Polled once, so it is cancelled at its first await.
+        tokio::select! {
+            biased;
+            acquired = db.pool().acquire() => drop(acquired),
+            () = std::future::ready(()) => {}
+        }
+        sqlx::query("SELECT body FROM notes")
+            .fetch_one(db.pool())
+            .await
+            .expect("the row is still there");
+    }
+}
+
+#[tokio::test]
 async fn foreign_keys_are_enforced() {
     let db = Database::open_in_memory(&[parents_and_children().await])
         .await

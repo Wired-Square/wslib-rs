@@ -156,7 +156,10 @@ fn migrate_frame_intervals(doc: &mut DocumentMut, summary: &mut Vec<String>) {
             };
             if let Some(ms) = take_tx_interval(ftbl) {
                 // A pre-existing top-level value wins; just drop the stale `[tx]`.
-                if !ftbl.contains_key("interval_ms") {
+                if !["interval_ms", "interval"]
+                    .iter()
+                    .any(|key| ftbl.contains_key(key))
+                {
                     ftbl.insert("interval_ms", value(ms));
                 }
                 moved += 1;

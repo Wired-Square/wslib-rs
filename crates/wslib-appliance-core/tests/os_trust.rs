@@ -15,7 +15,7 @@ fn an_os_trust_store_that_will_not_read_reaches_the_app() {
     let dir = tempfile::tempdir().unwrap();
     // SAFETY: the binary's one test, before it starts a thread.
     unsafe { std::env::set_var("SSL_CERT_FILE", dir.path().join("missing.pem")) };
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     tokio::runtime::Runtime::new().unwrap().block_on(told());
 }
 

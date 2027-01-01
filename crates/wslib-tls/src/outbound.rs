@@ -1029,7 +1029,7 @@ mod tests {
     fn a_provider_that_cannot_make_a_client_is_refused_up_front() {
         let provider = CryptoProvider {
             cipher_suites: Vec::new(),
-            ..rustls::crypto::ring::default_provider()
+            ..rustls::crypto::aws_lc_rs::default_provider()
         };
         assert!(Outbound::new(Arc::new(provider), Trust::default()).is_err());
     }

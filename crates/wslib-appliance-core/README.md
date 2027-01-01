@@ -114,10 +114,11 @@ distroless image recovers with
 ## A crypto provider
 
 This crate enables no rustls provider. Install one before serving, or
-building refuses with `ServeError::NoCryptoProvider`:
+building refuses with `ServeError::NoCryptoProvider`. Any provider works; with
+aws-lc-rs:
 
 ```rust
-let _ = rustls::crypto::ring::default_provider().install_default();
+let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 ```
 
 ## Features
@@ -125,6 +126,6 @@ let _ = rustls::crypto::ring::default_provider().install_default();
 - `testing`: the harness-free half of a backend's test harness (a request
   builder, body readers, a TLS peer to dial, a passkey), for a product's tests.
   Its TLS peers, authorities and `self_signed` need a provider the test
-  installs, such as a `rustls` dev-dependency with `ring`.
+  installs, such as a `rustls` dev-dependency with `aws_lc_rs`.
 - `sessions`: `backend::Callers::sessions`, so the rungs take the session
   cookie, for a backend that keeps sessions.

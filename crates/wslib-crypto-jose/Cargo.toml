@@ -19,5 +19,6 @@ sha2 = "0.10.9"
 thiserror = "2.0.20"
 
 [dev-dependencies]
-rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "ring", "std"] }
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls-openssl = { version = "0.4.2", default-features = false, features = ["tls12", "vendored"] }
 wslib-crypto = { version = "0.2", path = "../wslib-crypto", registry = "wired-square" }

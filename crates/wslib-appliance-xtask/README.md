@@ -118,8 +118,8 @@ The default run compiles nothing and takes seconds:
   registry, not git or a path, so a tag can be rebuilt; and not crates.io,
   where a family crate is not ours. One locked at a version
   other than the one this tool renders for is a warning naming both.
-- **rustls provider**: exactly one of `ring` and `aws-lc-rs` in the normal
-  dependency graph on any target (`cargo tree`, which resolves without
+- **rustls provider**: exactly one of `ring`, `aws-lc-rs` and
+  `rustls-openssl` in the normal dependency graph on any target (`cargo tree`, which resolves without
   compiling), or a process default cannot be chosen. Skipped with no rustls.
 - **packaging**: `packaging diff`, skipped with no `appliance.toml`.
 
@@ -307,7 +307,7 @@ every problem named at once.
 
 ## A crypto provider
 
-The tool serves no TLS. `app-archive` checks chains with rustls's `ring`
+The tool serves no TLS. `app-archive` checks chains with rustls's aws-lc-rs
 provider, as a binary may. The daemon it packages is a family app,
 which installs its own rustls provider before serving; nothing rendered here
 installs one.

@@ -5,7 +5,7 @@ use wslib_crypto::{Error, random_default};
 fn random_default_needs_an_installed_provider() {
     assert!(matches!(random_default::<32>(), Err(Error::NoProvider)));
 
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .unwrap();
     let bytes = random_default::<32>().unwrap();

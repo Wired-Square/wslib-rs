@@ -30,8 +30,8 @@ url = { version = "2.5.4", optional = true }
 usvg = { version = "0.48.1", default-features = false, optional = true }
 
 [dev-dependencies]
-rcgen = "0.14.10"
-rustls = { version = "0.23.27", default-features = false, features = ["ring", "std"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "std"] }
 serde_json = "1.0.85"
 tokio = { version = "1.47", features = ["io-util", "macros", "net", "rt", "time"] }
-wslib-dns = { version = "0.3", path = "../wslib-dns", registry = "wired-square", features = ["dnssec-ring", "hickory", "testing"] }
+wslib-dns = { version = "0.3", path = "../wslib-dns", registry = "wired-square", features = ["dnssec-aws-lc-rs", "hickory", "testing"] }

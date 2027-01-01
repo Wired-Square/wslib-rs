@@ -1,6 +1,6 @@
 [package]
 name = "wslib-appliance-xtask"
-version = "0.2.15"
+version = "0.2.16"
 description = "Renders a product's packaging scaffolding from appliance.toml, stands in for a console in development, and signs app archives."
 readme = "README.md"
 edition.workspace = true
@@ -29,7 +29,7 @@ hyper-util = { version = "0.1.18", default-features = false, features = ["tokio"
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 rsa = { version = "0.9.10", default-features = false, features = ["std"] }
-rustls = { version = "0.23.27", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs"] }
 sha2 = { version = "0.10.9", features = ["oid"] }
 tar = { version = "0.4.46", default-features = false }
 tokio = { version = "1.53.3", default-features = false, features = ["net", "rt"] }
@@ -49,6 +49,6 @@ wslib-appliance-config = { path = "../wslib-appliance-config", version = "0.4", 
 
 [target.'cfg(unix)'.dev-dependencies]
 rcgen = { version = "0.14.10", default-features = false }
-rustls = { version = "0.23.27", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs"] }
 tokio = { version = "1.53.3", features = ["io-util", "macros"] }
 wslib-appliance-server = { path = "../wslib-appliance-server", version = "0.5", registry = "wired-square", features = ["testing"] }

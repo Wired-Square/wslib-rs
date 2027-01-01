@@ -10,16 +10,16 @@ use wslib_crypto_x509::SubjectAltName;
 
 pub fn providers() -> [(&'static str, Arc<CryptoProvider>); 2] {
     [
-        ("ring", Arc::new(rustls::crypto::ring::default_provider())),
         (
             "aws-lc-rs",
             Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
         ),
+        ("openssl", Arc::new(rustls_openssl::default_provider())),
     ]
 }
 
 pub fn algorithms() -> &'static [&'static dyn SignatureVerificationAlgorithm] {
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .signature_verification_algorithms
         .all
 }

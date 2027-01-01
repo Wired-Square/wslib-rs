@@ -305,7 +305,7 @@ mod tests {
 
     #[test]
     fn a_key_the_provider_refuses_says_so_and_carries_rustls_error() {
-        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let garbage = PrivateKeyDer::Pkcs8(vec![0x30, 0x00].into());
         let e = Signer::new(provider, &garbage).unwrap_err();
         assert!(matches!(e, Error::Load(_)), "{e:?}");

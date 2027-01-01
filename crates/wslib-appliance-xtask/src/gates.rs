@@ -22,7 +22,7 @@ const FORBIDDEN_NAMES: &str = "scripts/forbidden-names.txt";
 
 const SQLX_MACRO: &str = r"sqlx::(query|query_as|query_scalar|query_file)[a-z_]*!";
 
-const PROVIDERS: [&str; 2] = ["ring", "aws-lc-rs"];
+const PROVIDERS: [&str; 3] = ["ring", "aws-lc-rs", "rustls-openssl"];
 
 const CRATES_IO: [&str; 2] = [
     "registry+https://github.com/rust-lang/crates.io-index",
@@ -317,9 +317,11 @@ pub fn providers(tree: &str) -> Outcome {
     match found.len() {
         1 => Outcome::Passed,
         _ if !crates.contains("rustls") => Outcome::Skipped("no rustls in the graph".into()),
-        0 => failed("rustls has no provider; depend on rustls with the ring or aws-lc-rs feature"),
+        0 => failed(
+            "rustls has no provider; depend on rustls with the aws_lc_rs feature, or on rustls-openssl",
+        ),
         _ => failed_with(
-            "two rustls providers, and a process default cannot choose between them",
+            "more than one rustls provider, and a process default cannot choose between them",
             found,
         ),
     }
@@ -566,6 +568,10 @@ mod tests {
             providers(
                 "myappliance v0.1.0 (/src)\nrustls v0.23.27\nring v0.17.14\nring v0.17.14 (*)\n"
             ),
+            Outcome::Passed
+        );
+        assert_eq!(
+            providers("rustls v0.23.27\nrustls-openssl v0.4.2\n"),
             Outcome::Passed
         );
         assert_eq!(

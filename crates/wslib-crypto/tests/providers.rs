@@ -3,6 +3,7 @@ use std::sync::{Arc, OnceLock};
 use rustls::crypto::{CryptoProvider, GetRandomFailed, KeyProvider, SecureRandom};
 use rustls::sign::SigningKey;
 use rustls::{SignatureAlgorithm, SignatureScheme};
+use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer};
 use wslib_crypto::{
     Error, KeyAlgorithm, Signer, key_identifier, key_matches, random, random_serial,
@@ -10,11 +11,11 @@ use wslib_crypto::{
 
 fn providers() -> [(&'static str, Arc<CryptoProvider>); 2] {
     [
-        ("ring", Arc::new(rustls::crypto::ring::default_provider())),
         (
             "aws-lc-rs",
             Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
         ),
+        ("openssl", Arc::new(rustls_openssl::default_provider())),
     ]
 }
 
@@ -107,10 +108,7 @@ fn the_public_key_from_pkcs8_is_the_one_the_provider_gives() {
 
 #[test]
 fn a_foreign_key_with_no_public_key_is_refused_clearly() {
-    let sec1 = p256::SecretKey::random(&mut rand_core::OsRng)
-        .to_sec1_der()
-        .unwrap();
-    let key = PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(sec1.to_vec()));
+    let key = PrivateKeyDer::from_pem_slice(include_bytes!("../testdata/p256.sec1.pem")).unwrap();
     for (name, provider) in providers() {
         Signer::new(provider.clone(), &key).unwrap_or_else(|e| panic!("{name}: {e}"));
         let refused = Signer::new(without_public_keys(&provider), &key);
@@ -119,6 +117,16 @@ fn a_foreign_key_with_no_public_key_is_refused_clearly() {
             "{name}: {refused:?}"
         );
     }
+}
+
+#[test]
+fn a_sec1_key_that_names_no_curve_loads_in_aws_lc_rs_alone() {
+    let sec1 = p256::SecretKey::random(&mut rand_core::OsRng)
+        .to_sec1_der()
+        .unwrap();
+    let key = PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(sec1.to_vec()));
+    let loads = providers().map(|(name, provider)| (name, Signer::new(provider, &key).is_ok()));
+    assert_eq!(loads, [("aws-lc-rs", true), ("openssl", false)]);
 }
 
 #[test]

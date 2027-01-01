@@ -233,7 +233,7 @@ mod tests {
 
     /// An app served on its socket, with this process as its console.
     async fn app() -> (Harness, PathBuf) {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let app = Harness::new().await;
         let uid = std::fs::metadata(app.dir()).unwrap().uid();
         let socket = app.serve_app_socket(uid).await;

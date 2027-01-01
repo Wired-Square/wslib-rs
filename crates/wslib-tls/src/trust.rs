@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn only_an_authority_anchors() {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut trust = Trust::default();
         trust
             .anchor(&Authority::new(provider.clone(), "Widget Root").certificate)
@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn a_pem_of_several_authorities_anchors_each_and_reads_back_as_der() {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let roots = ["Widget Root", "Gadget Root"]
             .map(|name| Authority::new(provider.clone(), name).certificate);
         let bundle: String = roots

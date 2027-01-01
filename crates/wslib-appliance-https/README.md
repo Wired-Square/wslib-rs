@@ -54,10 +54,11 @@ that port.
 ## A crypto provider
 
 This crate installs no rustls provider. Install one before serving, or
-serving refuses with `ServeError::NoCryptoProvider`:
+serving refuses with `ServeError::NoCryptoProvider`. Any provider works; with
+aws-lc-rs:
 
 ```rust
-let _ = rustls::crypto::ring::default_provider().install_default();
+let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 ```
 
 ## Features

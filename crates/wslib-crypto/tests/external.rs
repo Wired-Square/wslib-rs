@@ -8,7 +8,7 @@ use rustls_pki_types::PrivateKeyDer;
 use wslib_crypto::{Error, KeyAlgorithm, Signer};
 
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 fn verifies(algorithm: KeyAlgorithm, signer: &Signer, message: &[u8], signature: &[u8]) -> bool {

@@ -11,7 +11,7 @@
 //! # use wslib_appliance_types::Branding;
 //! # fn log_told(_: wslib_appliance_service::Severity, _: &(dyn std::error::Error + 'static)) {}
 //! fn main() -> std::process::ExitCode {
-//!     let _ = rustls::crypto::ring::default_provider().install_default();
+//!     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 //!     let bootstrap = LocalBootstrap::macos("My Appliance", "myappliance");
 //!     let on_notice = |notice: Notice| log_told(notice.severity(), &notice);
 //!     wslib_appliance_service::daemon("myappliance", on_notice)
@@ -204,7 +204,7 @@ impl Service {
     ) -> Result<(), LocalError> {
         bootstrap.check().await?;
         #[cfg(test)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let built = self
             .chassis
             .ui(bootstrap.ui.clone())

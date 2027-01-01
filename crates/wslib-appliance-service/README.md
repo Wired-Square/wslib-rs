@@ -28,10 +28,11 @@ This crate installs no rustls provider. Install one before
 `daemon(..).run`, or `serve_local` refuses with
 `ServeError::NoCryptoProvider`: `run` returns it in its `Failure`, for `main`
 to log and exit on, and a service manager set to restart on failure keeps
-restarting it. In `main`, before the daemon:
+restarting it. Any provider works; with aws-lc-rs, in `main` before the
+daemon:
 
 ```rust
-let _ = rustls::crypto::ring::default_provider().install_default();
+let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 ```
 
 ## Features

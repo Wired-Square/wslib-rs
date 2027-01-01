@@ -25,7 +25,7 @@ fn key(algorithm: KeyAlgorithm) -> PrivatePkcs8KeyDer<'static> {
 }
 
 pub fn signer(algorithm: KeyAlgorithm) -> Signer {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     Signer::new(provider, &PrivateKeyDer::Pkcs8(key(algorithm))).expect("loads")
 }
 

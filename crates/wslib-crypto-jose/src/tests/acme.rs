@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use rustls::SignatureScheme;
-use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms, ring};
+use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms, aws_lc_rs};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::sign::Signer;
 use wslib_crypto::KeyAlgorithm;
@@ -230,7 +230,7 @@ fn a_tampered_protected_header_payload_or_signature_fails() {
 
 #[test]
 fn an_algorithm_that_does_not_suit_the_key_is_refused() {
-    let provider = ring::default_provider();
+    let provider = aws_lc_rs::default_provider();
     let keys = ALGORITHMS.map(|alg| TestKey::new(alg, &provider));
     for signer in &keys {
         let jws = FlattenedJws::parse(signer.jws(&signer.header(), b"").as_bytes()).unwrap();
@@ -263,9 +263,9 @@ fn a_provider_without_the_algorithm_is_told_apart() {
             all: &[],
             mapping: &[],
         },
-        ..ring::default_provider()
+        ..aws_lc_rs::default_provider()
     };
-    let key = TestKey::new(Algorithm::Es256, &ring::default_provider());
+    let key = TestKey::new(Algorithm::Es256, &aws_lc_rs::default_provider());
     let jws = FlattenedJws::parse(key.jws(&key.header(), b"").as_bytes()).unwrap();
     assert!(matches!(
         jws.verify(&key.jwk, &provider),
@@ -275,7 +275,7 @@ fn a_provider_without_the_algorithm_is_told_apart() {
 
 #[test]
 fn an_ecdsa_signature_of_the_wrong_length_fails() {
-    let provider = ring::default_provider();
+    let provider = aws_lc_rs::default_provider();
     let key = TestKey::new(Algorithm::Es256, &provider);
     let mut parts = key.parts(&key.header(), b"");
     parts[2] = encode(&[decode(&parts[2]).unwrap(), vec![0]].concat());
@@ -316,7 +316,7 @@ fn the_ed25519_test_key_signs_as_rfc_8037_a4_does() {
 
 #[test]
 fn jwk_and_kid_together_or_neither_is_refused() {
-    let jwk = TestKey::new(Algorithm::EdDsa, &ring::default_provider())
+    let jwk = TestKey::new(Algorithm::EdDsa, &aws_lc_rs::default_provider())
         .jwk
         .to_canonical_json();
     let both =
@@ -362,7 +362,7 @@ fn url_is_required_and_nonce_is_not() {
 
 #[test]
 fn padding_and_the_standard_alphabet_are_refused() {
-    let key = TestKey::new(Algorithm::Es256, &ring::default_provider());
+    let key = TestKey::new(Algorithm::Es256, &aws_lc_rs::default_provider());
     let parts = key.parts(&key.header(), b"{}");
     for (index, member) in ["protected", "payload", "signature"]
         .into_iter()
@@ -381,7 +381,7 @@ fn padding_and_the_standard_alphabet_are_refused() {
 
 #[test]
 fn an_unprotected_header_or_general_serialisation_is_refused() {
-    let key = TestKey::new(Algorithm::Es256, &ring::default_provider());
+    let key = TestKey::new(Algorithm::Es256, &aws_lc_rs::default_provider());
     let jws = key.jws(&key.header(), b"{}");
     for member in [r#""header":{}"#, r#""signatures":[]"#] {
         let json = jws.replacen('{', &format!("{{{member},"), 1);
@@ -404,7 +404,7 @@ fn a_private_key_in_the_header_is_refused() {
 
 #[test]
 fn keys_equal_by_canonical_form_whatever_the_order_and_extra_members() {
-    let key = TestKey::new(Algorithm::Es384, &ring::default_provider()).jwk;
+    let key = TestKey::new(Algorithm::Es384, &aws_lc_rs::default_provider()).jwk;
     let canonical = key.to_canonical_json();
     let members: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(&canonical).unwrap();
@@ -571,7 +571,7 @@ fn a_key_change_gives_the_new_key_and_account() {
 
 #[test]
 fn a_key_change_refuses_each_broken_rule() {
-    let provider = ring::default_provider();
+    let provider = aws_lc_rs::default_provider();
     let (old, new) = (
         TestKey::new(Algorithm::Es256, &provider),
         TestKey::new(Algorithm::EdDsa, &provider),

@@ -69,7 +69,7 @@ fn ok(body: impl AsRef<[u8]>) -> Vec<u8> {
 }
 
 fn at(base_url: &str) -> HomeAssistantBuilder {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     HomeAssistant::builder(base_url, TOKEN.into())
 }
 
@@ -170,7 +170,7 @@ async fn the_apps_own_proxy_is_dropped_for_http() {
 
 #[tokio::test]
 async fn https_is_checked_against_the_apps_own_roots() {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let authority = Authority::new(provider.clone(), "Test CA");
     let pair = authority.sign(&["ha.example"]);
     let config = rustls::ServerConfig::builder_with_provider(provider)

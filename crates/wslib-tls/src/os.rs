@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn an_empty_or_failed_read_is_read_again_and_a_whole_one_kept_and_each_is_reported() {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let root = Authority::new(provider, "Widget Root").certificate;
         let reads = Arc::new(AtomicUsize::new(0));
         let os = OsRoots::new({

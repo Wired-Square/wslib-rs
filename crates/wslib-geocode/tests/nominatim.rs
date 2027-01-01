@@ -26,8 +26,8 @@ impl Service {
     /// A TLS service called `name`.example that sends `reply` to every request,
     /// and leaves the connection open unless `reply` closes it.
     async fn start(name: &str, reply: Vec<u8>) -> Self {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let host = format!("{name}.example");
         let authority = Authority::new(provider.clone(), "Test CA");
         let pair = authority.sign(&[&host]);
@@ -340,7 +340,7 @@ async fn two_instances_for_one_host_take_turns_and_an_impatient_one_is_busy() {
 #[tokio::test]
 async fn settings_are_checked_before_anything_is_sent() {
     let build = |name: &str, version: &str, base: &str| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         Nominatim::builder(name, version).base_url(base).build()
     };
     for (name, version) in [

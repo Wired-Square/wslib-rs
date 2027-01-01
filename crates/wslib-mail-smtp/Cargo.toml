@@ -26,7 +26,7 @@ wslib-secret = { path = "../wslib-secret", version = "0.1.1", registry = "wired-
 
 [dev-dependencies]
 base64 = "0.23"
-rustls = { version = "0.23.27", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "std"] }
 tokio = { version = "1.53.3", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false }
 wslib-tls = { path = "../wslib-tls", version = "0.4", registry = "wired-square", features = ["testing"] }

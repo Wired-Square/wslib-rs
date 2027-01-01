@@ -29,7 +29,7 @@ wslib-host = { path = "../wslib-host", version = "0.1.1", registry = "wired-squa
 [dev-dependencies]
 h2 = "0.4.2"
 hyper = { version = "1.8", default-features = false }
-rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
-rustls = { version = "0.23.27", default-features = false, features = ["ring", "std"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "std"] }
 tempfile = "3.10.1"
 tokio = { version = "1.53.3", features = ["io-util", "macros", "rt-multi-thread", "test-util"] }

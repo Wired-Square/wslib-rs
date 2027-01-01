@@ -17,7 +17,7 @@
 //! # use wslib_appliance_types::Branding;
 //! # let args = ApplianceArgs::default();
 //! # async fn poll(_: Store, _: wslib_appliance_server::CancellationToken) {}
-//! let _ = rustls::crypto::ring::default_provider().install_default();
+//! let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 //! let logs = wslib_appliance_server::logs(&["myappliance"]);
 //! logs.feed(wslib_telemetry::Telemetry::new("info").journald()).init();
 //! let on_notice = |notice: Notice| log_told(notice.severity(), &notice);
@@ -370,7 +370,7 @@ impl Server {
 
 #[cfg(test)]
 fn install_test_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]

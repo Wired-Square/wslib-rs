@@ -17,11 +17,11 @@ use wslib_crypto_x509::{SubjectAltName, examine, inspect, mint, pem};
 
 fn providers() -> [(&'static str, Arc<CryptoProvider>); 2] {
     [
-        ("ring", Arc::new(rustls::crypto::ring::default_provider())),
         (
             "aws-lc-rs",
             Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
         ),
+        ("openssl", Arc::new(rustls_openssl::default_provider())),
     ]
 }
 

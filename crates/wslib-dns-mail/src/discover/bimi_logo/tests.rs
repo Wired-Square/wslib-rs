@@ -248,7 +248,7 @@ async fn the_user_agent_can_be_replaced_but_not_dropped() {
     .await;
     let url = format!("http://{HOST}:{port}/logo.svg");
     let clients = HttpClients::new(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         reqwest::Client::builder().user_agent("caller/9")
     })
     .user_agent("example-checker/1.0");

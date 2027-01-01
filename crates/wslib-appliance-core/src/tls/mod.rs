@@ -349,7 +349,7 @@ fn sans(host: Option<&str>, alias: Option<&str>, notices: &Notices) -> Vec<Subje
 /// The process's rustls provider, which the consumer installs.
 pub(crate) fn provider() -> Result<Arc<CryptoProvider>, ServeError> {
     #[cfg(test)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     CryptoProvider::get_default()
         .cloned()
         .ok_or(ServeError::NoCryptoProvider)

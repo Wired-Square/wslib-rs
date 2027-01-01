@@ -3,13 +3,13 @@
 Keys for X.509 through the app's rustls `CryptoProvider`. This crate
 generates P-256, P-384, RSA-2048 and RSA-4096 keys in pure Rust
 (RustCrypto) as PKCS#8; the provider loads them, signs, verifies and
-supplies randomness. No provider is enabled here, so ring, aws-lc-rs and
-rustls-openssl all work.
+supplies randomness. No provider is enabled here and any works; the tests run
+on aws-lc-rs and rustls-openssl.
 
 ```rust
 use wslib_crypto::{KeyAlgorithm, Signer};
 
-let provider = Arc::new(rustls::crypto::ring::default_provider());
+let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 let key = KeyAlgorithm::EcP256.generate()?; // store this PKCS#8
 let signer = Signer::new(provider, &key.into())?;
 // `signer` is an rcgen 0.14 SigningKey; wslib-crypto-x509 mints with it.

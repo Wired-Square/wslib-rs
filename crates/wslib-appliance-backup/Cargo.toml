@@ -32,7 +32,7 @@ wslib-secret = { path = "../wslib-secret", version = "0.1.1", registry = "wired-
 zeroize = { version = "1.8.2", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-rustls = { version = "0.23.27", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs"] }
 tempfile = "3.10.1"
 tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread", "test-util"] }
 wslib-appliance-auth = { path = "../wslib-appliance-auth", version = "0.4", registry = "wired-square" }

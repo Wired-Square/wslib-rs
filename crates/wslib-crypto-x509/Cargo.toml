@@ -21,4 +21,5 @@ zeroize = { version = "1.8.2", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 x509-cert = { version = "0.2.5", default-features = false }
-rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "ring", "std"] }
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls-openssl = { version = "0.4.2", default-features = false, features = ["tls12", "vendored"] }

@@ -52,7 +52,10 @@ pub(crate) async fn dial_tls(
     roots
         .add(CertificateDer::from_pem_slice(pem.as_bytes()).expect("one certificate"))
         .expect("a root");
-    let mut client = rustls::ClientConfig::builder()
+    let provider = rustls::crypto::CryptoProvider::get_default().expect("a provider");
+    let mut client = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .expect("TLS 1.2 or 1.3")
         .with_root_certificates(roots)
         .with_no_client_auth();
     client.alpn_protocols = alpn.map(<[u8]>::to_vec).into_iter().collect();

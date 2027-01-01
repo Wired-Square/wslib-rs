@@ -37,5 +37,6 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 rcgen = { version = "0.14.10", default-features = false }
-rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "ring", "std", "tls12"] }
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-openssl = { version = "0.4.2", default-features = false, features = ["tls12", "vendored"] }
 tokio = { version = "1.53.3", features = ["io-util", "macros", "rt-multi-thread", "time"] }

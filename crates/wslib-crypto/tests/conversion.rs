@@ -9,7 +9,7 @@ fn read(pem: &[u8]) -> PrivateKeyDer<'static> {
 }
 
 fn spki(key: &PrivateKeyDer<'_>) -> Vec<u8> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     Signer::new(provider, key).expect("loads").spki().to_vec()
 }
 

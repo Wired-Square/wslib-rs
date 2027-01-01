@@ -56,7 +56,7 @@ async fn check_domain_reports_on_example_com_within_its_budget() {
 #[ignore = "needs the network"]
 async fn a_published_mta_sts_policy_is_fetched_over_https() {
     use wslib_dns_mail::discover::PolicyFetch;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let dns = HickoryResolver::from_system(HickoryOptions::default()).unwrap();
     let clients = discover::HttpClients::new(reqwest::Client::builder);
     let PolicyFetch::Fetched { policy, .. } =
@@ -71,7 +71,7 @@ async fn a_published_mta_sts_policy_is_fetched_over_https() {
 #[tokio::test]
 #[ignore = "needs the network"]
 async fn a_published_bimi_logo_is_fetched_and_checked() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let dns = HickoryResolver::from_system(HickoryOptions::default()).unwrap();
     let mut options = CheckOptions::default();
     options.bimi_http = Some(discover::HttpClients::new(reqwest::Client::builder));
@@ -92,7 +92,7 @@ async fn a_published_bimi_logo_is_fetched_and_checked() {
 #[ignore = "needs the network"]
 async fn a_published_mark_certificate_verifies_through_check_domain() {
     use wslib_dns_mail::bimi::{VmcOptions, VmcTrustAnchors};
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let dns = HickoryResolver::from_system(HickoryOptions::default()).unwrap();
     let clients = discover::HttpClients::new(reqwest::Client::builder);
     let records = discover::bimi(&dns, "cnn.com", "default").await;
@@ -116,7 +116,7 @@ async fn a_published_mark_certificate_verifies_through_check_domain() {
     options.bimi_http = Some(clients);
     options.bimi_vmc = Some(VmcOptions::new(
         VmcTrustAnchors::from_pem(root.as_bytes()).unwrap(),
-        rustls::crypto::ring::default_provider()
+        rustls::crypto::aws_lc_rs::default_provider()
             .signature_verification_algorithms
             .all,
     ));

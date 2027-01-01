@@ -7,7 +7,7 @@ use tokio::net::TcpListener;
 
 /// Explicit, since `--all-features` enables both jsonwebtoken backends.
 pub fn install_providers() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _ = jsonwebtoken::crypto::rust_crypto::DEFAULT_PROVIDER.install_default();
 }
 

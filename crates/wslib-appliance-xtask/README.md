@@ -307,7 +307,7 @@ every problem named at once.
 
 ## A crypto provider
 
-The tool serves no TLS. `app-archive` checks chains with rustls's `ring`
+The tool serves no TLS. `app-archive` checks chains with rustls's aws-lc-rs
 provider, as a binary may. The daemon it packages is a family app,
 which installs its own rustls provider before serving; nothing rendered here
 installs one.

@@ -34,7 +34,7 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 http-body-util = "0.1.2"
 # gzip, as another crate in an app's graph may turn it on for this one.
 reqwest = { version = "0.13.2", default-features = false, features = ["gzip"] }
-rustls = { version = "0.23.27", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "std"] }
 serde_json = "1.0.120"
 tokio = { version = "1.53.3", features = ["io-util", "macros", "net", "rt"] }
 tokio-rustls = { version = "0.26", default-features = false }

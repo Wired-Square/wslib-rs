@@ -7,7 +7,7 @@ stop future completes. The routes are the app's; this crate owns the sockets.
 ```rust
 use wslib_http_server::{Bounds, Https, Listener, Tls};
 
-let provider = Arc::new(rustls::crypto::ring::default_provider());
+let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 let config = wslib_http_server::server_config_from_pem_files(provider, &cert, &key)?;
 let tls = Tls::new(config);
 
@@ -42,7 +42,7 @@ if served.open_at_grace > 0 {
 ## What's here
 
 - **No crypto provider.** The crate enables none and never reads the process
-  default. The app builds its `ServerConfig` on the provider it chose, with
+  default. The app builds its `ServerConfig` on any provider it chooses, with
   `server_config_from_pem` or `server_config_from_pem_files` or by hand.
   Enable exactly one provider in the binary: with two, rustls panics at the
   first handshake.

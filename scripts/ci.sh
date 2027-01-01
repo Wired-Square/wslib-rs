@@ -168,6 +168,14 @@ step "No rustls provider by default"
 graph=$(cargo tree --workspace --exclude wslib-appliance-xtask -e normal --prefix none)
 ! grep -E '^(aws-lc-rs|ring) ' <<<"$graph" || die "a rustls provider is in the default graph"
 
+# rustls deprecates ring's provider. Only tls-ring, dnssec-ring and wslib-homeassistant-mqtt's tls still
+# build ring, and no feature is on here.
+step "No use of ring's rustls provider"
+! git grep -nE --untracked 'crypto::(\{([^}]*[ ,])?)?ring([^a-z_]|$)|(rustls|rcgen)[a-z-]*( = .*"|/)ring"' -- ':!scripts/ci.sh' \
+  || die "ring's rustls provider is used; name aws-lc-rs where a provider must be named"
+graph=$(cargo tree --workspace --target all --prefix none --locked)
+! grep -E '^ring ' <<<"$graph" || die "a default or dev-dependency builds ring"
+
 step "wslib-telemetry's setup-core has no regex engine"
 graph=$(normal_tree wslib-telemetry --no-default-features --features setup-core)
 ! grep -E '^(regex|regex-automata|matchers) ' <<<"$graph" || die "setup-core pulls in a regex engine"

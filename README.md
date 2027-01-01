@@ -170,7 +170,8 @@ provider by default; the app installs one.
 then clippy, tests and each feature for the crates changed since their last
 release plus their reverse dependencies. `--tag` runs every crate, docs, the
 MSRV check and a build at each crate's dependency floors, which needs
-nightly. It needs `cargo-hack`, `jq` and, off Windows, the
+nightly. It needs `cargo-hack`, `jq`, Perl and `make` (`nmake` on Windows) for
+the OpenSSL some tests build from source, and, off Windows, the
 `x86_64-pc-windows-msvc` target, which `--tag` needs on nightly too. A
 crate's checks are skipped when
 its files, its workspace dependencies' files, the locked packages it builds,

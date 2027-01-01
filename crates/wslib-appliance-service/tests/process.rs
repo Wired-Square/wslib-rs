@@ -59,7 +59,7 @@ async fn serving_locally_holds_no_network_socket_and_names_its_log_file() {
     assert!(!inet_sockets().is_empty(), "the scan sees a TCP listener");
     drop(planted);
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let state_dir = dir.join("state");

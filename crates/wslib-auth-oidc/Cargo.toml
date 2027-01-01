@@ -26,7 +26,7 @@ wslib-secret = { path = "../wslib-secret", version = "0.1.6", registry = "wired-
 
 [dev-dependencies]
 jsonwebtoken = { version = "11.1", features = ["rust_crypto"] }
-rustls = { version = "0.23.27", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "1.0.228", features = ["derive"] }
 tokio = { version = "1.47", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 

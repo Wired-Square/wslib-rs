@@ -411,7 +411,7 @@ mod tests {
     fn a_public_key_encodes_as_openssl_ec_pubout_writes_it() {
         let key =
             PrivateKeyDer::from_pem_slice(include_bytes!("../testdata/p256.sec1.pem")).unwrap();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let signer = wslib_crypto::Signer::new(provider, &key).unwrap();
         assert_eq!(
             encode(PUBLIC_KEY, signer.spki()),

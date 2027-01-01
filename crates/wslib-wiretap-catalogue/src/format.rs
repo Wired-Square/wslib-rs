@@ -14,9 +14,9 @@ pub const NEWEST_FORMAT: u32 = 1;
 #[serde(tag = "kind", rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum UnsupportedFormat {
-    #[error("format {format} is newer than {newest}, the newest this version reads")]
+    #[error("the catalogue's [meta] format is {format}, and the newest supported is {newest}")]
     TooNew { format: u32, newest: u32 },
-    #[error("format is not a whole number from 1 to {}", u32::MAX)]
+    #[error("the catalogue's [meta] format is not a valid format number, such as 1")]
     Unreadable,
 }
 

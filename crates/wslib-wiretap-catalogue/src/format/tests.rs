@@ -177,9 +177,12 @@ fn validate_reports_an_unsupported_format_once_at_its_key() {
     for (format, message) in [
         (
             "2",
-            "format 2 is newer than 1, the newest this version reads",
+            "the catalogue's [meta] format is 2, and the newest supported is 1",
         ),
-        ("0", "format is not a whole number from 1 to 4294967295"),
+        (
+            "0",
+            "the catalogue's [meta] format is not a valid format number, such as 1",
+        ),
     ] {
         let findings = validate(&with_format(DEVICE, format));
         let [finding] = findings.as_slice() else {

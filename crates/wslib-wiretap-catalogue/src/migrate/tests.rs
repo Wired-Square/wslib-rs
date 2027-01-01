@@ -196,6 +196,26 @@ fn interval_flatten_preserves_resolved_intervals() {
 }
 
 #[test]
+fn a_frames_own_interval_wins_over_its_tx_one_under_either_key() {
+    for key in ["interval", "interval_ms"] {
+        for frame in [
+            "[frame.can.0x100]\nlength = 8",
+            "[frame.serial.0x100]\nlength = 8",
+            "[node.a]\ndevice_address = 1\n[frame.modbus.256]\nnode_address = 1",
+        ] {
+            let toml = format!(
+                "[meta]\nname = \"x\"\n{frame}\n{key} = 100\ntx = {{ interval_ms = 500 }}\n"
+            );
+            let m = migrate(&toml).unwrap();
+            assert!(!m.toml.contains("tx ="), "{}", m.toml);
+            let [before, after] = [&toml, &m.toml].map(|t| Catalogue::parse(t).unwrap().frames);
+            assert_eq!(before[0].interval, Some(100), "{toml}");
+            assert_eq!(after, before, "{}", m.toml);
+        }
+    }
+}
+
+#[test]
 fn frames_without_tx_intervals_are_untouched() {
     let toml = r#"
 [meta]

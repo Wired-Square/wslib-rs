@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1
+
+- Fix: `migrate` keeps a frame's own `interval` where it also has one under
+  `[tx]`. It wrote the `[tx]` one as `interval_ms`, which changed a CAN or
+  serial frame's interval and stopped every Modbus frame being read.
+
 ## 0.8.0
 
 - Breaking, new public fields: `Catalogue::device`, `Signal::writable`,

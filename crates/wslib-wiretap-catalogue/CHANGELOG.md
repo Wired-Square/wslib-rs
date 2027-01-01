@@ -17,6 +17,10 @@
   `rtu_rules` are unaffected.
 - `migrate` sets `[meta] format` when it upgrades something else, with a line
   for it in `Migration::summary`. It adds no `[meta]` to a file without one.
+- Breaking, a new public field: `Frame::disabled`, a Modbus frame's
+  `disabled = true`, which says not to poll it. Only wslib-modbus's manifest
+  gave it. Decoding is unchanged, `validate` doesn't report it, and a frame
+  edit keeps it.
 
 ## 0.9.0
 

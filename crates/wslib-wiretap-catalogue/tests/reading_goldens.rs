@@ -130,6 +130,9 @@ fn the_served_models_change_only_by_addition() {
             if modbus && frame.remove("transmitter").is_some() {
                 added.push(format!("{key} transmitter"));
             }
+            if frame.remove("disabled").is_some() {
+                added.push(format!("{key} disabled"));
+            }
             for signal in frame["signals"].as_array_mut().unwrap() {
                 let signal = signal.as_object_mut().unwrap();
                 for field in ["confidence", "notes"] {
@@ -183,7 +186,9 @@ fn the_served_models_change_only_by_addition() {
                 "inherits signals",
                 "modbus signal confidence",
                 "mux caseOrder",
+                "tunnel_4de2_holding disabled",
                 "tunnel_4de2_holding inherits its interval",
+                "tunnel_4de2_input disabled",
                 "tunnel_4de2_input inherits its interval",
             ],
             "modbus" => &["battery_power transmitter", "modbus signal confidence"],

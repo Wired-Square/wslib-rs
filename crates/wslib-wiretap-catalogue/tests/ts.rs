@@ -201,7 +201,7 @@ fn the_resolved_model_is_served_camel_case() {
          interval?: number | null, bus?: number | null, isExtended?: boolean | null, \
          isFd?: boolean | null, signals: Array<Signal>, mux?: Mux | null, \
          tunnel?: FrameTunnel | null, mirrorOf?: string | null, copyFrom?: string | null, \
-         modbusRegisterType?: RegisterType | null, modbusRegisterCount?: number | null, \
+         disabled?: boolean, modbusRegisterType?: RegisterType | null, modbusRegisterCount?: number | null, \
          modbusNode?: string | null, modbusDeviceAddress?: number | null, \
          udsRequest?: Array<number> | null, udsSide?: UdsSide | null, \
          udsNode?: string | null, udsResponse?: Array<number> | null, \

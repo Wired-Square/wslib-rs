@@ -538,6 +538,10 @@ pub struct Frame {
     pub mirror_of: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_from: Option<String>,
+    /// Modbus-specific: the file says not to poll it. It still decodes, and it is
+    /// no finding.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disabled: bool,
     /// Modbus-specific: register class.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modbus_register_type: Option<RegisterType>,

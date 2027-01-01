@@ -328,6 +328,7 @@ pub(crate) fn uds_frames(root: &Value) -> Vec<Frame> {
                 tunnel: None,
                 mirror_of: None,
                 copy_from: None,
+                disabled: false,
                 modbus_register_type: None,
                 modbus_register_count: None,
                 modbus_node: None,

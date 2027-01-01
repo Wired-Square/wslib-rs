@@ -1156,6 +1156,20 @@ fn set_mux_keeps_its_cases() {
 }
 
 #[test]
+fn a_frame_edit_keeps_a_modbus_frame_disabled() {
+    let text = "[frame.modbus.a]\nregister_number = 100\nlength = 2\ndisabled = true\n";
+    let fields = FrameFields {
+        register_number: Some(100),
+        length: Some(4),
+        ..Default::default()
+    };
+    let out = edit(text, frame(Protocol::Modbus, "a", fields));
+    let saved = Catalogue::parse(&out).unwrap();
+    assert_eq!(saved.frames[0].modbus_register_count, Some(4));
+    assert!(saved.frames[0].disabled);
+}
+
+#[test]
 fn set_frame_renames_and_keeps_its_signals() {
     let text = edit(
         ONE_SIGNAL,

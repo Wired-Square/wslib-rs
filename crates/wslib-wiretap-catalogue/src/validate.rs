@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use toml::Value;
 
+use crate::UnsupportedFormat;
 use crate::device::validate_device;
 use crate::isotp::{MAX_EXTENDED_ID, resolve};
 use crate::model::{
@@ -33,9 +34,9 @@ pub(crate) fn no_such_node(node: &str) -> String {
 }
 
 /// Validate catalogue TOML. Returns all findings (empty = valid). A TOML
-/// syntax error yields a single `toml`-field error. `[meta]` and
-/// `[frame.modbus]` are [`wslib_modbus::validate`]'s: `[meta]`'s first, the
-/// Modbus frames' last. What is no fault in `[device]` is
+/// syntax error yields a single `toml`-field error. `[meta]`, but for its
+/// `format`, and `[frame.modbus]` are [`wslib_modbus::validate`]'s: `[meta]`'s
+/// first, the Modbus frames' last. What is no fault in `[device]` is
 /// [`crate::device::notes`]'s.
 pub fn validate(content: &str) -> Vec<ValidationError> {
     let table: toml::Table = match toml::from_str(content) {
@@ -46,6 +47,9 @@ pub fn validate(content: &str) -> Vec<ValidationError> {
     let (modbus_frames, mut errors): (Vec<_>, Vec<_>) = wslib_modbus::validate(content)
         .into_iter()
         .partition(|f| f.field.starts_with("frame.modbus"));
+    if let Err(e) = UnsupportedFormat::check(table.get("meta")) {
+        errors.push(err("meta.format", e.to_string()));
+    }
     let can_frames = table.get("frame").and_then(|f| f.get("can"));
     if let Some((can_frames, can)) = can_frames.and_then(|f| Some((f, f.as_table()?))) {
         for (frame_id, frame_def) in can {

@@ -23,10 +23,10 @@ fn show(text: &str, bytes: &[u8]) -> Result<(), CatalogueError> {
 - `Catalogue::parse` resolves the four frame sections into one model: mirror
   and copy inheritance, header-field masks, mux trees, and the Modbus authoring
   shorthands through `wslib_modbus::ModbusManifest`.
-- `validate::validate` returns `{ field, message }` findings. `[meta]` and
-  `[frame.modbus]` are `wslib_modbus::validate`'s, so their messages say
-  "Catalogue"; the CAN, serial, tunnel and UDS rules are this crate's. The
-  granular `validate_*_fields` check one form's fields.
+- `validate::validate` returns `{ field, message }` findings. `[meta]`, but for
+  its `format`, and `[frame.modbus]` are `wslib_modbus::validate`'s, so their
+  messages say "Catalogue"; the CAN, serial, tunnel and UDS rules are this
+  crate's. The granular `validate_*_fields` check one form's fields.
 - `decode`: bytes to signal values, 1 to 64 bits signed or unsigned (to 2048
   for text), scaled exactly, in either byte and word order, through enum, hex,
   text and Unix-time formats and nested mux selection. `model::Signal::word_order`
@@ -82,6 +82,22 @@ fn show(text: &str, bytes: &[u8]) -> Result<(), CatalogueError> {
   not parse, and the filename rules.
 - `byte_name` and `parse_byte_name`: the name a field cut without a catalogue
   is saved under.
+
+## The format number
+
+A catalogue may say `[meta] format = 1`, the rules it was written to. This
+version reads up to `NEWEST_FORMAT`, 1, and takes a file without a number. The
+number says only that a file is too new, never that it is old, and
+`[meta] version` is the file's own and unrelated.
+
+A file with a higher number, or one that isn't a whole number from 1 up, still
+parses and decodes what it can, but a sign or a scale could be wrong.
+`Meta::unsupported_format` and `CatalogueSummary::unsupported_format` say so,
+for the app to mark its values or refuse them. `validate::validate` reports it.
+Edits, `bump_meta_version`, `migrate`, DBC export, `command_limits` and `plan`
+refuse such a file.
+
+`migrate` writes the current number when it upgrades something else.
 
 ## Driving a device
 
@@ -167,5 +183,5 @@ snake_case an edit op's fields and a tunnel's or framing's values had before
 0.5.0, and a `validate_*_fields` input's before 0.6.0, is still read.
 
 ```toml
-wslib-wiretap-catalogue = { version = "0.9", registry = "wired-square" }
+wslib-wiretap-catalogue = { version = "0.10", registry = "wired-square" }
 ```

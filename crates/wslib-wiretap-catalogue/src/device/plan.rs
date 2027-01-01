@@ -12,6 +12,7 @@ use super::{
     AmountLimits, CommandName, CommandStep, DeviceCommand, DeviceProtocol, FromName,
     IdentifiedDevice, ProtocolError, ReferenceError, ResolvedSignal, WriteError, modbus,
 };
+use crate::UnsupportedFormat;
 use crate::model::{Catalogue, Frame};
 
 /// One message of the device's protocol: a step of a command. A sender refuses
@@ -36,6 +37,8 @@ pub enum WriteRequest {
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum PlanError {
+    #[error("the catalogue's format is not supported")]
+    UnsupportedFormat(#[source] UnsupportedFormat),
     #[error("the device has no {0} command")]
     NoCommand(CommandName),
     #[error("the protocol to send a command over isn't known")]
@@ -194,6 +197,9 @@ impl DeviceCommand {
 
 impl Catalogue {
     fn device_command(&self, command: CommandName) -> Result<&DeviceCommand, PlanError> {
+        if let Some(format) = self.meta.unsupported_format {
+            return Err(PlanError::UnsupportedFormat(format));
+        }
         let found = self
             .device
             .as_ref()

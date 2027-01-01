@@ -22,6 +22,7 @@ use wslib_wiretap_catalogue::validate::{ChecksumInput, ExistingFrame, FrameInput
 use wslib_wiretap_catalogue::{
     DeclaredSafety, DiffKind, DiffRow, DtcFormat, FrameLayout, LayoutRange, MirrorVerdict,
     RangeKind, RtuSettings, ServiceSafety, UdsConfig, UdsEntry, UdsService, UdsSide, UdsTables,
+    UnsupportedFormat,
 };
 
 fn decl<T: TS>() -> String {
@@ -200,7 +201,7 @@ fn the_resolved_model_is_served_camel_case() {
          interval?: number | null, bus?: number | null, isExtended?: boolean | null, \
          isFd?: boolean | null, signals: Array<Signal>, mux?: Mux | null, \
          tunnel?: FrameTunnel | null, mirrorOf?: string | null, copyFrom?: string | null, \
-         modbusRegisterType?: RegisterType | null, modbusRegisterCount?: number | null, \
+         disabled?: boolean, modbusRegisterType?: RegisterType | null, modbusRegisterCount?: number | null, \
          modbusNode?: string | null, modbusDeviceAddress?: number | null, \
          udsRequest?: Array<number> | null, udsSide?: UdsSide | null, \
          udsNode?: string | null, udsResponse?: Array<number> | null, \
@@ -229,7 +230,12 @@ fn the_resolved_model_is_served_camel_case() {
     );
     assert_eq!(
         decl::<Meta>(),
-        "type Meta = { name: string, version: number, defaultFrame?: Protocol | null, };"
+        "type Meta = { name: string, version: number, defaultFrame?: Protocol | null, \
+         unsupportedFormat?: UnsupportedFormat | null, };"
+    );
+    assert_eq!(
+        decl::<UnsupportedFormat>(),
+        r#"type UnsupportedFormat = { "kind": "tooNew", format: number, newest: number, } | { "kind": "unreadable" };"#
     );
     assert_eq!(
         decl::<NodeDef>(),
@@ -508,7 +514,8 @@ fn validation_inputs_may_leave_out_what_serde_defaults() {
 fn a_summary_nests_mux_rows_through_their_cases() {
     assert_eq!(
         decl::<CatalogueSummary>(),
-        "type CatalogSummary = { name: string, version: number, defaults: EffectiveDefaults, \
+        "type CatalogSummary = { name: string, version: number, \
+         unsupportedFormat?: UnsupportedFormat | null, defaults: EffectiveDefaults, \
          counts: SummaryCounts, frames: Array<FrameRow>, };"
     );
     assert_eq!(

@@ -228,3 +228,50 @@ interval_ms = 500
     assert!(!m.changed);
     assert_eq!(m.toml, toml);
 }
+
+const OLD_FRAME: &str = "[frame.can.0x100]\ntx = { interval_ms = 500 }\n";
+const NEW_FRAME: &str = "[frame.can.0x100]\ninterval_ms = 500\n";
+const MOVED: &str = "Moved 1 frame interval from [tx] to interval_ms";
+
+#[test]
+fn an_upgrade_writes_the_current_format_into_meta_once_and_says_so() {
+    for (meta, upgraded) in [
+        (
+            "# The pack.\n[meta]\nname = \"x\" # its name\n\n# The bus.\n[meta.can]\ndefault_interval = 100\n\n",
+            "# The pack.\n[meta]\nname = \"x\" # its name\nformat = 1\n\n# The bus.\n[meta.can]\ndefault_interval = 100\n\n",
+        ),
+        (
+            "meta = { name = \"x\" }\n",
+            "meta = { name = \"x\", format = 1 }\n",
+        ),
+        (
+            "meta.name = \"x\"\n",
+            "meta.name = \"x\"\nmeta.format = 1\n",
+        ),
+    ] {
+        let once = migrate(&format!("{meta}{OLD_FRAME}")).unwrap();
+        assert_eq!(once.toml, format!("{upgraded}{NEW_FRAME}"));
+        assert_eq!(once.summary, [MOVED, "Set [meta] format to 1"]);
+
+        let twice = migrate(&once.toml).unwrap();
+        assert!(!twice.changed);
+        assert_eq!(twice.toml, once.toml);
+    }
+}
+
+#[test]
+fn an_upgrade_leaves_a_current_format_as_it_is_written() {
+    let meta = "[meta]\n# The rules.\nformat = 0x1 # the first\nname = \"x\"\n";
+    let m = migrate(&format!("{meta}{OLD_FRAME}")).unwrap();
+    assert_eq!(m.toml, format!("{meta}{NEW_FRAME}"));
+    assert_eq!(m.summary, [MOVED]);
+}
+
+#[test]
+fn an_upgrade_adds_no_meta_to_hold_the_format() {
+    for meta in ["", "[meta.can]\ndefault_interval = 100\n"] {
+        let m = migrate(&format!("{meta}{OLD_FRAME}")).unwrap();
+        assert_eq!(m.toml, format!("{meta}{NEW_FRAME}"));
+        assert_eq!(m.summary, [MOVED]);
+    }
+}

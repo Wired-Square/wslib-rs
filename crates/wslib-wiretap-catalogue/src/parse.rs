@@ -13,6 +13,7 @@ use toml::Value;
 use wslib_modbus::{LengthRule, ModbusRtuOptions, Selector, VendorLen};
 use wslib_modbus::{ManifestError, ModbusManifest};
 
+use crate::UnsupportedFormat;
 use crate::device::read_device;
 use crate::model::*;
 use crate::mux_case::{compare_mux_case_keys, is_mux_case_key};
@@ -932,6 +933,7 @@ fn modbus_frames(text: &str) -> Vec<Frame> {
                 tunnel: None,
                 mirror_of: None,
                 copy_from: None,
+                disabled: f.disabled,
                 modbus_register_type: Some(f.register_type),
                 modbus_register_count: Some(f.length),
                 modbus_node: f.node.clone(),
@@ -976,6 +978,7 @@ impl Catalogue {
                     "modbus" => Some(Protocol::Modbus),
                     _ => None,
                 }),
+            unsupported_format: UnsupportedFormat::check(get(root, "meta")).err(),
         };
 
         let can = parse_can_config(root);
@@ -1067,6 +1070,7 @@ impl Catalogue {
                     tunnel: parse_tunnel(body),
                     mirror_of: resolved.mirror_of,
                     copy_from: resolved.copy_from,
+                    disabled: false,
                     modbus_register_type: None,
                     modbus_register_count: None,
                     modbus_node: None,
@@ -1110,6 +1114,7 @@ impl Catalogue {
                     tunnel: None,
                     mirror_of: None,
                     copy_from: None,
+                    disabled: false,
                     modbus_register_type: None,
                     modbus_register_count: None,
                     modbus_node: None,
@@ -2600,6 +2605,25 @@ unit = "C"
         // Single-register signal sits on the frame's base register.
         assert_eq!(s.modbus_register, Some(0x138F));
         assert_eq!(s.modbus_register_count, Some(1));
+    }
+
+    #[test]
+    fn a_disabled_modbus_frame_says_so_and_is_no_finding() {
+        let toml = r#"
+[meta]
+name = "x"
+[frame.modbus.off]
+register_number = 100
+length = 1
+disabled = true
+[frame.modbus.on]
+register_number = 200
+length = 1
+"#;
+        let c = Catalogue::parse(toml).unwrap();
+        assert!(c.frame(100).unwrap().disabled);
+        assert!(!c.frame(200).unwrap().disabled);
+        assert_eq!(crate::validate::validate(toml), []);
     }
 
     #[test]

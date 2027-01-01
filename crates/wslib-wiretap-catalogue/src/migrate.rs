@@ -15,7 +15,8 @@
 
 use toml_edit::{DocumentMut, Item, Table, Value, value};
 
-use crate::DocumentError;
+use crate::edit::edit_table;
+use crate::{DocumentError, NEWEST_FORMAT, UnsupportedFormat};
 
 /// The result of running every migration step over a catalogue's text.
 pub struct Migration {
@@ -35,16 +36,21 @@ pub fn slave_node_name(addr: u8) -> String {
 }
 
 /// Run every migration step over `text`, returning the upgraded TOML plus a
-/// summary. `Err` is [`DocumentError::TomlDocument`] when the input is not
-/// valid TOML.
+/// summary. A step that changes something also sets `[meta] format`. `Err` is
+/// [`DocumentError::TomlDocument`] when the input is not valid TOML, or
+/// [`DocumentError::UnsupportedFormat`].
 pub fn migrate(text: &str) -> Result<Migration, DocumentError> {
     let mut doc = text.parse::<DocumentMut>()?;
+    UnsupportedFormat::check_document(&doc)?;
     let mut summary = Vec::new();
 
     migrate_modbus_nodes(&mut doc, &mut summary);
     migrate_frame_intervals(&mut doc, &mut summary);
 
     let changed = !summary.is_empty();
+    if changed {
+        write_format(&mut doc, &mut summary);
+    }
     // Leave the input untouched when nothing fired — avoids any incidental
     // re-formatting from `to_string()` showing up as a phantom diff.
     let toml = if changed {
@@ -57,6 +63,24 @@ pub fn migrate(text: &str) -> Result<Migration, DocumentError> {
         toml,
         summary,
     })
+}
+
+/// Gives `[meta]` the current `format`. A file with only `[meta.<protocol>]` has
+/// no `[meta]` to give it to, though toml_edit holds an implicit table for it.
+fn write_format(doc: &mut DocumentMut, summary: &mut Vec<String>) {
+    let Some(meta) = doc.get_mut("meta").filter(|m| {
+        m.as_table()
+            .map_or(m.is_table_like(), |t| t.is_dotted() || !t.is_implicit())
+    }) else {
+        return;
+    };
+    if meta.get("format").and_then(Item::as_integer) == Some(NEWEST_FORMAT.into()) {
+        return;
+    }
+    edit_table(meta, |t| {
+        t.insert("format", value(i64::from(NEWEST_FORMAT)))
+    });
+    summary.push(format!("Set [meta] format to {NEWEST_FORMAT}"));
 }
 
 /// Legacy Modbus catalogues carried the slave address on `[meta.modbus]`

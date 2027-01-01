@@ -8972,6 +8972,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "wslib-geocode"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "httpdate",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "wslib-tls",
+]
+
+[[package]]
 name = "wslib-homeassistant"
 version = "0.2.0"
 dependencies = [

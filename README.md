@@ -51,6 +51,7 @@ appliance chassis and every app beside it.
 | `wslib-framelink-board`  | FrameLink board TOML: parse, edit, scaffold, display names    |
 | `wslib-framelink-protocol` | FrameLink's wire, sans-io: frames, messages, signal identity |
 | `wslib-framing`          | Framing codecs for byte streams: COBS, with a capped decoder  |
+| `wslib-geocode`          | Addresses to coordinates: a trait, Nominatim, a fake          |
 | `wslib-homeassistant`    | Home Assistant Ingress: peer check, caller and base path      |
 | `wslib-homeassistant-mqtt` | Home Assistant MQTT discovery: entities, state, commands    |
 | `wslib-host`             | Hostname, uptime, kernel, OS and an app-specific machine id   |

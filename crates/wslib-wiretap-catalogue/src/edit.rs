@@ -31,12 +31,12 @@ use serde::Deserialize;
 use serde_json::{Map, Value as Json};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
-use crate::DocumentError;
 use crate::device::{
     CapabilityName, CapabilitySource, CommandStep, DeviceBattery, DeviceCan, DeviceLimits,
     DeviceMeter, DeviceModbus, DeviceModel, DeviceSolar, DeviceSolarTotal, SignalRef, TriedOn,
 };
 use crate::model::Protocol;
+use crate::{DocumentError, UnsupportedFormat};
 
 mod device;
 mod list;
@@ -384,13 +384,15 @@ pub struct VersionBump {
 /// integer's own span leaves the rest of the document untouched by construction
 /// rather than by inspection — which is what the tests assert.
 ///
-/// `Err` when there is no `[meta]`, when `version` is not an integer, or on overflow.
+/// `Err` when there is no `[meta]`, when `version` is not an integer, on overflow, or
+/// when the file's format is not supported.
 /// Callers treat that as "no bump": this is a convenience, and it must never fail the
 /// operation it is decorating.
 pub fn bump_meta_version(text: &str) -> Result<VersionBump, DocumentError> {
     // `Document` keeps spans; `DocumentMut` discards them (it calls `despan`), and
     // the span is the whole point.
     let doc = toml_edit::Document::parse(text)?;
+    UnsupportedFormat::check_document(doc.as_table())?;
     bumped(text, &doc).map_err(DocumentError::Refused)
 }
 
@@ -466,9 +468,9 @@ fn insert_meta_version(text: &str, meta: &Table, to: u32) -> Result<VersionBump,
 }
 
 /// Apply one edit to the raw catalogue TOML, preserving comments and formatting.
-/// `Err` is [`DocumentError::TomlDocument`] for invalid TOML, or
-/// [`DocumentError::Refused`] naming a missing target or rename collision;
-/// the document is left untouched.
+/// `Err` is [`DocumentError::TomlDocument`] for invalid TOML,
+/// [`DocumentError::UnsupportedFormat`], or [`DocumentError::Refused`] naming a
+/// missing target or rename collision; the document is left untouched.
 pub fn apply_edit(text: &str, op: EditOp) -> Result<String, DocumentError> {
     apply_edits(text, std::slice::from_ref(&op))
 }
@@ -485,6 +487,7 @@ pub fn apply_edit(text: &str, op: EditOp) -> Result<String, DocumentError> {
 /// one, and two labels in one op.
 pub fn apply_edits(text: &str, ops: &[EditOp]) -> Result<String, DocumentError> {
     let mut doc = text.parse::<DocumentMut>()?;
+    UnsupportedFormat::check_document(&doc)?;
     for op in ops {
         let sources = Sources::of(&doc, op);
         let references = References::of(&doc, op);
@@ -1116,7 +1119,7 @@ fn navigate_create<'a>(doc: &'a mut DocumentMut, path: &[String], header: bool) 
 }
 
 /// `edit` on the table `item` holds; an inline one whose keys change is respaced.
-fn edit_table<R>(item: &mut Item, edit: impl FnOnce(&mut dyn TableLike) -> R) -> R {
+pub(crate) fn edit_table<R>(item: &mut Item, edit: impl FnOnce(&mut dyn TableLike) -> R) -> R {
     let table = item.as_table_like_mut().expect("a table");
     let keys = key_list(table);
     let out = edit(table);

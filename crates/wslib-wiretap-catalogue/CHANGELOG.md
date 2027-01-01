@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.10.0
+
+- `[meta] format`, a whole number, says which rules a file was written to. This
+  version reads up to `NEWEST_FORMAT`, 1. A file without one is accepted.
+- Breaking, new public fields: `Meta::unsupported_format` and
+  `CatalogueSummary::unsupported_format`, an `UnsupportedFormat`: `TooNew`, or
+  `Unreadable` for one that isn't a whole number from 1 to 4294967295. Such a
+  file still parses and decodes as it did. What is decoded may be wrong, so mark
+  it or refuse it.
+- `validate` reports either at `meta.format`.
+- Breaking: `apply_edit`, `apply_edits`, `bump_meta_version`, `migrate` and DBC
+  export refuse such a file with `DocumentError::UnsupportedFormat`, and
+  `Catalogue::command_limits` and `IdentifiedDevice::plan` with
+  `PlanError::UnsupportedFormat`. Identifying a device, its readings and
+  `rtu_rules` are unaffected.
+- `migrate` sets `[meta] format` when it upgrades something else, with a line
+  for it in `Migration::summary`. It adds no `[meta]` to a file without one.
+
 ## 0.9.0
 
 - Breaking: `UpsertSignal` owns `word_order`, in a new public field

@@ -1,5 +1,7 @@
 use std::error::Error;
 
+use crate::UnsupportedFormat;
+
 /// Why a catalogue's text was not edited, migrated or converted.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -11,6 +13,8 @@ pub enum DocumentError {
     Toml(#[from] toml::de::Error),
     #[error("catalogue is not valid TOML")]
     TomlDocument(#[from] toml_edit::TomlError),
+    #[error("the catalogue's format is not supported")]
+    UnsupportedFormat(#[from] UnsupportedFormat),
     /// The source is can-dbc's error.
     #[error("the DBC file does not parse")]
     Dbc(#[source] Box<dyn Error + Send + Sync>),

@@ -13,6 +13,7 @@ pub mod decode;
 pub mod device;
 mod document;
 pub mod edit;
+mod format;
 pub mod framing_detect;
 pub mod isotp;
 pub mod layout;
@@ -32,6 +33,7 @@ pub mod validate;
 
 pub use byte_name::{byte_name, parse_byte_name};
 pub use document::DocumentError;
+pub use format::{NEWEST_FORMAT, UnsupportedFormat};
 pub use isotp::IsoTpChannel;
 pub use layout::{FrameLayout, LayoutRange, RangeKind, frame_layout};
 pub use mirror::{MirrorTracker, MirrorVerdict};

@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use toml::Value;
 
+use crate::UnsupportedFormat;
 use crate::model::{
     Catalogue, Confidence, EffectiveDefaults, Endianness, Frame, FrameTunnel, Mux, Protocol, Signal,
 };
@@ -18,6 +19,9 @@ use crate::uds_frame::UdsSide;
 pub struct CatalogueSummary {
     pub name: String,
     pub version: u32,
+    /// [`Meta::unsupported_format`](crate::Meta::unsupported_format).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported_format: Option<UnsupportedFormat>,
     pub defaults: EffectiveDefaults,
     pub counts: SummaryCounts,
     /// By protocol (CAN, Modbus, serial, as the editor's tree, then UDS), then numeric id,
@@ -167,6 +171,7 @@ impl CatalogueSummary {
         Self {
             name: catalogue.meta.name.clone(),
             version: catalogue.meta.version,
+            unsupported_format: catalogue.meta.unsupported_format,
             defaults,
             counts,
             frames: frames

@@ -13,6 +13,7 @@ use toml::Value;
 use wslib_modbus::{LengthRule, ModbusRtuOptions, Selector, VendorLen};
 use wslib_modbus::{ManifestError, ModbusManifest};
 
+use crate::UnsupportedFormat;
 use crate::device::read_device;
 use crate::model::*;
 use crate::mux_case::{compare_mux_case_keys, is_mux_case_key};
@@ -976,6 +977,7 @@ impl Catalogue {
                     "modbus" => Some(Protocol::Modbus),
                     _ => None,
                 }),
+            unsupported_format: UnsupportedFormat::check(get(root, "meta")).err(),
         };
 
         let can = parse_can_config(root);

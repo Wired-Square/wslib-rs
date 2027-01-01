@@ -13,6 +13,7 @@ pub use wslib_bits::{DisplayHint, Endianness, SignalFormat};
 use wslib_modbus::LengthRule;
 pub use wslib_modbus::{Finding as ValidationError, RegisterType, UnknownRegisterType, WriteBank};
 
+use crate::UnsupportedFormat;
 use crate::device::Device;
 use crate::serial_framing::FramingMode;
 use crate::uds::{UdsConfig, UdsTables};
@@ -797,10 +798,15 @@ pub struct FunctionCode {
 #[serde(rename_all = "camelCase")]
 pub struct Meta {
     pub name: String,
+    /// The file's own version, unrelated to its format.
     #[serde(default = "one")]
     pub version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_frame: Option<Protocol>,
+    /// Why the file's `format` is not one this version knows. What is decoded
+    /// may then be wrong, so mark it or refuse it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported_format: Option<UnsupportedFormat>,
 }
 
 /// A network node/peer declared under `[node.<name>]`.

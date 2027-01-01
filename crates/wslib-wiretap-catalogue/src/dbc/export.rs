@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
 
-use crate::DocumentError;
 use crate::decode::parse_mux_case_values;
 use crate::isotp::MAX_EXTENDED_ID;
 use crate::model::{EffectiveDefaults, Endianness};
@@ -15,6 +14,7 @@ use crate::parse::{
     byte_order_of, endianness_at, find_source_frame, id_ref_to_string, is_extended_frame,
     parse_can_config, parse_id, repeated_can_keys, signal_entries,
 };
+use crate::{DocumentError, UnsupportedFormat};
 
 /// Marks a 29-bit id on every DBC line that carries one.
 pub(super) const EXTENDED_ID_FLAG: u32 = 1 << 31;
@@ -774,6 +774,7 @@ pub fn render_catalogue_as_dbc_with_mode(
     mux_mode: MuxExportMode,
 ) -> Result<String, DocumentError> {
     let parsed: toml::Value = toml::from_str(toml_content)?;
+    UnsupportedFormat::check(parsed.get("meta"))?;
     render(&parsed, default_receiver, mux_mode).map_err(DocumentError::Refused)
 }
 

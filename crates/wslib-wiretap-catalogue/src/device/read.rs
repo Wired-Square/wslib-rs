@@ -160,11 +160,11 @@ impl Reader<'_> {
         let mut meters: Vec<DeviceMeter> = Vec::new();
         for (path, t) in &listed {
             let meter = self.meter(t, path);
-            let name = meter.name.as_deref().filter(|name| !name.trim().is_empty());
-            if name.is_none() && listed.len() > 1 {
+            let name = compared_name(&meter);
+            if name.is_empty() && listed.len() > 1 {
                 self.missing(path, "name", "Each of several meters needs a name");
             }
-            if name.is_some() && meters.iter().any(|m| m.name == meter.name) {
+            if !name.is_empty() && meters.iter().any(|m| compared_name(m) == name) {
                 self.find(&format!("{path}.name"), "Another meter has the same name");
             }
             meters.push(meter);
@@ -377,6 +377,10 @@ impl Reader<'_> {
             Table::new()
         })
     }
+}
+
+fn compared_name(meter: &DeviceMeter) -> &str {
+    meter.name.as_deref().unwrap_or_default().trim()
 }
 
 fn whole<T: TryFrom<i64>>(v: &Value) -> Option<T> {

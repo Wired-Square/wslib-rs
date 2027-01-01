@@ -1,10 +1,9 @@
 //! What is wrong with a `[device]`, and what is only worth a look.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
 use toml::{Table, Value};
-use wslib_quantity::{Dimension, Unit};
+use wslib_quantity::Unit;
 
 use super::identify::{ambiguous, fits, matches};
 use super::modbus::Span;
@@ -107,6 +106,12 @@ pub fn notes(content: &str) -> Vec<ValidationError> {
             ));
         }
     }
+    let check = Check {
+        root: &root,
+        catalogue: &catalogue,
+        device,
+        findings: Vec::new(),
+    };
     for (path, meter) in listed_meters(device) {
         let power = format!("{path}.power");
         match &meter.power {
@@ -115,7 +120,7 @@ pub fn notes(content: &str) -> Vec<ValidationError> {
                 "Not filled in yet: give power, or a running total",
             )),
             Some(reference)
-                if (catalogue.resolve(reference)).is_ok_and(|found| found.signal.max.is_none()) =>
+                if (catalogue.resolve(reference)).is_ok_and(|found| check.has_no_max(&found)) =>
             {
                 notes.push(finding(
                     power,
@@ -269,48 +274,35 @@ fn listed_meters(device: &Device) -> impl Iterator<Item = (String, &DeviceMeter)
     meters.map(|(idx, meter)| (format!("device.meter[{idx}]"), meter))
 }
 
-/// What a reading must be in.
-enum WantedUnit {
-    AnyPower,
-    AnyEnergy,
-    Only(Unit),
-}
+const POWER_UNITS: &[Unit] = &[Unit::W, Unit::KiloW, Unit::MegaW];
+const ENERGY_UNITS: &[Unit] = &[Unit::Wh, Unit::KiloWh, Unit::MegaWh];
 
-impl WantedUnit {
-    fn takes(&self, unit: &Unit) -> bool {
-        match self {
-            WantedUnit::AnyPower => unit.dimension() == Some(Dimension::Power),
-            WantedUnit::AnyEnergy => unit.dimension() == Some(Dimension::Energy),
-            WantedUnit::Only(only) => unit == only,
-        }
+/// `W, kW or MW`.
+fn any_of(units: &[Unit]) -> String {
+    let names: Vec<_> = units.iter().map(Unit::to_string).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => names.concat(),
     }
 }
 
-impl fmt::Display for WantedUnit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            WantedUnit::AnyPower => f.write_str("a unit of power"),
-            WantedUnit::AnyEnergy => f.write_str("a unit of energy"),
-            WantedUnit::Only(unit) => unit.fmt(f),
-        }
-    }
-}
-
-/// Each reading the file gives, by its key.
+/// Each reading the file gives, by its key, and the units it can be in.
 fn meter_readings(
     meter: &DeviceMeter,
-) -> impl Iterator<Item = (&'static str, WantedUnit, &SignalRef)> {
-    use WantedUnit::{AnyEnergy, AnyPower, Only};
+) -> impl Iterator<Item = (&'static str, &'static [Unit], &SignalRef)> {
+    const VOLTS: &[Unit] = &[Unit::V];
+    const AMPS: &[Unit] = &[Unit::A];
+    const HERTZ: &[Unit] = &[Unit::Hz];
     [
-        ("power", AnyPower, &meter.power),
-        ("imported", AnyEnergy, &meter.imported),
-        ("exported", AnyEnergy, &meter.exported),
-        ("voltage", Only(Unit::V), &meter.voltage),
-        ("current", Only(Unit::A), &meter.current),
-        ("frequency", Only(Unit::Hz), &meter.frequency),
+        ("power", POWER_UNITS, &meter.power),
+        ("imported", ENERGY_UNITS, &meter.imported),
+        ("exported", ENERGY_UNITS, &meter.exported),
+        ("voltage", VOLTS, &meter.voltage),
+        ("current", AMPS, &meter.current),
+        ("frequency", HERTZ, &meter.frequency),
     ]
     .into_iter()
-    .filter_map(|(key, unit, reference)| Some((key, unit, reference.as_ref()?)))
+    .filter_map(|(key, units, reference)| Some((key, units, reference.as_ref()?)))
 }
 
 fn capability_signals<'a>(
@@ -499,13 +491,14 @@ impl<'a> Check<'a> {
 
     fn reference_in(
         &mut self,
-        wanted: &WantedUnit,
+        units: &[Unit],
         path: &str,
         reference: &SignalRef,
     ) -> Option<ResolvedSignal<'a>> {
         let found = self.reference(path, reference)?;
-        let given = found.signal.unit.as_deref().unwrap_or_default();
-        if !wanted.takes(&Unit::parse(given)) {
+        let given = found.signal.unit.as_deref().unwrap_or_default().trim();
+        if !units.contains(&Unit::parse(given)) {
+            let wanted = any_of(units);
             let has = match given {
                 "" => "has no unit".to_string(),
                 given => format!("is in {given}"),
@@ -560,6 +553,12 @@ impl<'a> Check<'a> {
                 self.push(format!("{path}.{}", key.as_str()), "Must be a number");
             }
         }
+    }
+
+    /// A `max` that can't be read is a finding of its own.
+    fn has_no_max(&self, found: &ResolvedSignal) -> bool {
+        found.signal.max.is_none()
+            && !(self.raw_signal(found)).is_some_and(|(_, raw)| get(raw, "max").is_some())
     }
 
     /// wslib-modbus reads `default_byte_order` alone, so what it polls would be
@@ -658,18 +657,20 @@ impl<'a> Check<'a> {
             }
         }
         for (path, total) in energy_totals(device) {
-            self.reference_in(&WantedUnit::AnyEnergy, &path, total);
+            self.reference_in(ENERGY_UNITS, &path, total);
         }
     }
 
     fn meters(&mut self) {
         for (path, meter) in listed_meters(self.device) {
-            for (key, wanted, reference) in meter_readings(meter) {
+            for (key, units, reference) in meter_readings(meter) {
                 let field = format!("{path}.{key}");
-                let Some(found) = self.reference_in(&wanted, &field, reference) else {
+                let found = self.reference_in(units, &field, reference);
+                let Some(power) = found.filter(|_| key == "power") else {
                     continue;
                 };
-                if key == "power" && found.signal.signed == Some(true) && meter.positive.is_none() {
+                self.unreadable_limits(&power);
+                if power.signal.signed == Some(true) && meter.positive.is_none() {
                     let positive = format!("{path}.positive");
                     self.missing(positive, "Needed for a signed power");
                 }

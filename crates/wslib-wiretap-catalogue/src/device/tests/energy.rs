@@ -163,9 +163,9 @@ mod findings {
             let (given, _) = given.split_once(" }").unwrap();
             let (bits, _) = given.split_once(", unit").unwrap();
             one_finding(&totals(&[(given, bits)]), place, "has no unit");
-            for unit in ["kW", "Ah", "kvarh", "widgets"] {
+            for unit in ["kW", "Ah", "kvarh", "GWh", "widgets"] {
                 let other = format!("{bits}, unit = \"{unit}\"");
-                let message = format!("Needs a signal in a unit of energy; this one is in {unit}");
+                let message = format!("Needs a signal in Wh, kWh or MWh; this one is in {unit}");
                 one_finding(&totals(&[(given, &other)]), place, &message);
             }
         }

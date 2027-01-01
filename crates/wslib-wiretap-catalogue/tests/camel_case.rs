@@ -96,6 +96,13 @@ fn ops() -> Value {
             }
         },
         { "op": "SetDeviceCan", "can": { "bitrate": 500000, "dataBitrate": 2000000 } },
+        {
+            "op": "SetDeviceBattery",
+            "battery": {
+                "chargedFromGrid": { "frame": "e", "signal": "G" },
+                "chargedFromSolar": { "frame": "e", "signal": "S" }
+            }
+        },
         { "op": "SetDeviceModel", "name": "B", "renameFrom": "A", "model": { "identify": 1 } },
         { "op": "SetDeviceCommand", "name": "charge", "renameFrom": "discharge" },
         { "op": "SetDeviceLimits", "limits": { "writesPerRegisterPerDay": 30 } }
@@ -174,7 +181,7 @@ fn every_edit_op_field_is_read_in_camel_case_and_in_its_old_snake_case() {
 
     let mut paths = Vec::new();
     camel_paths(&camel, &mut Vec::new(), &mut paths);
-    assert_eq!(paths.len(), 61);
+    assert_eq!(paths.len(), 63);
     for path in paths {
         assert_ne!(
             read(without(&camel, &path)),

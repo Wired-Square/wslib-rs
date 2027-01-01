@@ -218,11 +218,17 @@ mod findings {
             "needs a name",
         );
         one_finding(&two("name = \"Grid\"", "name = 1"), name, "Must be text");
+        for same in ["Grid", " Grid", "Grid  "] {
+            let text = two("name = \"Grid\"", &format!("name = \"{same}\""));
+            one_finding(&text, name, "same name");
+            assert_eq!(meters(&text)[1].name.as_deref(), Some(same));
+        }
         one_finding(
-            &two("name = \"Grid\"", "name = \"Grid\""),
+            &two("name = \" Grid\"", "name = \"Grid\""),
             name,
             "same name",
         );
+        assert_eq!(validate(&two("name = \"Grid\"", "name = \"grid\"")), []);
         let neither = validate(&two("", ""));
         assert_eq!(fields(&neither), ["device.meter[0].name", name]);
     }
@@ -243,33 +249,44 @@ mod findings {
 
     #[test]
     fn a_reading_needs_a_unit_of_its_own_sort() {
-        for (key, unit, sound, unsound) in [
+        for (key, unit, wanted, sound, unsound) in [
             (
                 "power",
                 "unit = \"kW\"",
+                "W, kW or MW",
                 &["W", "MW", "watts"][..],
-                &["kVA", "var", "kWh", "V", "widgets"][..],
+                &["GW", "kVA", "var", "kWh", "V", "widgets"][..],
             ),
             (
                 "imported",
                 "unit = \"kWh\"",
+                "Wh, kWh or MWh",
                 &["Wh", "MWh"],
-                &["kW", "kvarh", "Ah"],
+                &["GWh", "kW", "kvarh", "Ah"],
             ),
-            ("exported", "unit = \"Wh\"", &["kWh", "MWh"], &["W", "VA"]),
-            ("voltage", "unit = \"V\"", &["v"], &["mV", "kV", "A"]),
-            ("current", "unit = \"A\"", &["a"], &["mA", "Ah", "V"]),
-            ("frequency", "unit = \"Hz\"", &["hz"], &["kHz", "s"]),
+            (
+                "exported",
+                "unit = \"Wh\"",
+                "Wh, kWh or MWh",
+                &["kWh", "MWh"],
+                &["W", "VA"],
+            ),
+            ("voltage", "unit = \"V\"", "V", &["v"], &["mV", "kV", "A"]),
+            ("current", "unit = \"A\"", "A", &["a"], &["mA", "Ah", "V"]),
+            ("frequency", "unit = \"Hz\"", "Hz", &["hz"], &["kHz", "s"]),
         ] {
             let field = format!("device.meter[0].{key}");
-            one_finding(&meter(&[(unit, "notes = \"\"")]), &field, "has no unit");
+            for none in ["notes = \"\"", "unit = \"\"", "unit = \"  \""] {
+                one_finding(&meter(&[(unit, none)]), &field, "has no unit");
+            }
             for other in sound {
                 let text = meter(&[(unit, &format!("unit = \"{other}\""))]);
                 assert_eq!(validate(&text), [], "{key} in {other}");
             }
             for other in unsound {
                 let text = meter(&[(unit, &format!("unit = \"{other}\""))]);
-                one_finding(&text, &field, &format!("this one is in {other}"));
+                let message = format!("Needs a signal in {wanted}; this one is in {other}");
+                one_finding(&text, &field, &message);
             }
         }
     }
@@ -364,6 +381,28 @@ mod noted {
             assert_eq!(fields(&notes), ["device.meter[0].power"]);
             assert!(notes[0].message.contains("needs a max"));
         }
+    }
+
+    #[test]
+    fn a_power_signals_max_that_can_not_be_read_is_a_finding_and_no_note() {
+        let on_can = "frame.can.0x100.mux.1.signal[0]";
+        for (text, signal) in [
+            (
+                meter(&[("max = 100", "max = \"100\"")]),
+                "frame.modbus.live.signal[0]",
+            ),
+            (edited(ON_CAN, &[("max = 9", "max = \"9\"")]), on_can),
+            (edited(ON_CAN, &[("max = 9", "max = nan")]), on_can),
+        ] {
+            one_finding(&text, &format!("{signal}.max"), "Must be a number");
+            assert_eq!(notes(&text), []);
+        }
+        let both = edited(ON_CAN, &[("max = 9", "min = \"0\", max = \"9\"")]);
+        assert_eq!(
+            fields(&validate(&both)),
+            [format!("{on_can}.min"), format!("{on_can}.max")]
+        );
+        assert_eq!(notes(&both), []);
     }
 
     #[test]

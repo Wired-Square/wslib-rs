@@ -183,10 +183,18 @@ pub struct DeviceBattery {
     pub discharged: Option<SignalRef>,
     /// The part of `charged` that came from the grid: inside it, so never added
     /// to it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "charged_from_grid",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub charged_from_grid: Option<SignalRef>,
     /// As `charged_from_grid`, from this device's own solar.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "charged_from_solar",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub charged_from_solar: Option<SignalRef>,
 }
 

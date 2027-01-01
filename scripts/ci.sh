@@ -393,6 +393,19 @@ if grep -qx wslib-homeassistant-mqtt <<<"$todo"; then
     || die "wslib-homeassistant-mqtt's supervisor pulls in TLS"
 fi
 
+# An ingress-only app takes no HTTP client, and an add-on reads its location over plain HTTP.
+if grep -qx wslib-homeassistant <<<"$todo"; then
+  step "wslib-homeassistant has no HTTP client by default, and its location no TLS client or provider"
+  tree=$(normal_tree wslib-homeassistant --target all)
+  ! grep -E '^(reqwest|rustls|wslib-secret) ' <<<"$tree" \
+    || die "wslib-homeassistant's default build pulls in an HTTP client"
+  tree=$(normal_tree wslib-homeassistant --features location --target all)
+  ! grep -E '^(hyper-rustls|ring|aws-lc-rs|openssl|native-tls) ' <<<"$tree" \
+    || die "wslib-homeassistant's location pulls in a TLS client or a provider"
+  step "wslib-homeassistant's location needs no crypto provider without tls"
+  cargo test -p wslib-homeassistant --features location --locked
+fi
+
 # gs_usb is the kernel's on Linux and nusb's elsewhere, never libusb's.
 if grep -qx wslib-can-gsusb <<<"$todo"; then
   step "wslib-can-gsusb has no libusb, and no nusb on Linux"

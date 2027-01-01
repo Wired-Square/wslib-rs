@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1
+
+- `location` feature, off by default: `location::HomeAssistant` reads
+  `GET /api/config` at any http base URL with a token, or through the
+  Supervisor with `HomeAssistant::supervisor()`, and gives a `Location` of
+  coordinates, time zone and country. `tls` adds https.
+- `testing::Config`, with `location` and `testing`: that reply, and the
+  `Location` read from it, for an app's tests.
+
 ## 0.2.0
 
 - On wslib-http-error 0.2, whose `ApiError` the extractors and `caller`

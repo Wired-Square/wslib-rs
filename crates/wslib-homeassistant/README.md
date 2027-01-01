@@ -4,6 +4,10 @@ An app running as a Home Assistant add-on. `ingress` checks that a request
 came through the ingress proxy, and reads the user and base path the proxy
 names. Requests as the proxy sends them come with the `testing` feature.
 
+The `location` feature reads where a Home Assistant says it is, for an add-on
+or for any app with a token: see
+[Home Assistant's location](#home-assistants-location).
+
 Needs `wslib-http-scaffold` 0.2, for `BasePath` and
 `Spa::base_from`.
 
@@ -68,3 +72,63 @@ extensions alone: a long-lived connection (a WebSocket) reads `Caller` and
   .on(request)`** adds the user headers.
 
 No store, roles or audit: what a caller may do is the app's.
+
+## Home Assistant's location
+
+With the `location` feature:
+
+```rust
+use wslib_homeassistant::location::{Error, HomeAssistant};
+
+// An add-on, through the Supervisor's proxy:
+let home_assistant = HomeAssistant::supervisor()?.build()?;
+// Any other app, with a long-lived access token:
+let home_assistant = HomeAssistant::builder("http://homeassistant.local:8123", token).build()?;
+
+match home_assistant.location().await {
+    Ok(location) => { /* location.coordinates, .time_zone, .country: each may be None */ }
+    Err(Error::Unauthorised { .. }) => { /* the token, or homeassistant_api */ }
+    Err(e) => { /* safe to log: it holds neither the token nor the reply */ }
+}
+```
+
+**An add-on needs `homeassistant_api: true` in its `config.yaml`.** Without it
+the Supervisor answers 401, which is `Unauthorised`. While Home Assistant is
+not up the Supervisor answers 502, which is `Refused`. The app says whether it
+is an add-on; this crate doesn't guess.
+
+- **`HomeAssistant`**: one `GET <base>/api/config` per `location()`, with no
+  retry. The base URL is http or https and may have a path, but no credentials,
+  query or fragment. The whole reply has 10 s unless `timeout` says otherwise,
+  and stops at 1 MiB once decompressed. A redirect is an error, as following
+  it could carry the token elsewhere.
+- **`Location`**: `coordinates`, both or neither. They are `None` when either
+  is missing, malformed or out of range, and at 0, 0, which is what Home
+  Assistant starts with. `time_zone` has the form of an IANA name, up to 64
+  bytes, but isn't looked up; `UTC` is also what Home Assistant starts with.
+  `country` is two letters in capitals. One that is blank or odd is `None`, and
+  the others are kept. `Debug` leaves the coordinates out.
+- **`testing::Config`** (with `testing` too): `.coordinates(..)`,
+  `.time_zone(..)` and `.country(..)` on a Home Assistant nobody has set up.
+  `location()` is the `Location` it reads as, and `json()` the reply for a
+  loopback server.
+
+### http, proxies and TLS
+
+Over http the token crosses the network in the clear: fine inside the add-on
+network, and the app's decision on a LAN. **An http request never goes through
+a proxy**, neither one from `HTTP_PROXY` or `ALL_PROXY` nor one set on the
+app's `ClientBuilder`, as the proxy would read the token. An https request may,
+since a proxy only tunnels it.
+
+`location` alone has no TLS and needs no crypto provider. https needs the `tls`
+feature and a rustls provider, installed as the process's default or set on the
+`reqwest::ClientBuilder` given to `client(..)`, which also takes the app's own
+roots.
+
+If `tls`, or any other crate in the app, turns on reqwest's rustls, reqwest
+wants a provider even for plain http. `build()` then gives
+`Error::NoCryptoProvider` when the process has none. With a `ClientBuilder` of
+the app's own it can't tell, and reqwest panics if there is no provider there
+either. An app on reqwest's `rustls` feature, which carries a provider of its
+own, passes `ClientBuilder::new()` or installs one.

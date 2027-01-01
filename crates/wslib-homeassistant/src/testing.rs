@@ -1,4 +1,5 @@
-//! Requests as Home Assistant's ingress proxy sends them, for an app's tests.
+//! For an app's tests: requests as Home Assistant's ingress proxy sends them,
+//! and, with the `location` feature, what it says of its location.
 
 use std::net::SocketAddr;
 
@@ -6,6 +7,59 @@ use axum::extract::ConnectInfo;
 use axum::http::{HeaderValue, Request};
 
 use crate::ingress::{DISPLAY_NAME, SUPERVISOR, USER_ID, USER_NAME};
+#[cfg(feature = "location")]
+pub use config::Config;
+
+#[cfg(feature = "location")]
+mod config {
+    use serde_json::{Value, json};
+
+    use crate::location::Location;
+
+    /// A Home Assistant's `/api/config`, as far as this crate reads it. What is
+    /// set is not checked, so a test can send what Home Assistant should not.
+    #[derive(Clone)]
+    pub struct Config(Value);
+
+    impl Config {
+        /// One that nobody has set up: at 0, 0, on UTC, in no country.
+        pub fn new() -> Self {
+            Self(json!({ "latitude": 0, "longitude": 0, "time_zone": "UTC", "country": null }))
+        }
+
+        pub fn coordinates(mut self, latitude: f64, longitude: f64) -> Self {
+            self.0["latitude"] = latitude.into();
+            self.0["longitude"] = longitude.into();
+            self
+        }
+
+        pub fn time_zone(mut self, name: &str) -> Self {
+            self.0["time_zone"] = name.into();
+            self
+        }
+
+        pub fn country(mut self, code: &str) -> Self {
+            self.0["country"] = code.into();
+            self
+        }
+
+        /// The reply's body, for a loopback server of the test's own.
+        pub fn json(&self) -> String {
+            self.0.to_string()
+        }
+
+        /// What a read of it gives, without a server.
+        pub fn location(&self) -> Location {
+            Location::read(&self.0)
+        }
+    }
+
+    impl Default for Config {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+}
 
 /// `request` as if its connection came from the Supervisor.
 pub fn trusted<B>(mut request: Request<B>) -> Request<B> {

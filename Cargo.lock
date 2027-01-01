@@ -8989,15 +8989,22 @@ dependencies = [
 
 [[package]]
 name = "wslib-homeassistant"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
+ "flate2",
  "http-body-util",
+ "reqwest 0.13.5",
+ "rustls",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tower",
  "wslib-http-error",
  "wslib-http-scaffold",
+ "wslib-secret",
+ "wslib-tls",
 ]
 
 [[package]]

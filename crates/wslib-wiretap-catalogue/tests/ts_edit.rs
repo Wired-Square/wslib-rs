@@ -59,7 +59,8 @@ fn the_field_sets_are_camel_case() {
         decl::<ModbusConfigFields>(),
         "type ModbusConfigFields = { deviceAddress?: number | null, \
          registerBase?: number | null, defaultInterval?: number | null, \
-         defaultByteOrder?: Endianness | null, defaultWordOrder?: Endianness | null, };"
+         defaultByteOrder?: Endianness | null, defaultWordOrder?: Endianness | null, \
+         port?: number | null, };"
     );
 }
 
@@ -70,7 +71,8 @@ fn a_header_field_is_a_mask_or_a_position() {
         "type CanConfigFields = { defaultByteOrder?: Endianness | null, \
          defaultInterval?: number | null, defaultExtended?: boolean | null, \
          defaultFd?: boolean | null, frameIdMask?: Mask | null, \
-         fields?: { [key in string]: HeaderFieldFields }, };"
+         fields?: { [key in string]: HeaderFieldFields }, \
+         bitrate?: number | null, dataBitrate?: number | null, };"
     );
     assert_eq!(
         decl::<SerialConfigFields>(),
@@ -130,25 +132,29 @@ fn every_edit_op_is_tagged_on_op() {
          } | { \"op\": \"SetUdsConfig\", config: UdsConfigFields, \
          } | { \"op\": \"SetUdsEntry\", node?: string | null, table: UdsTableName, \
          key: number, entry?: UdsEntryFields | null, \
-         } | { \"op\": \"SetDevice\", device: DeviceFields, \
-         } | { \"op\": \"SetDeviceModbus\", modbus?: DeviceModbus | null, \
-         } | { \"op\": \"SetDeviceCan\", can?: DeviceCan | null, \
-         } | { \"op\": \"SetDeviceIdentify\", identify?: SignalRef | null, \
-         } | { \"op\": \"SetDeviceModel\", name: string, renameFrom?: string | null, \
-         model?: DeviceModel | null, } | { \"op\": \"SetDeviceBattery\", \
-         battery?: DeviceBattery | null, } | { \"op\": \"SetDeviceSolarTotal\", \
-         total?: DeviceSolarTotal | null, } | { \"op\": \"SetDeviceSolar\", \
-         index?: number | null, input?: DeviceSolar | null, \
-         } | { \"op\": \"SetDeviceMeter\", index?: number | null, meter?: DeviceMeter | null, \
-         } | { \"op\": \"SetDeviceCapability\", \
+         } | { \"op\": \"SetNodeAddress\", node: string, address?: number | null, \
+         } | { \"op\": \"SetDevice\", node: string, device: DeviceFields, \
+         } | { \"op\": \"SetDeviceIdentify\", node: string, identify?: SignalRef | null, \
+         } | { \"op\": \"SetDeviceModel\", node: string, name: string, \
+         renameFrom?: string | null, model?: DeviceModel | null, \
+         } | { \"op\": \"SetDeviceBattery\", node: string, battery?: DeviceBattery | null, \
+         } | { \"op\": \"SetDeviceSolarTotal\", node: string, total?: DeviceSolarTotal | null, \
+         } | { \"op\": \"SetDeviceSolar\", node: string, index?: number | null, \
+         input?: DeviceSolar | null, \
+         } | { \"op\": \"SetDeviceMeter\", node: string, index?: number | null, \
+         meter?: DeviceMeter | null, \
+         } | { \"op\": \"SetDeviceCapability\", node: string, \
          capability: { [key in CapabilityName]?: CapabilitySource }, \
-         } | { \"op\": \"SetDeviceCommand\", name: string, renameFrom?: string | null, \
-         } | { \"op\": \"RemoveDeviceCommand\", name: string, \
-         } | { \"op\": \"SetDeviceStep\", command: string, index?: number | null, \
-         step?: CommandStep | null, } | { \"op\": \"MoveDeviceStep\", command: string, \
-         from: number, to: number, } | { \"op\": \"SetDeviceLimits\", \
-         limits?: DeviceLimits | null, } | { \"op\": \"SetDeviceTriedOn\", \
-         index?: number | null, entry?: TriedOn | null, };"
+         } | { \"op\": \"SetDeviceCommand\", node: string, name: string, \
+         renameFrom?: string | null, \
+         } | { \"op\": \"RemoveDeviceCommand\", node: string, name: string, \
+         } | { \"op\": \"SetDeviceStep\", node: string, command: string, \
+         index?: number | null, step?: CommandStep | null, \
+         } | { \"op\": \"MoveDeviceStep\", node: string, command: string, \
+         from: number, to: number, \
+         } | { \"op\": \"SetDeviceLimits\", node: string, limits?: DeviceLimits | null, \
+         } | { \"op\": \"SetDeviceTriedOn\", node: string, index?: number | null, \
+         entry?: TriedOn | null, };"
     );
 }
 

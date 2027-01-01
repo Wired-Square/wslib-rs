@@ -1,7 +1,7 @@
 //! Which model a device is, from the value its identify signal gave.
 
 use super::signal::{holds_number, is_text};
-use super::{IdentifyValue, ReferenceError};
+use super::{IdentifyValue, NodeError, ReferenceError};
 use crate::model::{Catalogue, Signal, SignalFormat};
 
 /// A device whose model is known. Only [`Catalogue::identify`] makes one, and
@@ -11,11 +11,17 @@ use crate::model::{Catalogue, Signal, SignalFormat};
 #[derive(Debug, Clone, PartialEq)]
 pub struct IdentifiedDevice {
     catalogue: Catalogue,
+    node: String,
     model: String,
 }
 
 impl IdentifiedDevice {
-    /// The `[device.model.<name>]` it matched.
+    /// The node it was identified as, the only one it plans for.
+    pub fn node(&self) -> &str {
+        &self.node
+    }
+
+    /// The `[node.<name>.device.model.<model>]` it matched.
     pub fn model(&self) -> &str {
         &self.model
     }
@@ -29,6 +35,8 @@ impl IdentifiedDevice {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum IdentifyError {
+    #[error("the device can't be found")]
+    Node(#[source] NodeError),
     #[error("the catalogue doesn't say how to identify the device")]
     NotDeclared,
     #[error("the identify signal can't be found")]
@@ -87,13 +95,19 @@ pub(super) fn fits(signal: &Signal, value: &IdentifyValue) -> bool {
 }
 
 impl Catalogue {
-    /// The model whose identify value is `read`, the value just read from the
-    /// device's identify signal: scaled, an enum as its number or its name.
-    /// A signal in a mux case is read only from a message that holds the case.
-    pub fn identify(&self, read: &IdentifyValue) -> Result<IdentifiedDevice, IdentifyError> {
-        let device = self.device.as_ref().ok_or(IdentifyError::NotDeclared)?;
+    /// Which of `node`'s models has the identify value `read`, the value just
+    /// read from that node's identify signal: scaled, an enum as its number or
+    /// its name. A signal in a mux case is read only from a message that holds
+    /// the case. Another node's model may have the same value.
+    pub fn identify(
+        &self,
+        node: &str,
+        read: &IdentifyValue,
+    ) -> Result<IdentifiedDevice, IdentifyError> {
+        let product = self.product(node).map_err(IdentifyError::Node)?;
+        let device = product.device;
         let reference = device.identify.as_ref().ok_or(IdentifyError::NotDeclared)?;
-        let found = self.resolve(reference).map_err(IdentifyError::Reference)?;
+        let found = (product.resolve(reference)).map_err(IdentifyError::Reference)?;
         let signal = found.signal;
         let mut models = Vec::new();
         for (name, model) in &device.models {
@@ -109,6 +123,7 @@ impl Catalogue {
             0 => Err(IdentifyError::NoMatch),
             1 => Ok(IdentifiedDevice {
                 catalogue: self.clone(),
+                node: node.to_string(),
                 model: models.remove(0),
             }),
             _ => Err(IdentifyError::Ambiguous(models)),

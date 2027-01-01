@@ -21,6 +21,63 @@
   `disabled = true`, which says not to poll it. Only wslib-modbus's manifest
   gave it. Decoding is unchanged, `validate` doesn't report it, and a frame
   edit keeps it.
+- Breaking: a product is described in `[node.<name>.device]`, no longer in a
+  top-level `[device]`, so several nodes in one file can each be one. What its
+  keys mean is unchanged.
+  - To move a file, put `[device]` and its parts under the product's node, adding
+    a `[node.<name>]` if it has none, `[device.modbus]`'s `port` in
+    `[meta.modbus]`, and `[device.can]`'s `bitrate` and `data_bitrate` in
+    `[meta.can]`. In a file that still has its CAN settings in
+    `[frame.can.config]`, put the last two there, as a `[meta.can]` would hide the
+    rest of it. Nothing moves a file by itself. A top-level `[device]` isn't
+    read, and `validate` says where it goes.
+  - To move a caller, give the node's name first to `Catalogue::device_protocol`,
+    `resolve`, `identify`, `capability` and `command_limits`. Read
+    `Catalogue::device` as `NodeDef::device`, `Device::modbus` as
+    `ModbusConfig::port`, and `Device::can` as `CanConfig::bitrate` and
+    `data_bitrate`. `DeviceModbus` and `DeviceCan` are gone.
+- Breaking: `IdentifiedDevice` is of one node, which `node()` gives, and plans
+  only for it. Two nodes may have the same identify value or model name.
+- `device::NodeError` says that the file has no such node, or that the node has
+  no device. It is the `source()` of a new `Node` variant of `ProtocolError`,
+  `ReferenceError`, `IdentifyError`, `CapabilityError` and `PlanError`.
+  `ProtocolError::NoDevice` is gone.
+- Breaking: over Modbus a device uses only its own node's frames. A frame is of
+  the node its `node` names, else of the one at its address, and a node without
+  an address has the file's. A reference to another node's frame doesn't
+  resolve, a command that writes one isn't planned, and `validate` reports both
+  with the two addresses. So is a frame whose `node` isn't in the file, or is at
+  another address than the frame. Every request `plan` gives has its node's
+  address. A command could go to several addresses before.
+- Breaking, a new public field: `Frame::modbus_named_node`, the `node` a Modbus
+  frame names. `Frame::modbus_node` is still the one at its address.
+- Breaking, a new public field: `NodeDef::unreadable_address`, a
+  `device_address` that isn't a whole number from 0 to 255. Over Modbus, such a
+  node's references and commands, and a frame that names it, are refused with
+  `ReferenceError::NodeAddress`. `validate` reports it on any node, and one in
+  `[meta.modbus]`.
+- Fix: `migrate` leaves a file whose `[meta.modbus] device_address` can't be
+  read without a node. It wrote address 1 to the file and its registers.
+- A `protocol` left out is that of the node's own frames, then the file's.
+- `validate` and `device::notes` cover every described node, and their paths
+  start at `node.<name>.device`. `validate` checks the bus settings in every
+  file. An unknown key straight in `device` is a note.
+- Breaking: every `SetDevice…` op, `RemoveDeviceCommand` and `MoveDeviceStep`
+  take a `node`, and `SetDeviceModbus` and `SetDeviceCan` are gone.
+  `SetModbusConfig` owns `port`, and `SetCanConfig` `bitrate` and
+  `data_bitrate`: not sent keeps them, null removes them.
+- `EditOp::SetNodeAddress` changes a node's `device_address` with the
+  `node_address` of its registers. It is refused where another node has the
+  address, or where it can't be told whose a register is. An address that can't
+  be read is replaced on the node alone, and no register's changes.
+- `DocumentError::NoNode`: the two kinds of op above refuse a node the text
+  doesn't have, and never make it. `parse` makes up a `Slave N` node for an old
+  file, which is in the text only after `migrate`.
+- Breaking: `RenameKey` never renames a node over another, whatever
+  `error_if_exists` says. It deleted the node that was there.
+- Fix: `RenameKey` with `update_transmitter_refs` follows a node into frames
+  written as inline tables, and where its name is given in quotes. It keeps the
+  comment after each reference it rewrites.
 
 ## 0.9.0
 

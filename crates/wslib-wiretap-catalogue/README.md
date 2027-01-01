@@ -67,11 +67,12 @@ fn show(text: &str, bytes: &[u8]) -> Result<(), CatalogueError> {
   text to the current schema. The typed ops (`SetFrame`, `UpsertSignal`,
   `SetTunnel`, `SetUdsEntry` and the rest) take form values and own the keys
   they model: one left unset is removed, and one they do not model is never
-  touched. A renamed frame, signal or enum label takes `[device]`'s references
-  to it along, and a renamed CAN frame its mirrors' and copies'. An op that would
-  make one mean another frame, signal or number, or may do so, is refused: send a
-  swap of two labels as one op, swap two signal names through a temporary one,
-  and move or rename signals one at a time.
+  touched. `SetNodeAddress` moves a node and its registers to another Modbus
+  address together. A renamed frame, signal or enum label takes every device's
+  references to it along, and a renamed CAN frame its mirrors' and copies'. An
+  op that would make one mean another frame, signal or number, or may do so, is
+  refused: send a swap of two labels as one op, swap two signal names through a
+  temporary one, and move or rename signals one at a time.
 - `mirror::MirrorTracker`: does a mirrored frame still agree with its source?
   Frames go in as `wslib_wiretap_protocol::FrameKey`, as a standard and an
   extended frame can share a number.
@@ -101,21 +102,47 @@ refuse such a file.
 
 ## Driving a device
 
-A catalogue's `[device]` says which model a product is, where its readings are,
-what it can handle and the commands that drive it. Its `protocol`, `"modbus"` or
-`"can"`, says which frames it means, and can be left out where the file has
-frames of only one. `Catalogue::resolve` gives the frame and signal that a
-reading, or any other reference, means, the mux cases the signal is in and how
-often the frame comes.
+A node that is a product has a `[node.<name>.device]`. It says which model the
+product is, where its readings are, what it can handle and the commands that
+drive it. Several nodes in one file can each have one, such as an inverter and
+its meter on one Modbus line, so every call takes the node's name. A node without
+a `device` is a plain peer.
 
-A device of any kind can list meters, each a `[[ device.meter ]]`, served as
+```toml
+[meta.modbus]
+port = 502
+
+[node.meter]
+device_address = 7
+
+[node.meter.device]
+kind = "meter"
+```
+
+Below, `[…device…]` is short for the path under the node. `[meta.modbus] port`
+and `[meta.can] bitrate` and `data_bitrate` are only what the file expects. Never
+set a bus from them.
+
+A device's `protocol`, `"modbus"` or `"can"`, says which frames it means. It can
+be left out where the node has frames of only one, or has none of its own and
+the file has frames of only one. `Catalogue::resolve` gives the frame and signal
+that a reading, or any other reference, means, the mux cases the signal is in
+and how often the frame comes.
+
+Over Modbus a device uses only its own node's frames: those whose `node` names
+it, and those that name none and are read from its `device_address`. A node
+without an address has `[meta.modbus]`'s. A reference to another node's frame
+doesn't resolve, and a command that writes one is refused, so every request
+`plan` gives for a node has that node's address and no other.
+
+A device of any kind can list meters, each a `[[ …device.meter ]]`, served as
 `Device::meters`. A meter's totals are running totals, and its voltage and
 current never stand in for its power.
 
-`[device.battery]`, `[device.solar_total]` and each `[[ device.solar ]]` can
+`[…device.battery]`, `[…device.solar_total]` and each `[[ …device.solar ]]` can
 give running totals of energy. The library adds and subtracts none of them. A
 battery's `charged_from_grid` and `charged_from_solar` are inside its `charged`,
-so never add them to it. `[device.solar_total]` wins over the inputs, which add
+so never add them to it. `[…device.solar_total]` wins over the inputs, which add
 up to the device's total only where it is left out and every input has one.
 
 This version only listens to a device on CAN: it plans no command for one and
@@ -132,16 +159,17 @@ use rust_decimal::Decimal;
 use wslib_wiretap_catalogue::Catalogue;
 use wslib_wiretap_catalogue::device::{CommandName, FromName, IdentifyValue, WriteRequest};
 
-/// `code` is what the device's identify signal just read, on this connection.
-/// `ours` is the most this site allows of each amount.
+/// `node` is the one to drive. `code` is what its identify signal just read, on
+/// this connection. `ours` is the most this site allows of each amount.
 fn charge(
     catalogue: &Catalogue,
+    node: &str,
     code: i64,
     ours: &BTreeMap<FromName, Decimal>,
 ) -> Result<Vec<WriteRequest>, Box<dyn Error>> {
-    let device = catalogue.identify(&IdentifyValue::Number(code))?;
+    let device = catalogue.identify(node, &IdentifyValue::Number(code))?;
     let mut amounts = BTreeMap::new();
-    for (from, limits) in catalogue.command_limits(CommandName::Charge)? {
+    for (from, limits) in catalogue.command_limits(node, CommandName::Charge)? {
         let ours = ours.get(&from).ok_or_else(|| format!("no limit of our own for {from}"))?;
         amounts.insert(from, limits.highest.min(*ours));
     }

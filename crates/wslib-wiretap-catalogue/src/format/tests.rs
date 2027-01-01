@@ -65,7 +65,11 @@ fn a_missing_format_and_format_1_are_accepted_everywhere() {
         for (name, result) in written(&text) {
             assert!(result.is_ok(), "{name}: {result:?}");
         }
-        assert!(catalogue.command_limits(CommandName::Charge).is_ok());
+        assert!(
+            catalogue
+                .command_limits("product", CommandName::Charge)
+                .is_ok()
+        );
     }
 }
 
@@ -131,11 +135,13 @@ fn nothing_writes_text_from_an_unsupported_format() {
 fn a_device_of_an_unsupported_format_is_identified_but_not_commanded() {
     for (format, cause) in UNSUPPORTED {
         let catalogue = Catalogue::parse(&with_format(DEVICE, format)).unwrap();
-        let device = catalogue.identify(&IdentifyValue::Number(3355)).unwrap();
+        let device = catalogue
+            .identify("product", &IdentifyValue::Number(3355))
+            .unwrap();
         // One it has, and one it doesn't: the format is refused first.
         for command in [CommandName::SelfConsume, CommandName::Discharge] {
             for error in [
-                catalogue.command_limits(command).unwrap_err(),
+                catalogue.command_limits("product", command).unwrap_err(),
                 device.plan(command, &BTreeMap::new()).unwrap_err(),
             ] {
                 assert_eq!(error, PlanError::UnsupportedFormat(cause));
@@ -199,7 +205,7 @@ fn a_model_read_back_from_json_is_still_refused() {
         let served = serde_json::to_value(Catalogue::parse(&with_format(DEVICE, format)).unwrap());
         let catalogue: Catalogue = serde_json::from_value(served.unwrap()).unwrap();
         assert_eq!(
-            catalogue.command_limits(CommandName::Charge),
+            catalogue.command_limits("product", CommandName::Charge),
             Err(PlanError::UnsupportedFormat(cause))
         );
     }

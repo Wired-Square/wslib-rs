@@ -1,0 +1,94 @@
+[meta]
+name = "Inverter and its meter"
+version = 1
+default_frame = "modbus"
+
+[meta.modbus]
+device_address = 1
+port = 502
+
+[node.inverter]
+device_address = 1
+
+[node.inverter.device]
+kind = "inverter"
+make = "Example Solar"
+
+[node.inverter.device.identify]
+frame = "inverter_id"
+signal = "Type"
+
+[node.inverter.device.model.EX10]
+identify = 16
+
+[node.inverter.device.battery]
+level = { frame = "inverter_status", signal = "SoC" }
+power = { frame = "inverter_status", signal = "Power" }
+positive = "charging"
+
+[node.inverter.device.command.charge]
+step = [{ frame = "inverter_control", write = [{ signal = "Mode", value = 2 }, { signal = "Rate", from = "power" }] }]
+
+[node.inverter.device.command.self_consume]
+step = [{ frame = "inverter_control", write = [{ signal = "Mode", value = 0 }, { signal = "Rate", value = 0 }] }]
+
+[node.meter]
+device_address = 7
+
+[node.meter.device]
+kind = "meter"
+make = "Example Metering"
+
+[node.meter.device.identify]
+frame = "meter_id"
+signal = "Type"
+
+[node.meter.device.model.EM3]
+identify = 32
+
+[[node.meter.device.meter]]
+power = { frame = "meter_live", signal = "Power" }
+positive = "importing"
+
+[node.gateway]
+notes = "A peer that is described nowhere"
+
+[frame.modbus.inverter_id]
+register_number = 100
+register_type = "input"
+signals = [{ name = "Type", start_bit = 0, bit_length = 16 }]
+
+[frame.modbus.inverter_status]
+register_number = 110
+register_type = "input"
+node_address = 1
+signals = [
+  { name = "SoC", start_bit = 0, bit_length = 16, unit = "%" },
+  { name = "Power", start_bit = 16, bit_length = 16, signed = true, unit = "W", max = 10000 },
+]
+
+[frame.modbus.inverter_control]
+register_number = 200
+node = "inverter"
+signals = [
+  { name = "Mode", start_bit = 0, bit_length = 16, writable = true },
+  { name = "Rate", start_bit = 16, bit_length = 16, unit = "W", max = 10000, writable = true },
+]
+
+[frame.modbus.meter_id]
+register_number = 100
+register_type = "input"
+node_address = 7
+signals = [{ name = "Type", start_bit = 0, bit_length = 16 }]
+
+[frame.modbus.meter_live]
+register_number = 300
+register_type = "input"
+node = "meter"
+node_address = 7
+signals = [{ name = "Power", start_bit = 0, bit_length = 32, signed = true, unit = "W", max = 20000 }]
+
+[frame.modbus.meter_setup]
+register_number = 200
+node_address = 7
+signals = [{ name = "Ratio", start_bit = 0, bit_length = 16, writable = true }]

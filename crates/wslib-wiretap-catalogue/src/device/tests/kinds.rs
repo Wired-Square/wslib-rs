@@ -47,15 +47,20 @@ fn a_kind_that_is_not_known_is_a_note_and_takes_everything() {
         let notes = notes(&text);
         assert_eq!(
             fields(&notes),
-            ["device.kind", "device.command.discharge"],
+            [
+                "node.product.device.kind",
+                "node.product.device.command.discharge"
+            ],
             "{kind}"
         );
         assert!(notes[0].message.contains("Not a known kind"));
-        let device = Catalogue::parse(&text).unwrap().device.unwrap();
-        assert_eq!(device.kind.as_deref(), Some(kind));
+        assert_eq!(device(&text).kind.as_deref(), Some(kind));
     }
     let absent = hybrid(&[(KIND, "")]);
-    assert_eq!(fields(&notes(&absent)), ["device.command.discharge"]);
+    assert_eq!(
+        fields(&notes(&absent)),
+        ["node.product.device.command.discharge"]
+    );
 }
 
 #[test]
@@ -65,23 +70,23 @@ fn what_the_kind_does_not_take_is_a_note_and_no_finding() {
     assert_eq!(
         fields(&notes(&text)),
         [
-            "device.command.charge",
-            "device.command.self_consume",
-            "device.capability.rated",
-            "device.capability.max_charge",
-            "device.capability.max_discharge",
+            "node.product.device.command.charge",
+            "node.product.device.command.self_consume",
+            "node.product.device.capability.rated",
+            "node.product.device.capability.max_charge",
+            "node.product.device.capability.max_discharge",
         ]
     );
     let limited = of_kind("hv_battery").replace(
-        "[device.limits]",
-        "[device.command.limit_solar]\nstep = []\n[device.limits]",
+        "[node.product.device.limits]",
+        "[node.product.device.command.limit_solar]\nstep = []\n[node.product.device.limits]",
     );
     assert_eq!(
         fields(&notes(&limited)),
         [
-            "device.command.discharge",
-            "device.command.limit_solar",
-            "device.capability.rated",
+            "node.product.device.command.discharge",
+            "node.product.device.command.limit_solar",
+            "node.product.device.capability.rated",
         ]
     );
 }
@@ -89,10 +94,12 @@ fn what_the_kind_does_not_take_is_a_note_and_no_finding() {
 #[test]
 fn a_command_not_filled_in_yet_is_noted_only_where_the_kind_takes_it() {
     let noted = |kind: &str| {
-        let notes = notes(&format!("[device]\n{kind}[device.battery]"));
+        let notes = notes(&format!(
+            "[node.product.device]\n{kind}[node.product.device.battery]"
+        ));
         let commands = notes
             .iter()
-            .filter(|n| n.field.starts_with("device.command"));
+            .filter(|n| n.field.starts_with("node.product.device.command"));
         commands.count()
     };
     assert_eq!(noted("kind = \"meter\"\n"), 0);
@@ -104,7 +111,10 @@ fn a_command_not_filled_in_yet_is_noted_only_where_the_kind_takes_it() {
 #[test]
 fn no_kind_needs_a_meter() {
     for kind in KINDS {
-        let text = format!("[meta]\nname = \"x\"\n[device]\nkind = \"{}\"\n", kind.name);
+        let text = format!(
+            "[meta]\nname = \"x\"\n[node.product.device]\nkind = \"{}\"\n",
+            kind.name
+        );
         assert_eq!(validate(&text), []);
         assert_eq!(notes(&text), []);
     }
@@ -119,10 +129,14 @@ fn a_command_over_can_is_a_finding_whatever_the_kind_takes() {
         );
         let noted = notes(&text);
         let text = format!(
-            "{text}\n[device.command.charge]\n\
+            "{text}\n[node.product.device.command.charge]\n\
              step = [{{ frame = \"0x505\", write = [{{ signal = \"Voltage\", value = 1 }}] }}]\n"
         );
-        one_finding(&text, "device.command.charge", "not supported yet");
+        one_finding(
+            &text,
+            "node.product.device.command.charge",
+            "not supported yet",
+        );
         assert_eq!(notes(&text), noted);
     }
 }

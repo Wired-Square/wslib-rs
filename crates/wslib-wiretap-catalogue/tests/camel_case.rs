@@ -74,7 +74,7 @@ fn ops() -> Value {
             "op": "SetCanConfig",
             "config": {
                 "defaultByteOrder": "big", "defaultInterval": 100, "defaultExtended": true,
-                "defaultFd": true, "frameIdMask": "7FF",
+                "defaultFd": true, "frameIdMask": "7FF", "dataBitrate": 2000000,
                 "fields": { "src": { "startByte": 1, "byteOrder": "little" } }
             }
         },
@@ -95,17 +95,19 @@ fn ops() -> Value {
                 "defaultByteOrder": "big", "defaultWordOrder": "little"
             }
         },
-        { "op": "SetDeviceCan", "can": { "bitrate": 500000, "dataBitrate": 2000000 } },
         {
-            "op": "SetDeviceBattery",
+            "op": "SetDeviceBattery", "node": "a",
             "battery": {
                 "chargedFromGrid": { "frame": "e", "signal": "G" },
                 "chargedFromSolar": { "frame": "e", "signal": "S" }
             }
         },
-        { "op": "SetDeviceModel", "name": "B", "renameFrom": "A", "model": { "identify": 1 } },
-        { "op": "SetDeviceCommand", "name": "charge", "renameFrom": "discharge" },
-        { "op": "SetDeviceLimits", "limits": { "writesPerRegisterPerDay": 30 } }
+        {
+            "op": "SetDeviceModel", "node": "a", "name": "B", "renameFrom": "A",
+            "model": { "identify": 1 }
+        },
+        { "op": "SetDeviceCommand", "node": "a", "name": "charge", "renameFrom": "discharge" },
+        { "op": "SetDeviceLimits", "node": "a", "limits": { "writesPerRegisterPerDay": 30 } }
     ])
 }
 

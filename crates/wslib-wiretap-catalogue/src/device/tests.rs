@@ -11,9 +11,18 @@ use crate::model::{Catalogue, Frame, LimitKey, Protocol, ValidationError};
 mod energy;
 mod kinds;
 mod meters;
+mod nodes;
 mod transports;
 
 const HYBRID: &str = include_str!("tests/hybrid_inverter.toml");
+/// The node whose device these files describe.
+const NODE: &str = "product";
+
+#[track_caller]
+fn device(text: &str) -> Device {
+    let product = Catalogue::parse(text).unwrap();
+    product.product(NODE).unwrap().device.clone()
+}
 
 #[track_caller]
 fn capitalised(findings: Vec<ValidationError>) -> Vec<ValidationError> {
@@ -65,13 +74,13 @@ fn small(signals: &str, writes: &str) -> String {
         r#"
 [meta]
 name = "x"
-[device]
+[node.product.device]
 identify = {{ frame = "id", signal = "Code" }}
-[device.model.A]
+[node.product.device.model.A]
 identify = 1
-[device.command.self_consume]
+[node.product.device.command.self_consume]
 step = [{{ frame = "out", write = [{writes}] }}]
-[device.command.charge]
+[node.product.device.command.charge]
 step = [{{ frame = "out", write = [{writes}] }}]
 [frame.modbus.id]
 register_number = 1
@@ -94,7 +103,7 @@ fn reference(frame: &str, signal: &str) -> SignalRef {
 fn identified(text: &str, read: i64) -> IdentifiedDevice {
     Catalogue::parse(text)
         .unwrap()
-        .identify(&IdentifyValue::Number(read))
+        .identify(NODE, &IdentifyValue::Number(read))
         .unwrap()
 }
 
@@ -148,16 +157,11 @@ const CHARGE: &[(FromName, Decimal)] = &[
 mod parse {
     use super::*;
 
-    fn device(text: &str) -> Device {
-        Catalogue::parse(text).unwrap().device.unwrap()
-    }
-
     #[test]
     fn every_part_of_the_section_is_read() {
         let device = device(HYBRID);
         assert_eq!(device.kind.as_deref(), Some("inverter"));
         assert_eq!(device.make.as_deref(), Some("Sungrow"));
-        assert_eq!(device.modbus, Some(DeviceModbus { port: Some(502) }));
         assert_eq!(
             device.identify,
             Some(reference("device_info", "Device_Type_Code"))
@@ -204,12 +208,12 @@ mod parse {
                 "",
             ),
             (
-                "[device.capability]",
-                "[device.battery.level]\nframe = \"battery_status\"\nsignal = \"Battery_SoC\"\n[device.capability]",
+                "[node.product.device.capability]",
+                "[node.product.device.battery.level]\nframe = \"battery_status\"\nsignal = \"Battery_SoC\"\n[node.product.device.capability]",
             ),
             (
                 "write = [ { signal = \"EMS_Mode\", value = \"Self-Consume\" } ]",
-                "[[ device.command.self_consume.step.write ]]\nsignal = \"EMS_Mode\"\nvalue = \"Self-Consume\"",
+                "[[ node.product.device.command.self_consume.step.write ]]\nsignal = \"EMS_Mode\"\nvalue = \"Self-Consume\"",
             ),
         ]);
         assert_eq!(device(&sub_tables), device(HYBRID));
@@ -217,7 +221,7 @@ mod parse {
 
     #[test]
     fn a_solar_input_is_read_for_each_table() {
-        let input = "[[ device.solar ]]\npower = { frame = \"a\", signal = \"b\" }\n";
+        let input = "[[ node.product.device.solar ]]\npower = { frame = \"a\", signal = \"b\" }\n";
         let device = device(&format!("{input}{input}"));
         assert_eq!(device.solar.len(), 2);
     }
@@ -232,7 +236,7 @@ mod parse {
             .unwrap(),
         )
         .unwrap();
-        assert!(json.get("device").is_none());
+        assert!(json["nodes"][0].get("device").is_none());
         let signal = &json["frames"][0]["signals"][0];
         assert_eq!((&signal["min"], &signal["max"]), (&1.0.into(), &2.0.into()));
         assert!(signal.get("writable").is_none());
@@ -249,45 +253,49 @@ mod parse {
     fn a_malformed_part_loses_neither_the_frames_nor_the_other_parts() {
         let whole = Catalogue::parse(HYBRID).unwrap();
         for (from, to, lost) in [
-            ("kind = \"inverter\"", "kind = 1", "device.kind"),
-            ("port = 502", "port = 70000", "device.modbus.port"),
+            (
+                "kind = \"inverter\"",
+                "kind = 1",
+                "node.product.device.kind",
+            ),
+            ("port = 502", "port = 70000", "meta.modbus.port"),
             (
                 "identify = 3355",
                 "identify = [1]",
-                "device.model.SH10RS.identify",
+                "node.product.device.model.SH10RS.identify",
             ),
             (
                 "positive = \"discharging\"",
                 "positive = \"up\"",
-                "device.battery.positive",
+                "node.product.device.battery.positive",
             ),
             (
                 "max_charge    = 10000",
                 "max_charge = \"lots\"",
-                "device.capability.max_charge",
+                "node.product.device.capability.max_charge",
             ),
             (
                 "writes_per_register_per_day = 30",
                 "writes_per_register_per_day = 0",
-                "device.limits.writes_per_register_per_day",
+                "node.product.device.limits.writes_per_register_per_day",
             ),
         ] {
             let text = hybrid(&[(from, to)]);
             let catalogue = Catalogue::parse(&text).unwrap();
             assert_eq!(catalogue.frames, whole.frames, "{to}");
-            assert_eq!(
-                catalogue.device.unwrap().commands,
-                whole.device.as_ref().unwrap().commands,
-                "{to}"
-            );
+            assert_eq!(device(&text).commands, device(HYBRID).commands, "{to}");
             assert!(fields(&validate(&text)).contains(&lost), "{to}");
         }
-        one_finding("device = 1\n[meta]\nname = \"x\"", "device", "table");
+        one_finding(
+            "node.product.device = 1\n[meta]\nname = \"x\"",
+            "node.product.device",
+            "table",
+        );
     }
 
     #[test]
     fn a_malformed_step_keeps_the_index_of_the_steps_after_it() {
-        let text = "[device.command.charge]\nstep = [1, { frame = \"a\", write = [2, { signal = \"b\" }] }]";
+        let text = "[node.product.device.command.charge]\nstep = [1, { frame = \"a\", write = [2, { signal = \"b\" }] }]";
         let steps = &device(text).commands["charge"].steps;
         assert_eq!(steps[1].frame.as_deref(), Some("a"));
         assert_eq!(steps[1].writes[1].signal.as_deref(), Some("b"));
@@ -296,7 +304,8 @@ mod parse {
     #[test]
     fn a_write_half_filled_in_is_kept_as_written() {
         let writes = |write: &str| {
-            let text = format!("[device.command.charge]\nstep = [{{ write = [{write}] }}]");
+            let text =
+                format!("[node.product.device.command.charge]\nstep = [{{ write = [{write}] }}]");
             device(&text).commands["charge"].steps[0].writes[0].clone()
         };
         let both = writes("{ signal = \"a\", value = 1, from = \"power\" }");
@@ -424,7 +433,7 @@ mod names {
 mod findings {
     use super::*;
 
-    const POWER: &str = "device.command.charge.step[0].write[2]";
+    const POWER: &str = "node.product.device.command.charge.step[0].write[2]";
     const LIMITS: &str = "frame.modbus.battery_power_limits";
     const POWER_SIGNAL: &str = "frame.modbus.ems_control.signal[2]";
 
@@ -438,7 +447,7 @@ mod findings {
     fn a_reference_to_nothing() {
         one_finding(
             &hybrid(&[("signal = \"Battery_SoC\" }", "signal = \"Battery_Soc\" }")]),
-            "device.battery.level.signal",
+            "node.product.device.battery.level.signal",
             "no signal 'Battery_Soc'",
         );
         one_finding(
@@ -446,12 +455,12 @@ mod findings {
                 "rated         = { frame = \"device_info\"",
                 "rated = { frame = \"info\"",
             )]),
-            "device.capability.rated.frame",
+            "node.product.device.capability.rated.frame",
             "no [frame.modbus.info]",
         );
         one_finding(
             &hybrid(&[("frame = \"battery_power_limits\"", "frame = \"limits\"")]),
-            "device.command.charge.step[1].frame",
+            "node.product.device.command.charge.step[1].frame",
             "no [frame.modbus.limits]",
         );
         one_finding(
@@ -463,7 +472,7 @@ mod findings {
                 ),
             ])
             .replace("\"battery_status\", }", "\"battery_status\" }"),
-            "device.battery.level",
+            "node.product.device.battery.level",
             "a frame and a signal",
         );
     }
@@ -486,7 +495,7 @@ mod findings {
                  [frame.modbus.device_info]",
             ),
         ]);
-        one_finding(&text, "device.battery.level.frame", "0x100");
+        one_finding(&text, "node.product.device.battery.level.frame", "0x100");
     }
 
     #[test]
@@ -528,7 +537,7 @@ mod findings {
     fn an_enum_name_the_signal_does_not_have() {
         one_finding(
             &hybrid(&[("value = \"Forced\"", "value = \"forced\"")]),
-            "device.command.charge.step[0].write[0].value",
+            "node.product.device.command.charge.step[0].write[0].value",
             "No value is named 'forced'",
         );
     }
@@ -537,7 +546,7 @@ mod findings {
     fn an_enum_name_the_signal_has_twice() {
         one_finding(
             &hybrid(&[("2 = \"Forced\"", "2 = \"Forced\"\n3 = \"Forced\"")]),
-            "device.command.charge.step[0].write[0].value",
+            "node.product.device.command.charge.step[0].write[0].value",
             "More than one value is named 'Forced'",
         );
     }
@@ -546,7 +555,7 @@ mod findings {
     fn a_number_the_signal_can_not_hold() {
         one_finding(
             &hybrid(&[("value = \"Forced\"", "value = 9")]),
-            "device.command.charge.step[0].write[0].value",
+            "node.product.device.command.charge.step[0].write[0].value",
             "The signal can't hold 9",
         );
         one_finding(
@@ -590,7 +599,7 @@ mod findings {
     #[test]
     fn a_fixed_value_off_its_step_or_outside_min_and_max() {
         let charge = |value: &str| hybrid(&[("from = \"max_charge_power\"", value)]);
-        let field = "device.command.charge.step[1].write[0].value";
+        let field = "node.product.device.command.charge.step[1].write[0].value";
         one_finding(&charge("value = 55"), field, "step doesn't allow 55");
         one_finding(&charge("value = 40"), field, "max don't allow 40");
         one_finding(&charge("value = 10010"), field, "max don't allow 10010");
@@ -603,7 +612,7 @@ mod findings {
                 "voltage = { frame = \"battery_status\", signal = \"Battery_Voltage\" }\n",
                 "",
             ),
-            "device.battery.level.signal",
+            "node.product.device.battery.level.signal",
             "more than one signal 'Battery_SoC'",
         );
     }
@@ -629,8 +638,8 @@ mod findings {
         assert_eq!(
             fields(&findings),
             [
-                "device.command.charge.step[0]",
-                "device.command.self_consume.step[0]"
+                "node.product.device.command.charge.step[0]",
+                "node.product.device.command.self_consume.step[0]"
             ]
         );
         assert!(findings[0].message.contains("124 registers"));
@@ -676,7 +685,7 @@ mod findings {
         let reference = "max_charge = { frame = \"battery_power_limits\", signal = \"Battery_Max_Charge_Power\" }";
         one_finding(
             &hybrid(&[("max_charge    = 10000", reference)]),
-            "device.capability.max_charge",
+            "node.product.device.capability.max_charge",
             "A command writes this register",
         );
     }
@@ -702,7 +711,7 @@ mod findings {
         for number in [33045, 33046, 33047] {
             one_finding(
                 &with_frame(number, "holding", ""),
-                "device.capability.max_charge",
+                "node.product.device.capability.max_charge",
                 "A command writes this register",
             );
         }
@@ -710,10 +719,14 @@ mod findings {
             with_frame(33044, "holding", ""),
             with_frame(33048, "holding", ""),
             with_frame(33046, "input", ""),
-            with_frame(33046, "holding", "node_address = 2"),
         ] {
             assert!(validate(&clear).is_empty());
         }
+        one_finding(
+            &with_frame(33046, "holding", "node_address = 2"),
+            "node.product.device.capability.max_charge.frame",
+            "is read from device address 2, and node 'product' has 1",
+        );
     }
 
     #[test]
@@ -730,14 +743,14 @@ mod findings {
     #[test]
     fn a_capability_given_as_a_number_where_there_are_two_models() {
         let text = hybrid(&[(
-            "[device.battery]",
-            "[device.model.SH5RS]\nidentify = 3354\n[device.battery]",
+            "[node.product.device.battery]",
+            "[node.product.device.model.SH5RS]\nidentify = 3354\n[node.product.device.battery]",
         )]);
         assert_eq!(
             fields(&validate(&text)),
             [
-                "device.capability.max_charge",
-                "device.capability.max_discharge"
+                "node.product.device.capability.max_charge",
+                "node.product.device.capability.max_discharge"
             ]
         );
     }
@@ -749,7 +762,7 @@ mod findings {
                 "  { signal = \"Forced_Charge_Discharge_Cmd\", value = \"Charge\" },\n",
                 "",
             )]),
-            "device.command.charge.step[0]",
+            "node.product.device.command.charge.step[0]",
             "nothing writes register 13050",
         );
     }
@@ -764,8 +777,8 @@ mod findings {
         assert_eq!(
             fields(&findings),
             [
-                "device.command.charge.step[0]",
-                "device.command.self_consume.step[0]"
+                "node.product.device.command.charge.step[0]",
+                "node.product.device.command.self_consume.step[0]"
             ]
         );
         assert!(findings[0].message.contains("part of register 100"));
@@ -778,7 +791,7 @@ mod findings {
                 "start_bit = 32\nbit_length = 16\nunit = \"W\"",
                 "start_bit = 16\nbit_length = 16\nunit = \"W\"",
             )]),
-            "device.command.charge.step[0]",
+            "node.product.device.command.charge.step[0]",
             "the same bits of register 13050",
         );
     }
@@ -788,12 +801,12 @@ mod findings {
         one_finding(
             &hybrid(&[
                 (
-                    "[device.battery]",
-                    "[device.model.SH10RS-V2]\nidentify = 3355\n[device.battery]",
+                    "[node.product.device.battery]",
+                    "[node.product.device.model.SH10RS-V2]\nidentify = 3355\n[node.product.device.battery]",
                 ),
                 ("max_charge    = 10000\nmax_discharge = 10000", ""),
             ]),
-            "device.model.SH10RS-V2.identify",
+            "node.product.device.model.SH10RS-V2.identify",
             "Model 'SH10RS' has the same",
         );
     }
@@ -834,12 +847,12 @@ mod findings {
     fn positive_missing_or_on_an_unsigned_signal() {
         one_finding(
             &hybrid(&[("positive = \"discharging\"\n", "")]),
-            "device.battery.positive",
+            "node.product.device.battery.positive",
             "Needed",
         );
         one_finding(
             &hybrid(&[("signed = true\n", "")]),
-            "device.battery.current",
+            "node.product.device.battery.current",
             "signed",
         );
     }
@@ -847,16 +860,16 @@ mod findings {
     #[test]
     fn a_solar_input_needs_no_direction() {
         let text = hybrid(&[(
-            "[device.capability]",
-            "[[ device.solar ]]\npower = { frame = \"device_info\", signal = \"Inverter_Rated_Output\" }\n[device.capability]",
+            "[node.product.device.capability]",
+            "[[ node.product.device.solar ]]\npower = { frame = \"device_info\", signal = \"Inverter_Rated_Output\" }\n[node.product.device.capability]",
         )]);
         assert!(validate(&text).is_empty());
         one_finding(
             &text.replace(
-                "[[ device.solar ]]\npower = { frame = \"device_info\"",
-                "[[ device.solar ]]\npower = { frame = \"pv\"",
+                "[[ node.product.device.solar ]]\npower = { frame = \"device_info\"",
+                "[[ node.product.device.solar ]]\npower = { frame = \"pv\"",
             ),
-            "device.solar[0].power.frame",
+            "node.product.device.solar[0].power.frame",
             "no [frame.modbus.pv]",
         );
     }
@@ -865,10 +878,10 @@ mod findings {
     fn positive_on_a_solar_input() {
         one_finding(
             &hybrid(&[(
-                "[device.capability]",
-                "[[ device.solar ]]\npositive = \"charging\"\n[device.capability]",
+                "[node.product.device.capability]",
+                "[[ node.product.device.solar ]]\npositive = \"charging\"\n[node.product.device.capability]",
             )]),
-            "device.solar[0].positive",
+            "node.product.device.solar[0].positive",
             "Only for the battery",
         );
     }
@@ -877,7 +890,7 @@ mod findings {
     fn a_capability_name_that_is_not_known() {
         one_finding(
             &hybrid(&[("max_charge    =", "max_chrage =")]),
-            "device.capability.max_chrage",
+            "node.product.device.capability.max_chrage",
             "Not a known capability",
         );
     }
@@ -898,7 +911,7 @@ mod findings {
         assert!(matches!(
             Catalogue::parse(&signed(-10000))
                 .unwrap()
-                .command_limits(CommandName::Charge),
+                .command_limits(NODE,CommandName::Charge),
             Err(PlanError::Step {
                 source: StepError::Write(refused),
                 ..
@@ -910,10 +923,10 @@ mod findings {
     fn a_command_with_no_steps() {
         one_finding(
             &hybrid(&[(
-                "[device.limits]",
-                "[device.command.discharge]\n[device.limits]",
+                "[node.product.device.limits]",
+                "[node.product.device.command.discharge]\n[node.product.device.limits]",
             )]),
-            "device.command.discharge.step",
+            "node.product.device.command.discharge.step",
             "needs a step",
         );
     }
@@ -921,9 +934,9 @@ mod findings {
     fn limit_output(writes: &str, unit: &str) -> String {
         hybrid(&[
             (
-                "[device.limits]",
+                "[node.product.device.limits]",
                 &format!(
-                    "[[ device.command.limit_output.step ]]\nframe = \"output\"\nwrite = [{writes}]\n[device.limits]"
+                    "[[ node.product.device.command.limit_output.step ]]\nframe = \"output\"\nwrite = [{writes}]\n[node.product.device.limits]"
                 ),
             ),
             (
@@ -955,7 +968,7 @@ mod findings {
         let writes = format!("{PERCENT}, {{ signal = \"Watts\", from = \"max_output_power\" }}");
         one_finding(
             &limit_output(&writes, "unit = \"%\", max = 100"),
-            "device.command.limit_output",
+            "node.product.device.command.limit_output",
             "not both",
         );
     }
@@ -1006,7 +1019,7 @@ mod findings {
         let both = byte_order("byte_order = \"little\"\ndefault_byte_order = \"big\"");
         assert!(validate(&both).is_empty());
         let no_commands =
-            "[meta]\nname = \"x\"\n[meta.modbus]\nbyte_order = \"little\"\n[device]\n";
+            "[meta]\nname = \"x\"\n[meta.modbus]\nbyte_order = \"little\"\n[node.product.device]\n";
         assert!(validate(no_commands).is_empty());
     }
 
@@ -1024,7 +1037,7 @@ mod findings {
             let findings = validate(&text(keys));
             findings
                 .into_iter()
-                .filter(|f| f.field != "device.command.self_consume")
+                .filter(|f| f.field != "node.product.device.command.self_consume")
                 .map(|f| f.field)
                 .collect::<Vec<_>>()
         };
@@ -1042,14 +1055,22 @@ mod findings {
 
     #[test]
     fn two_models_with_one_identify_value_whether_or_not_the_signal_is_found() {
-        let models = "[meta]\nname = \"x\"\n[device.model.A]\nidentify = \"1\"\n\
-                      [device.model.B]\nidentify = 1\n[device.model.C]\nidentify = 1\n";
-        one_finding(models, "device.model.C.identify", "Model 'B' has the same");
-        let dangling =
-            format!("{models}[device.identify]\nframe = \"a\"\nsignal = \"b\"\n[frame.modbus.1]\n");
+        let models = "[meta]\nname = \"x\"\n[node.product.device.model.A]\nidentify = \"1\"\n\
+                      [node.product.device.model.B]\nidentify = 1\n[node.product.device.model.C]\nidentify = 1\n";
+        one_finding(
+            models,
+            "node.product.device.model.C.identify",
+            "Model 'B' has the same",
+        );
+        let dangling = format!(
+            "{models}[node.product.device.identify]\nframe = \"a\"\nsignal = \"b\"\n[frame.modbus.1]\n"
+        );
         assert_eq!(
             fields(&validate(&dangling)),
-            ["device.identify.frame", "device.model.C.identify"]
+            [
+                "node.product.device.identify.frame",
+                "node.product.device.model.C.identify"
+            ]
         );
     }
 
@@ -1065,7 +1086,7 @@ mod findings {
         assert_eq!(
             Catalogue::parse(&text)
                 .unwrap()
-                .command_limits(CommandName::LimitOutput)
+                .command_limits(NODE, CommandName::LimitOutput)
                 .unwrap_err(),
             refused
         );
@@ -1079,10 +1100,13 @@ mod findings {
     fn a_model_with_no_identify_value() {
         one_finding(
             &hybrid(&[
-                ("[device.battery]", "[device.model.Other]\n[device.battery]"),
+                (
+                    "[node.product.device.battery]",
+                    "[node.product.device.model.Other]\n[node.product.device.battery]",
+                ),
                 ("max_charge    = 10000\nmax_discharge = 10000", ""),
             ]),
-            "device.model.Other.identify",
+            "node.product.device.model.Other.identify",
             "needs an identify value",
         );
     }
@@ -1091,16 +1115,19 @@ mod findings {
     fn commands_with_no_usable_identify() {
         one_finding(
             &hybrid(&[(
-                "[device.identify]\nframe = \"device_info\"\nsignal = \"Device_Type_Code\"",
+                "[node.product.device.identify]\nframe = \"device_info\"\nsignal = \"Device_Type_Code\"",
                 "",
             )]),
-            "device.identify",
+            "node.product.device.identify",
             "Commands need an identify signal",
         );
         let text = hybrid(&[("identify = 3355", "identify = 70000")]);
         assert_eq!(
             fields(&validate(&text)),
-            ["device.model.SH10RS.identify", "device.identify"]
+            [
+                "node.product.device.model.SH10RS.identify",
+                "node.product.device.identify"
+            ]
         );
     }
 
@@ -1120,7 +1147,7 @@ mod findings {
     fn a_battery_command_without_self_consume() {
         one_finding(
             &hybrid(&[]).replace("self_consume", "charge_only"),
-            "device.command.self_consume",
+            "node.product.device.command.self_consume",
             "way back to normal",
         );
     }
@@ -1128,8 +1155,10 @@ mod findings {
     #[test]
     fn a_de_rating_needs_no_self_consume() {
         let text = limit_output(PERCENT, "unit = \"%\", max = 100");
-        let start = text.find("[device.command.charge]").unwrap();
-        let end = text.find("[[ device.command.limit_output.step ]]").unwrap();
+        let start = text.find("[node.product.device.command.charge]").unwrap();
+        let end = text
+            .find("[[ node.product.device.command.limit_output.step ]]")
+            .unwrap();
         assert!(validate(&format!("{}{}", &text[..start], &text[end..])).is_empty());
     }
 
@@ -1144,14 +1173,14 @@ mod findings {
         assert_eq!(
             fields(&findings),
             [
-                "device.command.charge.step[0].write[1].from",
-                "device.command.self_consume.step[0].write[1].from"
+                "node.product.device.command.charge.step[0].write[1].from",
+                "node.product.device.command.self_consume.step[0].write[1].from"
             ]
         );
         assert_eq!(
             Catalogue::parse(&text)
                 .unwrap()
-                .command_limits(CommandName::Charge),
+                .command_limits(NODE, CommandName::Charge),
             Err(PlanError::NoCommonRange {
                 command: CommandName::Charge,
                 from: FromName::MaxChargePower
@@ -1182,8 +1211,8 @@ mod findings {
         assert_eq!(
             fields(&validate(&text)),
             [
-                "device.command.charge.step[0].write[0].signal",
-                "device.command.self_consume.step[0].write[0].signal"
+                "node.product.device.command.charge.step[0].write[0].signal",
+                "node.product.device.command.self_consume.step[0].write[0].signal"
             ]
         );
         assert!(matches!(
@@ -1199,11 +1228,11 @@ mod findings {
             r#"{ name = "Code", start_bit = 0, bit_length = 16 }"#,
             r#"{ name = "Code", start_bit = 0, bit_length = 16 }, { name = "Code", start_bit = 16, bit_length = 16 }"#,
         );
-        assert!(fields(&validate(&text)).contains(&"device.identify.signal"));
+        assert!(fields(&validate(&text)).contains(&"node.product.device.identify.signal"));
         assert!(matches!(
             Catalogue::parse(&text)
                 .unwrap()
-                .identify(&IdentifyValue::Number(1)),
+                .identify(NODE, &IdentifyValue::Number(1)),
             Err(IdentifyError::Reference(ReferenceError::Repeated { .. }))
         ));
     }
@@ -1217,8 +1246,8 @@ mod findings {
         assert_eq!(
             fields(&validate(&text)),
             [
-                "device.command.charge.step[0].write[0].value",
-                "device.command.self_consume.step[0].write[0].value"
+                "node.product.device.command.charge.step[0].write[0].value",
+                "node.product.device.command.self_consume.step[0].write[0].value"
             ]
         );
         assert_eq!(
@@ -1237,7 +1266,7 @@ mod findings {
         );
         one_finding(
             &text,
-            "device.model.A.identify",
+            "node.product.device.model.A.identify",
             "More than one value is named 'Small'",
         );
         let catalogue = Catalogue::parse(&text).unwrap();
@@ -1247,15 +1276,15 @@ mod findings {
             IdentifyValue::Text("Small".into()),
         ] {
             assert_eq!(
-                catalogue.identify(&read),
+                catalogue.identify(NODE, &read),
                 Err(IdentifyError::AmbiguousLabel("Small".into()))
             );
         }
         let by_number =
             Catalogue::parse(&text.replace("identify = \"Small\"", "identify = 1")).unwrap();
-        assert!(by_number.identify(&IdentifyValue::Number(1)).is_ok());
+        assert!(by_number.identify(NODE, &IdentifyValue::Number(1)).is_ok());
         assert_eq!(
-            by_number.identify(&IdentifyValue::Text("Small".into())),
+            by_number.identify(NODE, &IdentifyValue::Text("Small".into())),
             Err(IdentifyError::AmbiguousLabel("Small".into()))
         );
     }
@@ -1273,33 +1302,36 @@ mod findings {
 
     #[test]
     fn a_step_to_device_address_0() {
-        one_finding(
-            &hybrid(&[(
-                "register_number = 13049",
-                "register_number = 13049\nnode_address = 0",
-            )])
-            .replace(
-                "frame = \"ems_control\"\nwrite = [ { signal = \"EMS_Mode\", value = \"Self-Consume\" } ]\n",
-                "frame = \"battery_power_limits\"\nwrite = [ { signal = \"Battery_Max_Charge_Power\", value = 10000 } ]\n",
-            ),
-            "device.command.charge.step[0].frame",
-            "address 0",
-        );
         let everywhere = hybrid(&[("device_address = 1", "device_address = 0")]);
+        let findings = validate(&everywhere);
         assert_eq!(
-            fields(&validate(&everywhere)),
+            fields(&findings),
             [
-                "device.command.charge.step[0].frame",
-                "device.command.charge.step[1].frame",
-                "device.command.self_consume.step[0].frame",
-                "device.command.self_consume.step[1].frame",
+                "node.product.device.command.charge.step[0].frame",
+                "node.product.device.command.charge.step[1].frame",
+                "node.product.device.command.self_consume.step[0].frame",
+                "node.product.device.command.self_consume.step[1].frame",
             ]
         );
-        let only_read = hybrid(&[(
-            "register_number = 13019",
-            "register_number = 13019\nnode_address = 0",
-        )]);
+        assert!(findings[0].message.contains("address 0"));
+        let start = everywhere.find("[node.product.device.command.charge]");
+        let end = everywhere.find("[node.product.device.limits]").unwrap();
+        let only_read = format!("{}{}", &everywhere[..start.unwrap()], &everywhere[end..]);
         assert!(validate(&only_read).is_empty());
+
+        let one_step = hybrid(&[(
+            "register_number = 33046",
+            "register_number = 33046\nnode_address = 0",
+        )]);
+        let findings = validate(&one_step);
+        assert_eq!(
+            fields(&findings),
+            [
+                "node.product.device.command.charge.step[1].frame",
+                "node.product.device.command.self_consume.step[1].frame",
+            ]
+        );
+        assert!(findings[0].message.contains("device address 0"));
     }
 }
 
@@ -1309,24 +1341,21 @@ mod noted {
     #[test]
     fn a_reserved_device_address_once_for_each_frame_a_command_writes() {
         let noted = |address: u8| {
-            let text = hybrid(&[
-                (
-                    "register_number = 13049",
-                    &format!("register_number = 13049\nnode_address = {address}"),
-                ),
-                (
-                    "register_number = 13019",
-                    &format!("register_number = 13019\nnode_address = {address}"),
-                ),
-            ]);
+            let text = hybrid(&[("device_address = 1", &format!("device_address = {address}"))]);
             assert!(validate(&text).is_empty());
             let mut notes = notes(&text);
-            notes.retain(|n| n.field != "device.command.discharge");
+            notes.retain(|n| n.field != "node.product.device.command.discharge");
             notes
         };
         for reserved in [248, 255] {
             let notes = noted(reserved);
-            assert_eq!(fields(&notes), ["frame.modbus.ems_control"]);
+            assert_eq!(
+                fields(&notes),
+                [
+                    "frame.modbus.battery_power_limits",
+                    "frame.modbus.ems_control"
+                ]
+            );
             assert!(notes[0].message.contains(&reserved.to_string()));
         }
         assert!(noted(247).is_empty());
@@ -1334,29 +1363,31 @@ mod noted {
 
     #[test]
     fn a_reading_or_command_not_filled_in_yet() {
-        assert_eq!(fields(&notes(HYBRID)), ["device.command.discharge"]);
-        let text =
-            "[device.battery]\n[[ device.solar ]]\nvoltage = { frame = \"a\", signal = \"b\" }";
+        assert_eq!(
+            fields(&notes(HYBRID)),
+            ["node.product.device.command.discharge"]
+        );
+        let text = "[node.product.device.battery]\n[[ node.product.device.solar ]]\nvoltage = { frame = \"a\", signal = \"b\" }";
         assert_eq!(
             fields(&notes(text)),
             [
-                "device.battery.level",
-                "device.battery.power",
-                "device.solar[0].power",
-                "device.command.charge",
-                "device.command.discharge",
-                "device.command.self_consume",
-                "device.battery.charged",
-                "device.battery.discharged",
-                "device.solar_total.generated",
+                "node.product.device.battery.level",
+                "node.product.device.battery.power",
+                "node.product.device.solar[0].power",
+                "node.product.device.command.charge",
+                "node.product.device.command.discharge",
+                "node.product.device.command.self_consume",
+                "node.product.device.battery.charged",
+                "node.product.device.battery.discharged",
+                "node.product.device.solar_total.generated",
             ]
         );
     }
 
     #[test]
     fn a_name_that_is_not_a_known_command() {
-        let notes = notes("[device.command.boost]\nstep = []");
-        assert_eq!(fields(&notes), ["device.command.boost"]);
+        let notes = notes("[node.product.device.command.boost]\nstep = []");
+        assert_eq!(fields(&notes), ["node.product.device.command.boost"]);
         assert!(notes[0].message.contains("Not a known command"));
     }
 
@@ -1384,7 +1415,10 @@ mod noted {
         let notes = notes(&text);
         assert_eq!(
             fields(&notes),
-            ["device.command.discharge", "device.capability.max_export"]
+            [
+                "node.product.device.command.discharge",
+                "node.product.device.capability.max_export"
+            ]
         );
         assert!(notes[1].message.contains("may be a setting"));
     }
@@ -1397,7 +1431,7 @@ mod noted {
         );
         assert!(validate(&text).is_empty());
         let notes = notes(&text);
-        assert_eq!(notes[1].field, "device.capability.max_export");
+        assert_eq!(notes[1].field, "node.product.device.capability.max_export");
         assert!(notes[1].message.contains("no max"));
     }
 
@@ -1413,10 +1447,12 @@ mod identify {
     fn models(signal: &str, models: &[(&str, &str)]) -> Catalogue {
         let models: String = models
             .iter()
-            .map(|(name, value)| format!("[device.model.{name}]\nidentify = {value}\n"))
+            .map(|(name, value)| {
+                format!("[node.product.device.model.{name}]\nidentify = {value}\n")
+            })
             .collect();
         Catalogue::parse(&format!(
-            "[device]\nidentify = {{ frame = \"id\", signal = \"Code\" }}\n{models}\
+            "[node.product.device]\nidentify = {{ frame = \"id\", signal = \"Code\" }}\n{models}\
              [frame.modbus.id]\nregister_number = 1\n\
              signals = [{{ name = \"Code\", start_bit = 0, {signal} }}]"
         ))
@@ -1424,7 +1460,9 @@ mod identify {
     }
 
     fn model(catalogue: &Catalogue, read: IdentifyValue) -> Result<String, IdentifyError> {
-        catalogue.identify(&read).map(|d| d.model().to_string())
+        catalogue
+            .identify(NODE, &read)
+            .map(|d| d.model().to_string())
     }
 
     #[test]
@@ -1487,16 +1525,18 @@ mod identify {
 
     #[test]
     fn a_file_that_does_not_say_how_identifies_nothing() {
-        let catalogue = Catalogue::parse("[device.model.A]\nidentify = 1").unwrap();
+        let catalogue = Catalogue::parse("[node.product.device.model.A]\nidentify = 1").unwrap();
         assert_eq!(
             model(&catalogue, IdentifyValue::Number(1)),
             Err(IdentifyError::NotDeclared)
         );
         let dangling = Catalogue::parse(
-            "[device]\nprotocol = \"modbus\"\nidentify = { frame = \"a\", signal = \"b\" }\n[device.model.A]\nidentify = 1",
+            "[node.product.device]\nprotocol = \"modbus\"\nidentify = { frame = \"a\", signal = \"b\" }\n[node.product.device.model.A]\nidentify = 1",
         )
         .unwrap();
-        let error = dangling.identify(&IdentifyValue::Number(1)).unwrap_err();
+        let error = dangling
+            .identify(NODE, &IdentifyValue::Number(1))
+            .unwrap_err();
         assert_eq!(
             error.source().unwrap().to_string(),
             "there is no [frame.modbus.a]"
@@ -1518,7 +1558,7 @@ mod limits {
     fn of(signals: &str, writes: &str) -> BTreeMap<FromName, AmountLimits> {
         Catalogue::parse(&small(signals, writes))
             .unwrap()
-            .command_limits(CommandName::Charge)
+            .command_limits(NODE, CommandName::Charge)
             .unwrap()
     }
 
@@ -1528,7 +1568,7 @@ mod limits {
     fn a_command_lists_every_amount_it_needs() {
         let limits = Catalogue::parse(HYBRID)
             .unwrap()
-            .command_limits(CommandName::Charge)
+            .command_limits(NODE, CommandName::Charge)
             .unwrap();
         assert_eq!(
             limits,
@@ -1580,7 +1620,7 @@ mod limits {
     /// gives in watts when its register holds `raw`.
     fn rated(text: &str, raw: u16) -> Option<Decimal> {
         let catalogue = Catalogue::parse(text).unwrap();
-        let capability = catalogue.capability(CapabilityName::Rated).unwrap();
+        let capability = catalogue.capability(NODE, CapabilityName::Rated).unwrap();
         let Some(Capability::Signal(source)) = &capability else {
             panic!("{capability:?}");
         };
@@ -1620,7 +1660,7 @@ mod limits {
     #[test]
     fn a_reading_that_failed_is_not_a_capability() {
         let catalogue = Catalogue::parse(HYBRID).unwrap();
-        let rated = catalogue.capability(CapabilityName::Rated).unwrap();
+        let rated = catalogue.capability(NODE, CapabilityName::Rated).unwrap();
         let rated = rated.unwrap();
         for failed in [None, Some(f64::NAN), Some(f64::INFINITY)] {
             assert_eq!(rated.watts(failed), None);
@@ -1630,11 +1670,16 @@ mod limits {
     #[test]
     fn a_capability_given_as_a_number_is_that_number_whatever_is_read() {
         let catalogue = Catalogue::parse(HYBRID).unwrap();
-        let fixed = catalogue.capability(CapabilityName::MaxCharge).unwrap();
+        let fixed = catalogue
+            .capability(NODE, CapabilityName::MaxCharge)
+            .unwrap();
         for reading in [None, Some(5.0)] {
             assert_eq!(fixed.as_ref().unwrap().watts(reading), Some(dec!(10000)));
         }
-        assert_eq!(catalogue.capability(CapabilityName::MaxImport), Ok(None));
+        assert_eq!(
+            catalogue.capability(NODE, CapabilityName::MaxImport),
+            Ok(None)
+        );
     }
 
     #[test]
@@ -1646,7 +1691,7 @@ mod limits {
             assert_eq!(
                 Catalogue::parse(&hybrid(&[(from, to)]))
                     .unwrap()
-                    .capability(CapabilityName::Rated),
+                    .capability(NODE, CapabilityName::Rated),
                 Err(CapabilityError::UnreadableLimit(key))
             );
         }
@@ -1710,17 +1755,25 @@ mod planning {
     }
 
     #[test]
-    fn a_step_goes_to_its_own_frames_device() {
+    fn a_step_to_a_frame_at_another_address_refuses_the_command() {
         let text = hybrid(&[(
             "register_number = 33046",
             "register_number = 33046\nnode_address = 7",
         )]);
-        let requests = plan(&text, CommandName::Charge, CHARGE).unwrap();
-        let addresses = requests.iter().map(|request| {
-            let WriteRequest::Modbus { device_address, .. } = request;
-            *device_address
-        });
-        assert_eq!(addresses.collect::<Vec<_>>(), [1, 7]);
+        assert_eq!(
+            plan(&text, CommandName::Charge, CHARGE),
+            Err(PlanError::Step {
+                command: CommandName::Charge,
+                step: 1,
+                source: StepError::Frame(ReferenceError::OtherNode {
+                    frame: "battery_power_limits".into(),
+                    address: 7,
+                    owner: None,
+                    node: NODE.into(),
+                    node_address: 1,
+                }),
+            })
+        );
     }
 
     #[test]
@@ -1768,7 +1821,7 @@ mod planning {
         let text = two("min = 95, max = 200");
         let limits = Catalogue::parse(&text)
             .unwrap()
-            .command_limits(CommandName::Charge)
+            .command_limits(NODE, CommandName::Charge)
             .unwrap()[&FromName::MaxChargePower];
         assert_eq!((limits.lowest, limits.highest), (dec!(95), dec!(100)));
         assert_eq!(sent(&text, &given(dec!(95))), [9, 95]);
@@ -1934,7 +1987,7 @@ mod planning {
             .replace("command.charge]", "command.limit_output]");
         let limits = Catalogue::parse(&text)
             .unwrap()
-            .command_limits(CommandName::LimitOutput)
+            .command_limits(NODE, CommandName::LimitOutput)
             .unwrap();
         assert_eq!(
             limits[&FromName::MaxOutputPercent],
@@ -1983,25 +2036,37 @@ mod planning {
             let signal = &catalogue.frames[1].signals[0];
             assert_eq!(signal.writable, None);
             assert_eq!(signal.unreadable_limit, Some(key));
-            assert!(catalogue.command_limits(CommandName::Charge).is_err());
+            assert!(catalogue.command_limits(NODE, CommandName::Charge).is_err());
         }
     }
 
     #[test]
     fn device_address_0_is_never_written() {
-        for (from, to, step) in [
-            ("device_address = 1", "device_address = 0", 0),
+        for (from, to, step, source) in [
+            (
+                "device_address = 1",
+                "device_address = 0",
+                0,
+                StepError::Broadcast,
+            ),
             (
                 "register_number = 33046",
                 "register_number = 33046\nnode_address = 0",
                 1,
+                StepError::Frame(ReferenceError::OtherNode {
+                    frame: "battery_power_limits".into(),
+                    address: 0,
+                    owner: None,
+                    node: NODE.into(),
+                    node_address: 1,
+                }),
             ),
         ] {
             let text = hybrid(&[(from, to)]);
             let refused = PlanError::Step {
                 command: CommandName::Charge,
                 step,
-                source: StepError::Broadcast,
+                source,
             };
             assert_eq!(
                 plan(&text, CommandName::Charge, CHARGE).unwrap_err(),
@@ -2009,7 +2074,7 @@ mod planning {
             );
             let limits = Catalogue::parse(&text)
                 .unwrap()
-                .command_limits(CommandName::Charge);
+                .command_limits(NODE, CommandName::Charge);
             assert_eq!(limits.unwrap_err(), refused);
         }
     }

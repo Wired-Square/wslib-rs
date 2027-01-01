@@ -8,8 +8,18 @@ use crate::{Catalogue, DocumentError};
 
 const HYBRID: &str = include_str!("../../device/tests/hybrid_inverter.toml");
 
-fn op(op: Json) -> EditOp {
+/// A file whose node is not described yet.
+const BARE: &str = "[node.product]\n";
+
+/// `op`, on the node these files describe.
+fn op(mut op: Json) -> EditOp {
+    op["node"] = "product".into();
     serde_json::from_value(op).expect("an op")
+}
+
+fn apply(text: &str, ops: Vec<Json>) -> String {
+    let ops: Vec<_> = ops.into_iter().map(op).collect();
+    apply_edits(text, &ops).unwrap()
 }
 
 #[track_caller]
@@ -27,10 +37,9 @@ fn refused(text: &str, json: Json) -> String {
 
 #[track_caller]
 fn device(text: &str) -> Device {
-    Catalogue::parse(text)
-        .unwrap_or_else(|e| panic!("{e}\n{text}"))
-        .device
-        .expect("a device")
+    let catalogue = Catalogue::parse(text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let node = catalogue.nodes.into_iter().find(|n| n.name == "product");
+    node.expect("the node").device.expect("a device")
 }
 
 /// `[[` as a header writes it. Whole, ci.sh's note-link check takes it for a link.
@@ -38,28 +47,28 @@ fn headers(text: &str) -> String {
     text.replace("[[ ", "[[").replace(" ]]", "]]")
 }
 
-const COMMANDS: &str = r#"[device.command.charge] # charges
-[[ device.command.charge.step ]]
+const COMMANDS: &str = r#"[node.product.device.command.charge] # charges
+[[ node.product.device.command.charge.step ]]
 frame = "a"
 write = [ { signal = "one", value = 1 } ]
 
 # about b
-[[ device.command.charge.step ]] # b's header
+[[ node.product.device.command.charge.step ]] # b's header
 frame = "b" # b's frame
 note = "kept"
 
-[[ device.command.charge.step.write ]]
+[[ node.product.device.command.charge.step.write ]]
 signal = "two" # b's write
 from = "power"
 
-[[ device.command.charge.step ]]
+[[ node.product.device.command.charge.step ]]
 frame = "c"
 
-[device.limits]
+[node.product.device.limits]
 writes_per_register_per_day = 30
 "#;
 
-const INLINE: &str = r#"[device.command.charge]
+const INLINE: &str = r#"[node.product.device.command.charge]
 step = [ # the steps
   { frame = "a", write = [{ signal = "one", value = 1 }] }, # beside a
   # above b
@@ -69,22 +78,22 @@ step = [ # the steps
 ]
 "#;
 
-const NESTED: &str = r#"device = { command = { charge = { step = [{ frame = "a", write = [{ signal = "one", value = 1 }] }, { frame = "b", note = "kept", write = [{ signal = "two", from = "power" }] }, { frame = "c" }] } } }
+const NESTED: &str = r#"node = { product = { device = { command = { charge = { step = [{ frame = "a", write = [{ signal = "one", value = 1 }] }, { frame = "b", note = "kept", write = [{ signal = "two", from = "power" }] }, { frame = "c" }] } } } } }
 "#;
 
 const METERS: &str = r#"# grid
-[[ device.meter ]] # by the door
+[[ node.product.device.meter ]] # by the door
 name     = "Grid"
 power    = { frame = "a", signal = "P" } # both ways
 positive = "importing"
 fitted   = "grid"
 
-[device.meter.imported] # its own table
+[node.product.device.meter.imported] # its own table
 frame = "b"
 signal = "In"
 scale = 2
 
-[[ device.meter ]]
+[[ node.product.device.meter ]]
 name = " Shed "
 exported = { protocol = "uds", frame = "b", signal = "Out" }
 voltage = { frame = "a", signal = "V" }
@@ -92,7 +101,7 @@ current = { frame = "a", signal = "I" }
 frequency = { frame = "a", signal = "F" }
 "#;
 
-const INLINE_METERS: &str = r#"[device]
+const INLINE_METERS: &str = r#"[node.product.device]
 meter = [ # the meters
   { name = "Grid", power = { frame = "a", signal = "P" }, fitted = "grid" }, # beside Grid
   # above Shed
@@ -146,8 +155,6 @@ mod whole {
             json!({ "op": "SetDevice", "device": {
                 "kind": device.kind, "make": device.make, "protocol": device.protocol
             } }),
-            json!({ "op": "SetDeviceModbus", "modbus": device.modbus }),
-            json!({ "op": "SetDeviceCan", "can": device.can }),
             json!({ "op": "SetDeviceIdentify", "identify": device.identify }),
         ];
         for (name, model) in &device.models {
@@ -175,11 +182,6 @@ mod whole {
         ops
     }
 
-    fn apply(text: &str, ops: Vec<Json>) -> String {
-        let ops: Vec<_> = ops.into_iter().map(op).collect();
-        apply_edits(text, &ops).unwrap()
-    }
-
     #[test]
     fn the_formats_example_is_built_from_nothing_by_typed_ops_alone() {
         let wanted = Catalogue::parse(HYBRID).unwrap();
@@ -191,19 +193,20 @@ mod whole {
             json!({
                 "op": "SetModbusConfig",
                 "config": {
-                    "deviceAddress": 1, "registerBase": 0,
+                    "deviceAddress": 1, "port": 502, "registerBase": 0,
                     "defaultByteOrder": "big", "defaultWordOrder": "little"
                 }
             }),
+            json!({ "op": "SetTable", "path": ["node", "product"], "value": {} }),
         ];
-        ops.extend(parts(wanted.device.as_ref().unwrap()));
+        ops.extend(parts(&device(HYBRID)));
         ops.extend(wanted.frames.iter().flat_map(frame));
         let text = apply("", ops);
 
         assert_eq!(validate(&text), []);
         assert_eq!(Catalogue::parse(&text).unwrap(), wanted);
         let section = |text: &str| {
-            let start = text.find("[device]").unwrap();
+            let start = text.find("[node.product.device]").unwrap();
             let end = text.find("[frame.").unwrap();
             let mut section = text[start..end].to_string();
             while section.contains("  =") {
@@ -250,11 +253,12 @@ mod whole {
 
     #[test]
     fn a_part_is_written_in_an_inline_device_too() {
-        let mut wanted = Catalogue::parse(HYBRID).unwrap().device.unwrap();
+        let mut wanted = device(HYBRID);
         wanted.protocol = wanted.protocol_in_use;
-        let text = apply("device = {}\n", parts(&wanted));
+        let text = apply("node = { product = { device = {} } }\n", parts(&wanted));
         assert_eq!(text.lines().count(), 1, "{text}");
-        assert!(text.starts_with("device = { kind = \"inverter\""), "{text}");
+        let start = "node = { product = { device = { kind = \"inverter\"";
+        assert!(text.starts_with(start), "{text}");
         assert_eq!(device(&text), wanted);
     }
 }
@@ -262,12 +266,12 @@ mod whole {
 mod parts {
     use super::*;
 
-    const BATTERY: &str = r#"[device.battery]
+    const BATTERY: &str = r#"[node.product.device.battery]
 # the pack
 level   = { frame = "a", signal = "SoC" } # percent
 vendor = 1
 
-[device.battery.current] # its own table
+[node.product.device.battery.current] # its own table
 frame = "a"
 signal = "I"
 scale = 2
@@ -276,12 +280,12 @@ scale = 2
     #[test]
     fn an_op_owns_the_keys_it_models_and_no_other() {
         let text = edit(
-            "[device] # the product\nkind = \"inverter\" # hybrid\nmake = \"X\"\nvendor = 1\n",
+            "[node.product.device] # the product\nkind = \"inverter\" # hybrid\nmake = \"X\"\nvendor = 1\n",
             json!({ "op": "SetDevice", "device": { "kind": " heat pump ", "make": " " } }),
         );
         assert_eq!(
             text,
-            "[device] # the product\nkind = \"heat pump\" # hybrid\nvendor = 1\n"
+            "[node.product.device] # the product\nkind = \"heat pump\" # hybrid\nvendor = 1\n"
         );
     }
 
@@ -292,56 +296,39 @@ scale = 2
             edit(text, json!({ "op": "SetDevice", "device": device }))
         };
         assert_eq!(
-            set("[device]\n", "can".into()),
-            "[device]\nprotocol = \"can\"\n"
+            set("[node.product.device]\n", "can".into()),
+            "[node.product.device]\nprotocol = \"can\"\n"
         );
         assert_eq!(
-            set("[device]\nprotocol = \"can\"\n", Json::Null),
-            "[device]\n"
+            set("[node.product.device]\nprotocol = \"can\"\n", Json::Null),
+            "[node.product.device]\n"
         );
-        let unreadable = "[device]\nprotocol = 5 # what?\n";
+        let unreadable = "[node.product.device]\nprotocol = 5 # what?\n";
         assert_eq!(set(unreadable, Json::Null), unreadable);
-        let later = "[device]\nprotocol = \"uds\" # later\n";
+        let later = "[node.product.device]\nprotocol = \"uds\" # later\n";
         assert_eq!(set(later, Json::Null), later);
         assert_eq!(
             set(later, "modbus".into()),
-            "[device]\nprotocol = \"modbus\" # later\n"
+            "[node.product.device]\nprotocol = \"modbus\" # later\n"
         );
-    }
-
-    #[test]
-    fn the_can_part_is_set_and_removed_and_keeps_its_other_keys() {
-        let text = edit(
-            "[device.can]\nbitrate = 250000 # slow\nvendor = 1\n",
-            json!({ "op": "SetDeviceCan", "can": { "bitrate": 500000, "dataBitrate": 2000000 } }),
-        );
-        assert_eq!(
-            text,
-            "[device.can]\nbitrate = 500000 # slow\nvendor = 1\ndata_bitrate = 2000000\n"
-        );
-        assert_eq!(edit(&text, json!({ "op": "SetDeviceCan" })), "");
     }
 
     #[test]
     fn a_key_this_version_does_not_know_outlives_an_edit() {
-        let text = "[device.battery]\n\
+        let text = "[node.product.device.battery]\n\
              level = { protocol = \"uds\", frame = \"a\", signal = \"SoC\" }\n\
              power = { frame = \"b\", signal = \"P\" }\n\
-             [device.command.charge]\n\
+             [node.product.device.command.charge]\n\
              step = [{ frame = \"b\", repeat_ms = 9, write = [{ signal = \"P\", value = 1, ramp = 2 }] }]\n";
         let mut battery = device(text).battery.unwrap();
         assert_eq!(battery.level.as_ref().unwrap().unknown_keys, ["protocol"]);
         battery.power.as_mut().unwrap().signal = Some("Q".into());
         let step = &device(text).commands["charge"].steps[0];
-        let ops = json!([
-            { "op": "SetDeviceBattery", "battery": battery },
-            { "op": "SetDeviceStep", "command": "charge", "index": 0, "step": step },
-        ]);
-        let ops: Vec<EditOp> = serde_json::from_value(ops).unwrap();
-        assert_eq!(
-            apply_edits(text, &ops).unwrap(),
-            text.replacen("\"P\" }", "\"Q\" }", 1)
-        );
+        let ops = vec![
+            json!({ "op": "SetDeviceBattery", "battery": battery }),
+            json!({ "op": "SetDeviceStep", "command": "charge", "index": 0, "step": step }),
+        ];
+        assert_eq!(apply(text, ops), text.replacen("\"P\" }", "\"Q\" }", 1));
     }
 
     #[test]
@@ -360,14 +347,14 @@ scale = 2
         );
         assert_eq!(
             text,
-            r#"[device.battery]
+            r#"[node.product.device.battery]
 # the pack
 level   = { frame = "b", signal = "SoC" } # percent
 vendor = 1
 power = { frame = "b" }
 positive = "charging"
 
-[device.battery.current] # its own table
+[node.product.device.battery.current] # its own table
 frame = "b"
 signal = "I"
 scale = 2
@@ -378,13 +365,13 @@ scale = 2
     #[test]
     fn a_reference_left_unset_is_removed_in_either_form() {
         let text = edit(BATTERY, json!({ "op": "SetDeviceBattery", "battery": {} }));
-        assert_eq!(text, "[device.battery]\nvendor = 1\n");
+        assert_eq!(text, "[node.product.device.battery]\nvendor = 1\n");
     }
 
     #[test]
     fn a_name_is_written_as_given_as_it_is_matched_exactly() {
         let text = edit(
-            "",
+            BARE,
             json!({ "op": "SetDeviceIdentify", "identify": { "frame": "a", "signal": " Code " } }),
         );
         let identify = device(&text).identify.unwrap();
@@ -394,7 +381,6 @@ scale = 2
     #[test]
     fn a_part_left_out_is_removed_and_the_others_stay() {
         for (op, part) in [
-            ("SetDeviceModbus", "modbus"),
             ("SetDeviceIdentify", "identify"),
             ("SetDeviceBattery", "battery"),
             ("SetDeviceLimits", "limits"),
@@ -404,21 +390,13 @@ scale = 2
             assert!(wanted.as_object_mut().unwrap().remove(part).is_some());
             assert_eq!(serde_json::to_value(device(&text)).unwrap(), wanted);
             assert_eq!(edit(&text, json!({ "op": op })), text, "again");
-            assert_eq!(edit("", json!({ "op": op })), "");
+            assert_eq!(edit(BARE, json!({ "op": op })), BARE);
         }
     }
 
     #[test]
     fn what_the_parser_could_not_read_back_is_refused() {
         for (op, why) in [
-            (
-                json!({ "op": "SetDeviceModbus", "modbus": { "port": 0 } }),
-                "port must be above zero",
-            ),
-            (
-                json!({ "op": "SetDeviceCan", "can": { "bitrate": 0 } }),
-                "bitrate must be above zero",
-            ),
             (
                 json!({ "op": "SetDeviceLimits", "limits": { "writes_per_register_per_day": 0 } }),
                 "writes_per_register_per_day must be above zero",
@@ -436,33 +414,37 @@ scale = 2
                 "a command needs a name",
             ),
         ] {
-            assert_eq!(refused("", op), why);
+            assert_eq!(refused(BARE, op), why);
         }
         let watts = EditOp::SetDeviceCapability {
+            node: "product".into(),
             capability: [(
                 crate::device::CapabilityName::Rated,
                 crate::device::CapabilitySource::Watts(f64::INFINITY),
             )]
             .into(),
         };
-        assert!(apply_edit("", watts).is_err());
+        assert!(matches!(
+            apply_edit(BARE, watts),
+            Err(DocumentError::Refused(_))
+        ));
     }
 
     #[test]
     fn something_that_is_no_table_is_refused_and_not_overwritten() {
         for (text, op, why) in [
             (
-                "device = 1",
+                "node.product.device = 1",
                 json!({ "op": "SetDevice", "device": {} }),
-                "'device' is not a table",
+                "'node.product.device' is not a table",
             ),
             (
-                "[device]\nmodel = 1",
+                "[node.product.device]\nmodel = 1",
                 json!({ "op": "SetDeviceModel", "name": "A", "model": {} }),
-                "'device.model' is not a table",
+                "'node.product.device.model' is not a table",
             ),
             (
-                "[device]\nsolar = 1",
+                "[node.product.device]\nsolar = 1",
                 json!({ "op": "SetDeviceSolar", "input": {} }),
                 "`solar` is not an array of tables",
             ),
@@ -474,9 +456,9 @@ scale = 2
     #[test]
     fn a_model_is_set_renamed_and_removed_in_any_form() {
         for text in [
-            "[device.model.A] # first\nidentify = 0x0D1B # read\nnote = 1\n\n[device.model.B]\nidentify = \"b\"\n",
-            "[device.model]\n# above\nA = { identify = 0x0D1B, note = 1 } # first\n\"B\" = { identify = \"b\" }\n",
-            "device = { model = { A = { identify = 0x0D1B, note = 1 }, \"B\" = { identify = \"b\" } } }\n",
+            "[node.product.device.model.A] # first\nidentify = 0x0D1B # read\nnote = 1\n\n[node.product.device.model.B]\nidentify = \"b\"\n",
+            "[node.product.device.model]\n# above\nA = { identify = 0x0D1B, note = 1 } # first\n\"B\" = { identify = \"b\" }\n",
+            "node = { product = { device = { model = { A = { identify = 0x0D1B, note = 1 }, \"B\" = { identify = \"b\" } } } } }\n",
         ] {
             let renamed = edit(
                 text,
@@ -507,7 +489,7 @@ scale = 2
 
     #[test]
     fn a_capability_changes_between_a_number_and_a_signal_and_keeps_unknown_names() {
-        let text = "[device.capability]\nrated = 10000 # AC\nmax_charge = { frame = \"a\", signal = \"b\" } # DC\nmax_other = 1\n";
+        let text = "[node.product.device.capability]\nrated = 10000 # AC\nmax_charge = { frame = \"a\", signal = \"b\" } # DC\nmax_other = 1\n";
         let set = |capability: Json| {
             edit(
                 text,
@@ -516,11 +498,14 @@ scale = 2
         };
         assert_eq!(
             set(json!({ "rated": { "frame": "a", "signal": "b" }, "max_charge": 7.5 })),
-            "[device.capability]\nrated = { frame = \"a\", signal = \"b\" } # AC\nmax_charge = 7.5 # DC\nmax_other = 1\n"
+            "[node.product.device.capability]\nrated = { frame = \"a\", signal = \"b\" } # AC\nmax_charge = 7.5 # DC\nmax_other = 1\n"
         );
-        assert_eq!(set(json!({})), "[device.capability]\nmax_other = 1\n");
+        assert_eq!(
+            set(json!({})),
+            "[node.product.device.capability]\nmax_other = 1\n"
+        );
         let empty = json!({ "op": "SetDeviceCapability", "capability": {} });
-        assert!(edit("", empty).is_empty());
+        assert_eq!(edit(BARE, empty), BARE);
     }
 
     #[test]
@@ -528,9 +513,9 @@ scale = 2
         let one = json!({ "voltage": { "frame": "pv", "signal": "V" }, "positive": "charging" });
         for text in [
             headers(
-                "[[ device.solar ]]\nvoltage = { frame = \"a\", signal = \"b\" }\n\n# two\n[[ device.solar ]]\nname = \"roof\"\n",
+                "[[ node.product.device.solar ]]\nvoltage = { frame = \"a\", signal = \"b\" }\n\n# two\n[[ node.product.device.solar ]]\nname = \"roof\"\n",
             ),
-            "[device]\nsolar = [{ voltage = { frame = \"a\", signal = \"b\" } }, { name = \"roof\" }]\n".to_string(),
+            "[node.product.device]\nsolar = [{ voltage = { frame = \"a\", signal = \"b\" } }, { name = \"roof\" }]\n".to_string(),
         ] {
             let set = edit(&text, json!({ "op": "SetDeviceSolar", "index": 1, "input": one }));
             assert!(set.contains("name = \"roof\""), "{set}");
@@ -554,16 +539,16 @@ scale = 2
         }
     }
 
-    const TOTALS: &str = r#"[device.battery]
+    const TOTALS: &str = r#"[node.product.device.battery]
 charged = { frame = "e", signal = "C" } # lifetime
 charged_from_grid = { frame = "e", signal = "G" }
 generated = { frame = "e", signal = "S" }
 
-[device.solar_total] # the whole device
+[node.product.device.solar_total] # the whole device
 charged = 1
 generated = { frame = "e", signal = "S" } # lifetime
 
-[[ device.solar ]]
+[[ node.product.device.solar ]]
 charged = 1
 generated = { frame = "e", signal = "S1" }
 "#;
@@ -571,38 +556,36 @@ generated = { frame = "e", signal = "S1" }
     #[test]
     fn saving_the_energy_totals_unchanged_changes_nothing() {
         let device = device(TOTALS);
-        let ops = json!([
-            { "op": "SetDeviceBattery", "battery": device.battery },
-            { "op": "SetDeviceSolarTotal", "total": device.solar_total },
-            { "op": "SetDeviceSolar", "index": 0, "input": device.solar[0] },
-        ]);
-        let ops: Vec<EditOp> = serde_json::from_value(ops).unwrap();
-        assert_eq!(apply_edits(TOTALS, &ops).unwrap(), TOTALS);
+        let ops = vec![
+            json!({ "op": "SetDeviceBattery", "battery": device.battery }),
+            json!({ "op": "SetDeviceSolarTotal", "total": device.solar_total }),
+            json!({ "op": "SetDeviceSolar", "index": 0, "input": device.solar[0] }),
+        ];
+        assert_eq!(apply(TOTALS, ops), TOTALS);
     }
 
     #[test]
     fn an_op_owns_its_own_sections_totals_and_keeps_anothers() {
         let total = |signal: &str| json!({ "frame": "f", "signal": signal });
-        let set = json!([
-            { "op": "SetDeviceBattery", "battery": {
+        let set = vec![
+            json!({ "op": "SetDeviceBattery", "battery": {
                 "discharged": total("D"), "chargedFromSolar": total("P"), "generated": total("X")
-            } },
-            { "op": "SetDeviceSolarTotal", "total": { "generated": total("S"), "charged": 2 } },
-            { "op": "SetDeviceSolar", "index": 0, "input": {} },
-        ]);
-        let set: Vec<EditOp> = serde_json::from_value(set).unwrap();
+            } }),
+            json!({ "op": "SetDeviceSolarTotal", "total": { "generated": total("S"), "charged": 2 } }),
+            json!({ "op": "SetDeviceSolar", "index": 0, "input": {} }),
+        ];
         assert_eq!(
-            apply_edits(TOTALS, &set).unwrap(),
-            r#"[device.battery]
+            apply(TOTALS, set),
+            r#"[node.product.device.battery]
 generated = { frame = "e", signal = "S" }
 discharged = { frame = "f", signal = "D" }
 charged_from_solar = { frame = "f", signal = "P" }
 
-[device.solar_total] # the whole device
+[node.product.device.solar_total] # the whole device
 charged = 1
 generated = { frame = "f", signal = "S" } # lifetime
 
-[[ device.solar ]]
+[[ node.product.device.solar ]]
 charged = 1
 "#
         );
@@ -611,7 +594,7 @@ charged = 1
     #[test]
     fn the_whole_solar_total_is_added_and_removed_apart_from_the_inputs() {
         let total = json!({ "generated": { "frame": "e", "signal": "S" } });
-        let text = headers("[[ device.solar ]]\nname = \"roof\"\n");
+        let text = headers("[[ node.product.device.solar ]]\nname = \"roof\"\n");
         let added = edit(
             &text,
             json!({ "op": "SetDeviceSolarTotal", "total": total }),
@@ -625,9 +608,9 @@ charged = 1
     fn saving_a_solar_input_removes_a_stray_direction() {
         for text in [
             headers(
-                "[[ device.solar ]]\npower = { frame = \"a\", signal = \"b\" }\npositive = \"charging\"\n",
+                "[[ node.product.device.solar ]]\npower = { frame = \"a\", signal = \"b\" }\npositive = \"charging\"\n",
             ),
-            "[device]\nsolar = [{ power = { frame = \"a\", signal = \"b\" }, positive = \"charging\" }]\n".to_string(),
+            "[node.product.device]\nsolar = [{ power = { frame = \"a\", signal = \"b\" }, positive = \"charging\" }]\n".to_string(),
         ] {
             let input = json!({ "power": { "frame": "a", "signal": "b" } });
             let saved = edit(&text, json!({ "op": "SetDeviceSolar", "index": 0, "input": input }));
@@ -686,24 +669,24 @@ charged = 1
             );
         }
         let first = edit(
-            "",
+            BARE,
             json!({ "op": "SetDeviceMeter", "meter": { "name": "Grid" } }),
         );
         assert_eq!(
-            first.trim_start(),
-            headers("[[ device.meter ]]\nname = \"Grid\"\n")
+            first.strip_prefix(BARE).unwrap().trim_start(),
+            headers("[[ node.product.device.meter ]]\nname = \"Grid\"\n")
         );
     }
 
     #[test]
     fn a_tried_on_entry_is_added_set_and_removed() {
         let added = edit(
-            "",
+            BARE,
             json!({ "op": "SetDeviceTriedOn", "entry": { "model": "A", "firmware": "1" } }),
         );
         assert_eq!(
-            added.trim_start(),
-            headers("[[ device.tried_on ]]\nmodel = \"A\"\nfirmware = \"1\"\n")
+            added.strip_prefix(BARE).unwrap().trim_start(),
+            headers("[[ node.product.device.tried_on ]]\nmodel = \"A\"\nfirmware = \"1\"\n")
         );
         let set = edit(
             &added,
@@ -717,7 +700,7 @@ charged = 1
         );
         assert_eq!(
             edit(&set, json!({ "op": "SetDeviceTriedOn", "index": 0 })),
-            ""
+            BARE
         );
     }
 }
@@ -742,7 +725,7 @@ mod commands {
             );
         }
         let gone = json!({ "op": "RemoveDeviceCommand", "name": "charge" });
-        assert_eq!(edit("", gone), "");
+        assert_eq!(edit(BARE, gone), BARE);
     }
 
     #[test]
@@ -761,7 +744,7 @@ mod commands {
     #[test]
     fn a_step_goes_only_to_a_command_there_is() {
         let step = json!({ "op": "SetDeviceStep", "command": "charge", "step": {} });
-        assert_eq!(refused("", step), "command 'charge' does not exist");
+        assert_eq!(refused(BARE, step), "command 'charge' does not exist");
     }
 
     #[test]
@@ -781,7 +764,7 @@ mod commands {
                 .replace(
                     "note = \"kept\"\n",
                     &headers(
-                        "note = \"kept\"\n\n[[ device.command.charge.step.write ]]\nsignal = \"new\"\nvalue = \"On\"\n"
+                        "note = \"kept\"\n\n[[ node.product.device.command.charge.step.write ]]\nsignal = \"new\"\nvalue = \"On\"\n"
                     )
                 )
         );
@@ -824,7 +807,7 @@ mod commands {
             |index: usize| json!({ "op": "SetDeviceStep", "command": "charge", "index": index });
         assert_eq!(
             edit(INLINE, remove(1)),
-            r#"[device.command.charge]
+            r#"[node.product.device.command.charge]
 step = [ # the steps
   { frame = "a", write = [{ signal = "one", value = 1 }] }, # beside a
   { frame = "c" }
@@ -840,16 +823,16 @@ step = [ # the steps
 
     #[test]
     fn a_command_whose_last_step_goes_is_still_a_command() {
-        let one = headers("[[ device.command.charge.step ]]\nframe = \"a\"\n");
+        let one = headers("[[ node.product.device.command.charge.step ]]\nframe = \"a\"\n");
         for text in [
             &one,
-            "[device.command.charge]\nstep = [{ frame = \"a\" }]\n",
+            "[node.product.device.command.charge]\nstep = [{ frame = \"a\" }]\n",
         ] {
             let empty = edit(
                 text,
                 json!({ "op": "SetDeviceStep", "command": "charge", "index": 0 }),
             );
-            assert_eq!(empty.trim_start(), "[device.command.charge]\n");
+            assert_eq!(empty.trim_start(), "[node.product.device.command.charge]\n");
         }
     }
 
@@ -886,7 +869,7 @@ step = [ # the steps
     fn a_moved_step_takes_its_comments_and_leaves_the_layout() {
         assert_eq!(
             moved(INLINE, 1, 0),
-            r#"[device.command.charge]
+            r#"[node.product.device.command.charge]
 step = [ # the steps
   # above b
   { frame = "b", note = "kept", write = [{ signal = "two", from = "power" }] }, # beside b
@@ -899,24 +882,24 @@ step = [ # the steps
         assert_eq!(
             moved(&headers(COMMANDS), 1, 2),
             headers(
-                r#"[device.command.charge] # charges
-[[ device.command.charge.step ]]
+                r#"[node.product.device.command.charge] # charges
+[[ node.product.device.command.charge.step ]]
 frame = "a"
 write = [ { signal = "one", value = 1 } ]
 
-[[ device.command.charge.step ]]
+[[ node.product.device.command.charge.step ]]
 frame = "c"
 
 # about b
-[[ device.command.charge.step ]] # b's header
+[[ node.product.device.command.charge.step ]] # b's header
 frame = "b" # b's frame
 note = "kept"
 
-[[ device.command.charge.step.write ]]
+[[ node.product.device.command.charge.step.write ]]
 signal = "two" # b's write
 from = "power"
 
-[device.limits]
+[node.product.device.limits]
 writes_per_register_per_day = 30
 "#
             )
@@ -926,7 +909,7 @@ writes_per_register_per_day = 30
     #[test]
     fn a_step_moves_past_tables_written_between_steps() {
         let text = headers(
-            "[[ device.command.charge.step ]]\nframe = \"a\"\n\n[meta]\nname = \"x\"\n\n[[ device.command.charge.step ]]\nframe = \"b\"\n",
+            "[[ node.product.device.command.charge.step ]]\nframe = \"a\"\n\n[meta]\nname = \"x\"\n\n[[ node.product.device.command.charge.step ]]\nframe = \"b\"\n",
         );
         let there = moved(&text, 0, 1);
         assert_eq!(frames(&there), ["b", "a"]);
@@ -935,7 +918,7 @@ writes_per_register_per_day = 30
 
     #[test]
     fn a_reordered_write_keeps_its_own_comment() {
-        let text = "[device.command.charge]\nstep = [{ frame = \"a\", write = [\n  { signal = \"x\", value = 1 }, # x\n  { signal = \"y\", value = 2, note = 1 }, # y\n] }]\n";
+        let text = "[node.product.device.command.charge]\nstep = [{ frame = \"a\", write = [\n  { signal = \"x\", value = 1 }, # x\n  { signal = \"y\", value = 2, note = 1 }, # y\n] }]\n";
         let swapped = edit(
             text,
             json!({
@@ -947,7 +930,7 @@ writes_per_register_per_day = 30
         );
         assert_eq!(
             swapped,
-            "[device.command.charge]\nstep = [{ frame = \"a\", write = [\n  { signal = \"y\", value = 2, note = 1 }, # y\n  { signal = \"x\", value = 1 }, # x\n] }]\n"
+            "[node.product.device.command.charge]\nstep = [{ frame = \"a\", write = [\n  { signal = \"y\", value = 2, note = 1 }, # y\n  { signal = \"x\", value = 1 }, # x\n] }]\n"
         );
     }
 
@@ -955,7 +938,7 @@ writes_per_register_per_day = 30
     fn crlf_and_quoted_names_are_kept() {
         let text = INLINE.replace('\n', "\r\n");
         assert_eq!(moved(&moved(&text, 1, 0), 0, 1), text);
-        let quoted = "[device.command.\"my own\"]\nstep = [{ frame = \"a\" }]\n";
+        let quoted = "[node.product.device.command.\"my own\"]\nstep = [{ frame = \"a\" }]\n";
         let set = json!({
             "op": "SetDeviceStep", "command": "\"my own\"", "index": 0, "step": { "frame": "b" }
         });

@@ -301,6 +301,13 @@ pub struct CanConfigFields {
     /// A blank name, or a field with no mask or position, drops the field.
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub fields: BTreeMap<String, HeaderFieldFields>,
+    /// Kept as it is when not sent, and removed by null, as is `data_bitrate`.
+    #[cfg_attr(feature = "ts", ts(as = "Option<u32>"))]
+    #[serde(deserialize_with = "sent")]
+    pub bitrate: Option<Option<u32>>,
+    #[cfg_attr(feature = "ts", ts(as = "Option<u32>"))]
+    #[serde(alias = "data_bitrate", deserialize_with = "sent")]
+    pub data_bitrate: Option<Option<u32>>,
 }
 
 /// `[meta.serial]`, for [`super::EditOp::SetSerialConfig`].
@@ -452,6 +459,11 @@ fn blank_is_none<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     }
 }
 
+/// Null, which is `Some(None)`, apart from a field that isn't there.
+fn sent<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 /// `T | ""` in TypeScript, for a field [`blank_is_none`] reads.
 #[cfg(feature = "ts")]
 struct OrBlank<T>(std::marker::PhantomData<T>);
@@ -501,6 +513,10 @@ pub struct ModbusConfigFields {
     pub default_byte_order: Option<Endianness>,
     #[serde(alias = "default_word_order")]
     pub default_word_order: Option<Endianness>,
+    /// Kept as it is when not sent, and removed by null.
+    #[cfg_attr(feature = "ts", ts(as = "Option<u16>"))]
+    #[serde(deserialize_with = "sent")]
+    pub port: Option<Option<u16>>,
 }
 
 pub(super) enum Field {
@@ -534,6 +550,13 @@ fn map(entries: Vec<(String, Field)>) -> Field {
 
 pub(super) fn uint(v: Option<impl Into<u64>>) -> Field {
     opt(v.map(|n| n.into() as i64))
+}
+
+pub(super) fn above_zero(key: &str, n: Option<u32>) -> Result<Field, String> {
+    match n {
+        Some(0) => Err(format!("{key} must be above zero")),
+        n => Ok(uint(n)),
+    }
 }
 
 fn hex(n: u32) -> Value {
@@ -1133,7 +1156,7 @@ impl CanConfigFields {
         let byte_order = self
             .default_byte_order
             .filter(|o| file_states_byte_order || *o != decode_default);
-        Ok(vec![
+        let mut record = vec![
             ("default_byte_order", order(byte_order)),
             ("default_endianness", Field::Absent),
             ("default_interval", uint(self.default_interval)),
@@ -1141,7 +1164,16 @@ impl CanConfigFields {
             ("default_fd", opt(self.default_fd)),
             ("frame_id_mask", mask(&self.frame_id_mask)?),
             ("fields", header_fields(&self.fields, Protocol::Can)?),
-        ])
+        ];
+        for (key, rate) in [
+            ("bitrate", self.bitrate),
+            ("data_bitrate", self.data_bitrate),
+        ] {
+            if let Some(rate) = rate {
+                record.push((key, above_zero(key, rate)?));
+            }
+        }
+        Ok(record)
     }
 }
 
@@ -1189,15 +1221,19 @@ impl SerialConfigFields {
 }
 
 impl ModbusConfigFields {
-    pub(super) fn record(&self) -> Record {
-        vec![
+    pub(super) fn record(&self) -> Result<Record, String> {
+        let mut record = vec![
             ("device_address", uint(self.device_address)),
             ("register_base", uint(self.register_base)),
             ("default_interval", uint(self.default_interval)),
             ("default_byte_order", order(self.default_byte_order)),
             ("byte_order", Field::Absent),
             ("default_word_order", order(self.default_word_order)),
-        ]
+        ];
+        if let Some(port) = self.port {
+            record.push(("port", above_zero("port", port.map(u32::from))?));
+        }
+        Ok(record)
     }
 }
 

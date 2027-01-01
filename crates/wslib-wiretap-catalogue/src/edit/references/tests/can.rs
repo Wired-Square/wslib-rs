@@ -8,13 +8,13 @@ use crate::device::{Device, DeviceProtocol, IdentifyValue, ProtocolError, Signal
 const PACK: &str = r#"[meta]
 name = "x"
 
-[device]
+[node.product.device]
 protocol = "can"
 identify = { frame = "0x100", signal = "Model" }
 model = { S = { identify = "Small" } }
 solar = [{ power = { frame = "0x200", signal = "D" } }]
 
-[device.battery]
+[node.product.device.battery]
 level = { frame = "256", signal = "A" }
 voltage = { frame = "0x100", signal = "B" }
 current = { frame = "0x200", signal = "B" }
@@ -54,12 +54,12 @@ fn references(device: &Device) -> Vec<(&'static str, SignalRef)> {
     let battery = device.battery.clone().unwrap_or_default();
     let solar = device.solar.first().cloned().unwrap_or_default();
     [
-        ("device.identify", device.identify.clone()),
-        ("device.battery.level", battery.level),
-        ("device.battery.voltage", battery.voltage),
-        ("device.battery.current", battery.current),
-        ("device.battery.power", battery.power),
-        ("device.solar[0].power", solar.power),
+        ("node.product.device.identify", device.identify.clone()),
+        ("node.product.device.battery.level", battery.level),
+        ("node.product.device.battery.voltage", battery.voltage),
+        ("node.product.device.battery.current", battery.current),
+        ("node.product.device.battery.power", battery.power),
+        ("node.product.device.solar[0].power", solar.power),
     ]
     .into_iter()
     .filter_map(|(at, reference)| Some((at, reference?)))
@@ -69,10 +69,10 @@ fn references(device: &Device) -> Vec<(&'static str, SignalRef)> {
 /// The unit of the signal each reference means.
 fn units(text: &str) -> BTreeMap<&'static str, Option<String>> {
     let catalogue = Catalogue::parse(text).unwrap();
-    references(catalogue.device.as_ref().unwrap())
+    references(catalogue.nodes[0].device.as_ref().unwrap())
         .into_iter()
         .map(|(at, reference)| {
-            let found = catalogue.resolve(&reference).ok();
+            let found = catalogue.resolve("product", &reference).ok();
             (at, found.map(|f| f.signal.unit.clone().unwrap()))
         })
         .collect()
@@ -84,7 +84,7 @@ fn respells(text: &str, op: &Json, at: &str, to: (&str, &str)) -> String {
     let after = apply(text, std::slice::from_ref(op));
     assert_eq!(units(&after), units(text), "{after}");
     let catalogue = Catalogue::parse(&after).unwrap();
-    let references = references(catalogue.device.as_ref().unwrap());
+    let references = references(catalogue.nodes[0].device.as_ref().unwrap());
     let (_, reference) = references.iter().find(|(place, _)| *place == at).unwrap();
     let spelt = (reference.frame.as_deref(), reference.signal.as_deref());
     assert_eq!(spelt, (Some(to.0), Some(to.1)), "{after}");
@@ -139,26 +139,55 @@ fn the_file_is_sound_and_every_reference_resolves() {
     assert_eq!(validate(PACK), []);
     assert!(units(PACK).values().all(Option::is_some));
     let catalogue = Catalogue::parse(PACK).unwrap();
-    assert!(catalogue.identify(&IdentifyValue::Number(1)).is_ok());
+    assert!(
+        catalogue
+            .identify("product", &IdentifyValue::Number(1))
+            .is_ok()
+    );
 }
 
 #[test]
 fn a_renamed_frame_is_followed_however_the_reference_spells_it() {
     for op in rename_frames("0x100", "0x101") {
-        respells(PACK, &op, "device.battery.level", ("0x101", "A"));
-        respells(PACK, &op, "device.battery.voltage", ("0x101", "B"));
-        respells(PACK, &op, "device.battery.current", ("0x200", "B"));
+        respells(
+            PACK,
+            &op,
+            "node.product.device.battery.level",
+            ("0x101", "A"),
+        );
+        respells(
+            PACK,
+            &op,
+            "node.product.device.battery.voltage",
+            ("0x101", "B"),
+        );
+        respells(
+            PACK,
+            &op,
+            "node.product.device.battery.current",
+            ("0x200", "B"),
+        );
     }
     for op in rename_frames("0x200", "0x300") {
-        respells(PACK, &op, "device.battery.power", ("0x300", "C"));
+        respells(
+            PACK,
+            &op,
+            "node.product.device.battery.power",
+            ("0x300", "C"),
+        );
     }
 }
 
 #[test]
 fn a_respelt_frame_keeps_the_references_that_still_name_it() {
     for op in rename_frames("0x100", "0x0100") {
-        respells(PACK, &op, "device.battery.level", ("256", "A"));
-        respells(PACK, &op, "device.battery.voltage", ("0x0100", "B"));
+        respells(PACK, &op, "node.product.device.battery.level", ("256", "A"));
+        respells(
+            PACK,
+            &op,
+            "node.product.device.battery.voltage",
+            ("0x0100", "B"),
+        );
     }
 }
 
@@ -166,16 +195,36 @@ fn a_respelt_frame_keeps_the_references_that_still_name_it() {
 fn a_signal_renamed_in_a_list_or_a_case_is_followed_through_every_mirror() {
     let a = json!({ "name": "New", "start_bit": 0, "bit_length": 8, "unit": "a" });
     for op in writes(&PLAIN, 0, &a) {
-        respells(PACK, &op, "device.battery.level", ("256", "New"));
+        respells(
+            PACK,
+            &op,
+            "node.product.device.battery.level",
+            ("256", "New"),
+        );
     }
     for op in writes(&CASE_1, 0, &b("New")) {
-        respells(PACK, &op, "device.battery.voltage", ("0x100", "New"));
-        respells(PACK, &op, "device.battery.current", ("0x200", "New"));
+        respells(
+            PACK,
+            &op,
+            "node.product.device.battery.voltage",
+            ("0x100", "New"),
+        );
+        respells(
+            PACK,
+            &op,
+            "node.product.device.battery.current",
+            ("0x200", "New"),
+        );
     }
     let c = json!({ "name": "New", "start_bit": 32, "bit_length": 8, "signed": true, "unit": "c" });
     let rewritten = json!({ "op": "SetTable", "path": CASE_7, "value": { "signals": [c] } });
     for op in writes(&CASE_7, 0, &c).into_iter().chain([rewritten]) {
-        respells(PACK, &op, "device.battery.power", ("0x200", "New"));
+        respells(
+            PACK,
+            &op,
+            "node.product.device.battery.power",
+            ("0x200", "New"),
+        );
     }
 }
 
@@ -185,33 +234,41 @@ fn a_renamed_case_and_a_signal_moved_between_cases_keep_their_references() {
     respells(
         PACK,
         &rename_key(parent, "1", "3-4"),
-        "device.battery.voltage",
+        "node.product.device.battery.voltage",
         ("0x100", "B"),
     );
     respells(
         PACK,
         &rename_key(parent, "2", "9"),
-        "device.battery.power",
+        "node.product.device.battery.power",
         ("0x200", "C"),
     );
     let moved = json!({ "op": "SetTable", "path": parent, "value": {
         "1": { "signals": [] }, "5": { "signals": [b("B")] }
     } });
-    respells(PACK, &moved, "device.battery.voltage", ("0x100", "B"));
+    respells(
+        PACK,
+        &moved,
+        "node.product.device.battery.voltage",
+        ("0x100", "B"),
+    );
 }
 
 #[test]
 fn a_case_renamed_over_another_leaves_that_ones_references_to_be_reported() {
     let after = apply(PACK, &[rename_key(&CASE_1[..4], "2", "1")]);
     let units = units(&after);
-    assert_eq!(units["device.battery.voltage"], None);
-    assert_eq!(units["device.battery.power"].as_deref(), Some("c"));
+    assert_eq!(units["node.product.device.battery.voltage"], None);
+    assert_eq!(
+        units["node.product.device.battery.power"].as_deref(),
+        Some("c")
+    );
     let fields: Vec<_> = validate(&after).into_iter().map(|f| f.field).collect();
     assert_eq!(
         fields,
         [
-            "device.battery.voltage.signal",
-            "device.battery.current.signal"
+            "node.product.device.battery.voltage.signal",
+            "node.product.device.battery.current.signal"
         ]
     );
 }
@@ -243,7 +300,7 @@ fn a_used_name_is_refused_on_a_second_signal_of_the_frame_or_of_a_mirror() {
         assert_eq!(
             refused(PACK, &add),
             format!(
-                "frame '{frame}' would have two signals called 'B', and [device] refers to one of them; rename one to something else first"
+                "frame '{frame}' would have two signals called 'B', and [node.product.device] refers to one of them; rename one to something else first"
             )
         );
     }
@@ -255,7 +312,10 @@ fn a_name_that_is_gone_is_not_given_to_another_signal_even_through_a_mirror() {
     for op in writes(&CASE_1, 0, &b("C")) {
         let why = refused(&text, &op);
         assert!(why.contains("signal 'C' of frame '0x200'"), "{why}");
-        assert!(why.contains("point [device] at 'B' first"), "{why}");
+        assert!(
+            why.contains("point [node.product.device] at 'B' first"),
+            "{why}"
+        );
     }
 }
 
@@ -268,12 +328,15 @@ fn a_mirrors_own_signal_stands_in_for_its_sources_without_a_false_rename() {
     let text = PACK.replace("signal = \"D\"", "signal = \"A\"");
     let after = apply(&text, &[own("A")]);
     assert_eq!(
-        units(&after)["device.solar[0].power"].as_deref(),
+        units(&after)["node.product.device.solar[0].power"].as_deref(),
         Some("own")
     );
     let after = apply(&text, &[own("Z")]);
-    assert_eq!(units(&after)["device.solar[0].power"], None);
-    assert_eq!(units(&after)["device.battery.level"].as_deref(), Some("a"));
+    assert_eq!(units(&after)["node.product.device.solar[0].power"], None);
+    assert_eq!(
+        units(&after)["node.product.device.battery.level"].as_deref(),
+        Some("a")
+    );
 }
 
 /// Own signals of a mirror over its source's bits, two of them on the same ones,
@@ -281,10 +344,10 @@ fn a_mirrors_own_signal_stands_in_for_its_sources_without_a_false_rename() {
 const LAYERS: &str = r#"[meta]
 name = "x"
 
-[device]
+[node.product.device]
 protocol = "can"
 
-[device.battery]
+[node.product.device.battery]
 level = { frame = "0x200", signal = "D" }
 voltage = { frame = "0x100", signal = "A" }
 positive = "charging"
@@ -307,9 +370,9 @@ const MIRROR: [&str; 3] = ["frame", "can", "0x200"];
 
 #[test]
 fn a_name_that_is_gone_is_not_given_to_a_signal_the_mirror_hid() {
-    let level = |text: &str| units(text)["device.battery.level"].clone();
+    let level = |text: &str| units(text)["node.product.device.battery.level"].clone();
     let c = |start_bit: u32| json!({ "name": "C", "start_bit": start_bit, "bit_length": 8, "unit": "c" });
-    let why = "[device] refers to a signal 'D' of frame '0x200', which it didn't have, and this would uncover one called that, which the frame's own signals or mux hid; rename that one, or take the reference out, first";
+    let why = "[node.product.device] refers to a signal 'D' of frame '0x200', which it didn't have, and this would uncover one called that, which the frame's own signals or mux hid; rename that one, or take the reference out, first";
 
     let gone = apply(LAYERS, &[remove(&MIRROR, 0)]);
     assert_eq!(level(&gone), None);
@@ -322,7 +385,7 @@ fn a_name_that_is_gone_is_not_given_to_a_signal_the_mirror_hid() {
     assert_eq!(level(&gone), None);
     let uncover = [remove(&MIRROR, 0), writes(&MIRROR, 0, &c(40))[0].clone()];
     let renamed = json!({ "name": "E", "start_bit": 24, "bit_length": 8, "unit": "source" });
-    let no_reference = json!({ "op": "SetDeviceBattery" });
+    let no_reference = json!({ "op": "SetDeviceBattery", "node": "product" });
     for op in uncover {
         assert_eq!(refused(&gone, &op), why);
         let after = apply(&gone, &[writes(&PLAIN, 1, &renamed)[0].clone(), op.clone()]);
@@ -335,7 +398,7 @@ fn a_name_that_is_gone_is_not_given_to_a_signal_the_mirror_hid() {
 fn a_mux_of_its_own_taken_from_a_mirror_does_not_give_a_name_that_is_gone() {
     let own_mux =
         format!("{PACK}\n[frame.can.0x200.mux]\nname = \"Own\"\nstart_bit = 16\nbit_length = 8\n");
-    assert_eq!(units(&own_mux)["device.battery.current"], None);
+    assert_eq!(units(&own_mux)["node.product.device.battery.current"], None);
     let delete = json!({ "op": "DeleteAtPath", "path": ["frame", "can", "0x200", "mux"] });
     assert!(refused(&own_mux, &delete).contains("would uncover one called that"));
 }
@@ -343,7 +406,7 @@ fn a_mux_of_its_own_taken_from_a_mirror_does_not_give_a_name_that_is_gone() {
 #[test]
 fn a_name_that_is_gone_may_come_with_a_frame_the_mirror_is_set_to() {
     let text = PACK.replace("mirror_of = \"0x100\"\n", "");
-    assert_eq!(units(&text)["device.battery.current"], None);
+    assert_eq!(units(&text)["node.product.device.battery.current"], None);
     let mirror = json!({ "op": "UpsertFrame", "protocol": "can", "key": "0x200",
         "value": { "mirror_of": "0x100" } });
     assert_eq!(units(&apply(&text, &[mirror])), units(PACK));
@@ -358,12 +421,12 @@ fn an_own_signal_taken_from_a_mirror_shows_the_sources_of_the_same_name_and_bits
             "name = \"C\", start_bit = 40",
         );
     assert_eq!(
-        units(&text)["device.battery.level"].as_deref(),
+        units(&text)["node.product.device.battery.level"].as_deref(),
         Some("under")
     );
     let after = apply(&text, &[remove(&MIRROR, 1)]);
     assert_eq!(
-        units(&after)["device.battery.level"].as_deref(),
+        units(&after)["node.product.device.battery.level"].as_deref(),
         Some("source")
     );
 }
@@ -374,9 +437,15 @@ fn a_frame_is_not_deleted_while_others_of_its_number_would_take_the_reference() 
     let text = LAYERS.replace("mirror_of = \"0x100\"\n", "");
     assert_eq!(
         refused(&text, &delete),
-        "[device] refers to frame '0x100', and this would leave that to '0x0100'; change [device] first"
+        "[node.product.device] refers to frame '0x100', and this would leave that to '0x0100'; change [node.product.device] first"
     );
-    apply(&text, &[json!({ "op": "SetDeviceBattery" }), delete]);
+    apply(
+        &text,
+        &[
+            json!({ "op": "SetDeviceBattery", "node": "product" }),
+            delete,
+        ],
+    );
 }
 
 #[test]
@@ -397,9 +466,19 @@ fn an_extended_frame_with_the_same_number_does_not_take_the_references() {
     let add = json!({ "op": "UpsertFrame", "protocol": "can", "key": "0x0100", "value": {
         "extended": true, "signals": [{ "name": "A", "start_bit": 0, "bit_length": 8, "unit": "x" }]
     } });
-    let both = respells(PACK, &add, "device.battery.level", ("0x100", "A"));
+    let both = respells(
+        PACK,
+        &add,
+        "node.product.device.battery.level",
+        ("0x100", "A"),
+    );
     for op in rename_frames("0x100", "0x300") {
-        respells(&both, &op, "device.battery.level", ("0x300", "A"));
+        respells(
+            &both,
+            &op,
+            "node.product.device.battery.level",
+            ("0x300", "A"),
+        );
     }
 
     let text = format!("{PACK}{EXTENDED}").replace("\"256\"", "\"0x100\"");
@@ -407,7 +486,7 @@ fn an_extended_frame_with_the_same_number_does_not_take_the_references() {
     let text = text.replace("mirror_of = \"0x100\"\n", "");
     assert_eq!(
         refused(&text, &delete),
-        "[device] refers to frame '0x100', and this would leave that to '0x0100'; change [device] first"
+        "[node.product.device] refers to frame '0x100', and this would leave that to '0x0100'; change [node.product.device] first"
     );
 }
 
@@ -416,7 +495,7 @@ fn a_used_frame_is_not_put_in_the_file_twice() {
     let add = json!({ "op": "AddFrame", "protocol": "can", "key": "0x0100", "frame": {} });
     assert_eq!(
         refused(PACK, &add),
-        "frame '0x100' would be in the file twice, spelt differently, and [device] refers to it; give one of them another id first"
+        "frame '0x100' would be in the file twice, spelt differently, and [node.product.device] refers to it; give one of them another id first"
     );
 }
 
@@ -442,7 +521,7 @@ mod protocol {
          signals = [{ name = \"A\", start_bit = 0, bit_length = 16, unit = \"r\" }]\n";
 
     fn in_use(text: &str) -> Result<DeviceProtocol, ProtocolError> {
-        Catalogue::parse(text).unwrap().device_protocol()
+        Catalogue::parse(text).unwrap().device_protocol("product")
     }
 
     fn add_register() -> Json {
@@ -461,12 +540,12 @@ mod protocol {
             1
         );
 
-        let inline = "device = { identify = { frame = \"0x1\", signal = \"A\" } }\n\
+        let inline = "node = { product = { device = { identify = { frame = \"0x1\", signal = \"A\" } } } }\n\
              frame = { can = { 0x1 = { signals = [{ name = \"A\", start_bit = 0, bit_length = 8 }] } } }\n";
         let after = apply(inline, &[add_register()]);
         assert!(
             after.starts_with(
-                "device = { identify = { frame = \"0x1\", signal = \"A\" }, protocol = \"can\" }\n"
+                "node = { product = { device = { identify = { frame = \"0x1\", signal = \"A\" }, protocol = \"can\" } } }\n"
             ),
             "{after}"
         );
@@ -474,7 +553,7 @@ mod protocol {
 
     #[test]
     fn with_no_reference_to_keep_the_second_protocol_is_left_to_be_reported() {
-        let text = "[device]\nkind = \"x\"\n[frame.can.0x1]\n";
+        let text = "[node.product.device]\nkind = \"x\"\n[frame.can.0x1]\n";
         let after = apply(text, &[add_register()]);
         assert_eq!(in_use(&after), Err(ProtocolError::Undecided));
     }
@@ -482,7 +561,7 @@ mod protocol {
     #[test]
     fn a_protocol_left_out_of_a_save_stays_where_the_file_needs_it() {
         let text = format!("{PACK}{REGISTER}");
-        let save = json!({ "op": "SetDevice", "device": { "kind": "battery" } });
+        let save = json!({ "op": "SetDevice", "node": "product","device": { "kind": "battery" } });
         assert_eq!(
             in_use(&apply(&text, std::slice::from_ref(&save))),
             Ok(DeviceProtocol::Can)
@@ -492,11 +571,11 @@ mod protocol {
 
     #[test]
     fn another_protocol_is_refused_while_a_reference_would_mean_something_else() {
-        let set = |protocol: &str| json!({ "op": "SetTable", "path": ["device"], "value": { "protocol": protocol } });
+        let set = |protocol: &str| json!({ "op": "SetTable", "path": ["node", "product", "device"], "value": { "protocol": protocol } });
         let text = format!("{PACK}{REGISTER}").replace("\"256\"", "\"0x100\"");
         assert_eq!(
             refused(&text, &set("modbus")),
-            "[device] refers to signal 'A' of frame '0x100' over can, and protocol 'modbus' would change what that is; take the reference out first"
+            "[node.product.device] refers to signal 'A' of frame '0x100' over can, and protocol 'modbus' would change what that is; take the reference out first"
         );
         assert!(refused(PACK, &set("uds")).contains("would change what"));
         let after = apply(PACK, &[set("modbus")]);
@@ -507,7 +586,7 @@ mod protocol {
     fn naming_the_protocol_where_none_could_be_told_is_allowed() {
         let text = format!("{PACK}{REGISTER}").replace("protocol = \"can\"\n", "");
         assert_eq!(in_use(&text), Err(ProtocolError::Undecided));
-        let set = json!({ "op": "SetDevice", "device": { "protocol": "can" } });
+        let set = json!({ "op": "SetDevice", "node": "product","device": { "protocol": "can" } });
         assert_eq!(units(&apply(&text, &[set])), units(PACK));
     }
 }

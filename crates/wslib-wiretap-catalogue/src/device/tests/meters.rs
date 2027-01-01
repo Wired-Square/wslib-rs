@@ -4,11 +4,11 @@ const METER: &str = r#"
 [meta]
 name = "x"
 
-[device]
+[node.product.device]
 kind = "meter"
 protocol = "modbus"
 
-[[ device.meter ]]
+[[ node.product.device.meter ]]
 power     = { frame = "live", signal = "Power" }
 imported  = { frame = "energy", signal = "Imported" }
 exported  = { frame = "energy", signal = "Exported" }
@@ -48,20 +48,20 @@ fn meter(edits: &[(&str, &str)]) -> String {
 fn two(first: &str, second: &str) -> String {
     meter(&[
         (
-            "[[ device.meter ]]",
-            &format!("[[ device.meter ]]\n{first}"),
+            "[[ node.product.device.meter ]]",
+            &format!("[[ node.product.device.meter ]]\n{first}"),
         ),
         (
             "[frame.modbus.live]",
             &format!(
-                "[[ device.meter ]]\n{second}\nimported = {{ frame = \"energy\", signal = \"Imported\" }}\n\n[frame.modbus.live]"
+                "[[ node.product.device.meter ]]\n{second}\nimported = {{ frame = \"energy\", signal = \"Imported\" }}\n\n[frame.modbus.live]"
             ),
         ),
     ])
 }
 
 fn meters(text: &str) -> Vec<DeviceMeter> {
-    Catalogue::parse(text).unwrap().device.unwrap().meters
+    device(text).meters
 }
 
 /// A meter on CAN that reads its power through a mirror, from a mux case.
@@ -69,7 +69,7 @@ const ON_CAN: &str = r#"
 [meta]
 name = "x"
 
-[device]
+[node.product.device]
 protocol = "can"
 meter = [{ power = { frame = "0x200", signal = "Power" }, positive = "exporting" }]
 
@@ -116,24 +116,28 @@ mod parse {
             (
                 "power     = { frame = \"live\", signal = \"Power\" }",
                 "power = 5",
-                "device.meter[0].power",
+                "node.product.device.meter[0].power",
             ),
-            (POSITIVE, "positive = \"up\"\n", "device.meter[0].positive"),
+            (
+                POSITIVE,
+                "positive = \"up\"\n",
+                "node.product.device.meter[0].positive",
+            ),
             (
                 POSITIVE,
                 "positive = \"charging\"\n",
-                "device.meter[0].positive",
+                "node.product.device.meter[0].positive",
             ),
             (
                 POSITIVE,
                 &format!("{POSITIVE}name = 1\n"),
-                "device.meter[0].name",
+                "node.product.device.meter[0].name",
             ),
         ] {
             let text = meter(&[(from, to)]);
             let catalogue = Catalogue::parse(&text).unwrap();
             assert_eq!(catalogue.frames, whole.frames, "{to}");
-            let read = &catalogue.device.unwrap().meters[0];
+            let read = &meters(&text)[0];
             assert_eq!(read.imported, meters(METER)[0].imported, "{to}");
             assert_eq!(fields(&validate(&text)), [lost], "{to}");
         }
@@ -141,17 +145,18 @@ mod parse {
 
     #[test]
     fn an_entry_that_is_no_table_keeps_the_place_of_those_after_it() {
-        let text = "[device]\nmeter = [1, { name = \"B\" }]";
+        let text = "[node.product.device]\nmeter = [1, { name = \"B\" }]";
         assert_eq!(meters(text)[1].name.as_deref(), Some("B"));
-        let text = "[meta]\nname = \"x\"\n[device]\nmeter = { name = \"B\" }";
-        one_finding(text, "device.meter", "array of tables");
+        let text = "[meta]\nname = \"x\"\n[node.product.device]\nmeter = { name = \"B\" }";
+        one_finding(text, "node.product.device.meter", "array of tables");
     }
 
     #[test]
     fn a_meter_survives_json() {
         let catalogue = Catalogue::parse(METER).unwrap();
         let json = serde_json::to_value(&catalogue).unwrap();
-        assert_eq!(json["device"]["meters"][0]["positive"], "importing");
+        let served = &json["nodes"][0]["device"]["meters"];
+        assert_eq!(served[0]["positive"], "importing");
         assert_eq!(
             serde_json::from_value::<Catalogue>(json).unwrap(),
             catalogue
@@ -162,7 +167,7 @@ mod parse {
     fn a_reading_resolves_through_a_mirror_and_a_mux_case() {
         let catalogue = Catalogue::parse(ON_CAN).unwrap();
         let power = meters(ON_CAN).remove(0).power.unwrap();
-        let found = catalogue.resolve(&power).unwrap();
+        let found = catalogue.resolve(NODE, &power).unwrap();
         assert_eq!(found.signal.unit.as_deref(), Some("W"));
         assert_eq!(found.mux_path[0].case, "1");
         assert_eq!(found.interval_ms, Some(100));
@@ -182,11 +187,11 @@ mod findings {
 
     #[test]
     fn a_meter_on_any_kind_of_device() {
-        let (_, listed) = METER.split_once("[[ device.meter ]]").unwrap();
+        let (_, listed) = METER.split_once("[[ node.product.device.meter ]]").unwrap();
         let (listed, frames) = listed.split_once("[frame.").unwrap();
         let text = hybrid(&[(
-            "[device.capability]",
-            &format!("[[ device.meter ]]{listed}[device.capability]"),
+            "[node.product.device.capability]",
+            &format!("[[ node.product.device.meter ]]{listed}[node.product.device.capability]"),
         )]);
         let text = format!("{text}\n[frame.{frames}");
         assert_eq!(validate(&text), []);
@@ -197,7 +202,7 @@ mod findings {
     fn positive_is_needed_for_a_signed_power_alone() {
         one_finding(
             &meter(&[(POSITIVE, "")]),
-            "device.meter[0].positive",
+            "node.product.device.meter[0].positive",
             "signed power",
         );
         let unsigned = ("signed = true, ", "");
@@ -210,7 +215,7 @@ mod findings {
     #[test]
     fn each_of_several_meters_needs_a_name_of_its_own() {
         assert_eq!(validate(&two("name = \"Grid\"", "name = \"Shed\"")), []);
-        let name = "device.meter[1].name";
+        let name = "node.product.device.meter[1].name";
         one_finding(&two("name = \"Grid\"", ""), name, "needs a name");
         one_finding(
             &two("name = \"Grid\"", "name = \" \""),
@@ -230,7 +235,10 @@ mod findings {
         );
         assert_eq!(validate(&two("name = \"Grid\"", "name = \"grid\"")), []);
         let neither = validate(&two("", ""));
-        assert_eq!(fields(&neither), ["device.meter[0].name", name]);
+        assert_eq!(
+            fields(&neither),
+            ["node.product.device.meter[0].name", name]
+        );
     }
 
     #[test]
@@ -240,9 +248,9 @@ mod findings {
         assert_eq!(
             fields(&validate(&text)),
             [
-                "device.protocol",
-                "device.meter[0].name",
-                "device.meter[1].name"
+                "node.product.device.protocol",
+                "node.product.device.meter[0].name",
+                "node.product.device.meter[1].name"
             ]
         );
     }
@@ -275,7 +283,7 @@ mod findings {
             ("current", "unit = \"A\"", "A", &["a"], &["mA", "Ah", "V"]),
             ("frequency", "unit = \"Hz\"", "Hz", &["hz"], &["kHz", "s"]),
         ] {
-            let field = format!("device.meter[0].{key}");
+            let field = format!("node.product.device.meter[0].{key}");
             for none in ["notes = \"\"", "unit = \"\"", "unit = \"  \""] {
                 one_finding(&meter(&[(unit, none)]), &field, "has no unit");
             }
@@ -320,7 +328,7 @@ mod findings {
         ] {
             one_finding(
                 &meter(&[(reference, to)]),
-                &format!("device.meter[0].imported{part}"),
+                &format!("node.product.device.meter[0].imported{part}"),
                 message,
             );
         }
@@ -329,7 +337,7 @@ mod findings {
                 "exported  = { frame = \"energy\", signal = \"Exported\" }\n",
                 "",
             ),
-            "device.meter[0].imported.signal",
+            "node.product.device.meter[0].imported.signal",
             "more than one signal",
         );
         one_finding(
@@ -343,7 +351,7 @@ mod findings {
                     ("frame = \"0x200\"", "frame = \"0x100\""),
                 ],
             ),
-            "device.meter[0].power.frame",
+            "node.product.device.meter[0].power.frame",
             "tunnel",
         );
     }
@@ -358,14 +366,15 @@ mod noted {
             "",
             "voltage = { frame = \"live\", signal = \"Voltage\" }\ncurrent = { frame = \"live\", signal = \"Current\" }\n",
         ] {
-            let text = format!("[[ device.meter ]]\n{readings}");
+            let text = format!("[[ node.product.device.meter ]]\n{readings}");
             let notes = notes(&text);
-            assert_eq!(fields(&notes), ["device.meter[0].power"]);
+            assert_eq!(fields(&notes), ["node.product.device.meter[0].power"]);
             assert!(notes[0].message.contains("power, or a running total"));
         }
         for total in ["imported", "exported"] {
-            let text =
-                format!("[[ device.meter ]]\n{total} = {{ frame = \"a\", signal = \"b\" }}\n");
+            let text = format!(
+                "[[ node.product.device.meter ]]\n{total} = {{ frame = \"a\", signal = \"b\" }}\n"
+            );
             assert_eq!(notes(&text), [], "{total} alone is sound");
         }
     }
@@ -378,7 +387,7 @@ mod noted {
         ] {
             assert_eq!(validate(&text), []);
             let notes = notes(&text);
-            assert_eq!(fields(&notes), ["device.meter[0].power"]);
+            assert_eq!(fields(&notes), ["node.product.device.meter[0].power"]);
             assert!(notes[0].message.contains("needs a max"));
         }
     }

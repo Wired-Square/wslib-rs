@@ -3,25 +3,25 @@ name = "Battery"
 version = 1
 default_frame = "can"
 
-[device]
-kind = "hv_battery"
-protocol = "can"
-
-[device.can]
+[meta.can]
 bitrate = 500000
 data_bitrate = 2000000
 
-[device.identify]
+[node.product.device]
+kind = "hv_battery"
+protocol = "can"
+
+[node.product.device.identify]
 frame = "0x505"
 signal = "Model"
 
-[device.model.Small]
+[node.product.device.model.Small]
 identify = 1
 
-[device.model.Big]
+[node.product.device.model.Big]
 identify = "Big"
 
-[device.battery]
+[node.product.device.battery]
 level = { frame = "0x505", signal = "Level" }
 voltage = { frame = "1285", signal = "Voltage" }
 current = { frame = "0x605", signal = "Current" }
@@ -29,7 +29,7 @@ positive = "charging"
 charged = { frame = "0x705", signal = "Charged" }
 discharged = { frame = "0x705", signal = "Discharged" }
 
-[device.capability]
+[node.product.device.capability]
 max_charge = { frame = "0x605", signal = "Max_Charge" }
 
 [frame.can.0x505]

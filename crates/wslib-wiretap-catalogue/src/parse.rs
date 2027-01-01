@@ -559,6 +559,32 @@ pub(crate) fn declares_node(root: &Value, node: &str) -> bool {
         .is_some()
 }
 
+/// The node a Modbus frame's own `node` names. One that isn't text reads as its
+/// type, so that it names no node rather than being passed over.
+pub(crate) fn named_node(frame: &Value) -> Option<&str> {
+    get(frame, "node").map(|node| node.as_str().unwrap_or(node.type_str()))
+}
+
+/// The address `table` gives in `key`, if any. One that can't be read is the
+/// `Err`, as taking it as left out would put another address in its place.
+pub(crate) fn given_address<'a>(table: &'a Value, key: &str) -> Result<Option<u8>, &'a Value> {
+    match get(table, key) {
+        None => Ok(None),
+        Some(given) => as_u8(table, key).map(Some).ok_or(given),
+    }
+}
+
+/// `value` as a message shows it, with text in quotes.
+pub(crate) fn spelt(value: &Value) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| value.type_str().to_string())
+}
+
+/// The address of a Modbus frame or node that gives none: the file's, else 1.
+pub(crate) fn file_device_address(root: &Value) -> Result<u8, &Value> {
+    let given = modbus_section(root).map_or(Ok(None), |m| given_address(m, "device_address"));
+    Ok(given?.unwrap_or(1))
+}
+
 /// Parse the `[node]` table into ordered peer definitions.
 fn parse_nodes(root: &Value) -> Vec<NodeDef> {
     let Some(table) = get(root, "node").and_then(Value::as_table) else {
@@ -566,11 +592,16 @@ fn parse_nodes(root: &Value) -> Vec<NodeDef> {
     };
     table
         .iter()
-        .map(|(name, body)| NodeDef {
-            name: name.clone(),
-            device_address: as_u8(body, "device_address"),
-            notes: parse_notes(body),
-            uds: get(body, "uds").and_then(parse_uds_tables),
+        .map(|(name, body)| {
+            let address = given_address(body, "device_address");
+            NodeDef {
+                name: name.clone(),
+                device_address: address.ok().flatten(),
+                unreadable_address: address.err().map(spelt),
+                notes: parse_notes(body),
+                uds: get(body, "uds").and_then(parse_uds_tables),
+                device: read_device(root, name, &mut Vec::new()),
+            }
         })
         .collect()
 }
@@ -768,7 +799,10 @@ pub(crate) fn parse_can_config(root: &Value) -> Option<CanConfig> {
             .and_then(|c| get(c, "config"))
     })?;
 
+    let rate = |key| as_u32(section, key).filter(|rate| *rate > 0);
     let cfg = CanConfig {
+        bitrate: rate("bitrate"),
+        data_bitrate: rate("data_bitrate"),
         default_byte_order: endianness_at(section, "default_byte_order")
             .or_else(|| endianness_at(section, "default_endianness")),
         default_interval: as_i64(section, "default_interval").and_then(|i| u64::try_from(i).ok()),
@@ -848,6 +882,7 @@ fn parse_modbus_config(root: &Value) -> Option<ModbusConfig> {
     };
     let cfg = ModbusConfig {
         device_address: as_u8(section, "device_address"),
+        port: as_u16(section, "port").filter(|port| *port > 0),
         register_base,
         default_interval: as_i64(section, "default_interval").and_then(|i| u64::try_from(i).ok()),
         default_byte_order: endianness_at(section, "default_byte_order")
@@ -937,6 +972,7 @@ fn modbus_frames(text: &str) -> Vec<Frame> {
                 modbus_register_type: Some(f.register_type),
                 modbus_register_count: Some(f.length),
                 modbus_node: f.node.clone(),
+                modbus_named_node: None,
                 modbus_device_address: Some(f.device_address),
                 uds_request: None,
                 uds_side: None,
@@ -1074,6 +1110,7 @@ impl Catalogue {
                     modbus_register_type: None,
                     modbus_register_count: None,
                     modbus_node: None,
+                    modbus_named_node: None,
                     modbus_device_address: None,
                     uds_request: None,
                     uds_side: None,
@@ -1118,6 +1155,7 @@ impl Catalogue {
                     modbus_register_type: None,
                     modbus_register_count: None,
                     modbus_node: None,
+                    modbus_named_node: None,
                     modbus_device_address: None,
                     uds_request: None,
                     uds_side: None,
@@ -1134,8 +1172,8 @@ impl Catalogue {
         }
 
         // Modbus frames (reuse ModbusManifest for shorthands). The manifest
-        // drops the raw frame body, so backfill notes, the transmitter, signal
-        // confidence and notes, and inheritance flags from the `[frame.modbus]`
+        // drops the raw frame body, so backfill notes, the transmitter, the named
+        // node, signal confidence and notes, and inheritance flags from `[frame.modbus]`
         // table here (device address / register base come from `[meta.modbus]`,
         // so they're always inherited when present).
         let modbus_base = frames.len();
@@ -1146,6 +1184,7 @@ impl Catalogue {
             frame.transmitter = body
                 .and_then(|b| as_str(b, "transmitter"))
                 .map(str::to_string);
+            frame.modbus_named_node = body.and_then(named_node).map(str::to_string);
             let raw = body
                 .and_then(|b| get(b, "signals"))
                 .and_then(Value::as_array)
@@ -1221,8 +1260,7 @@ impl Catalogue {
             nodes.push(NodeDef {
                 name,
                 device_address: Some(addr),
-                notes: Vec::new(),
-                uds: None,
+                ..NodeDef::default()
             });
         }
         frames.extend(uds_frames(root));
@@ -1239,7 +1277,6 @@ impl Catalogue {
             uds,
             frames,
             nodes,
-            device: read_device(root, &mut Vec::new()),
             effective_defaults,
         }
     }

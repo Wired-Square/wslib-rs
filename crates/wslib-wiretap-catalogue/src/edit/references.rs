@@ -1,18 +1,20 @@
-//! `[device]` names the frames, signals and enum labels of its protocol, so an
-//! op that renames one takes its references along. An op that would leave a
-//! reference meaning another frame, signal or number is refused, as a command
-//! would go there, or a reading come from there, with nothing to say so. All are
-//! compared as the parser compares them: exactly, but for a CAN frame, which is
-//! its number. A frame that mirrors another has that one's signals too, so a
-//! signal is followed from where it is written to every frame that has it.
+//! A node's `device` names the frames, signals and enum labels of its protocol,
+//! so an op that renames one takes its references along, in every node. An op
+//! that would leave a reference meaning another frame, signal or number is
+//! refused, as a command would go there, or a reading come from there, with
+//! nothing to say so. All are compared as the parser compares them: exactly, but
+//! for a CAN frame, which is its number. A frame that mirrors another has that
+//! one's signals too, so a signal is followed from where it is written to every
+//! frame that has it.
 
 use std::collections::BTreeMap;
 
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
-use super::sources::{CanFrames, Numbers, moved_frame};
+use super::device::path;
+use super::sources::{CanFrames, Numbers, moved_frame, plain_table};
 use super::typed::{val, write_field};
-use super::{EditOp, edit_table, key_list, norm};
+use super::{EditOp, edit_table, item_at_mut, norm};
 use crate::device::{
     DeviceProtocol, ProtocolError, ReferenceError, frame_sections, pick_can_frame, protocol_in_use,
 };
@@ -22,8 +24,13 @@ use crate::parse::{
     as_i64, as_str, enum_labels, get, id_ref_to_string, parse_enum_map, parse_id, raw_signals,
 };
 
-/// What `[device]` refers to, and the frames of its protocol, before an op.
+/// What one node's `device` refers to, and the frames of its protocol, before an
+/// op.
 pub(super) struct References {
+    /// The node's name once the op is done.
+    node: String,
+    /// The section, as a message names it.
+    device: String,
     used: Vec<Reference>,
     frames: Frames,
     renamed_frame: Option<(String, String)>,
@@ -98,21 +105,32 @@ enum Origin {
 }
 
 impl References {
-    /// `None` where `[device]` refers to nothing that can be told.
-    pub fn of(doc: &DocumentMut, op: &EditOp) -> Option<Self> {
-        let used = references(doc);
-        let protocol = protocol_in_use(given_protocol(doc).as_deref(), sections(doc)).ok()?;
-        (!used.is_empty()).then(|| {
-            let frames = Frames::of(doc, protocol);
-            let section = protocol.frames();
-            Self {
-                used,
-                renamed_frame: renamed_frame(op, section)
-                    .filter(|(from, _)| frames.own.contains_key(from)),
-                renamed_case: renamed_case(op, section),
-                edited: edited(op, section),
-                frames,
-            }
+    /// One for each node whose `device` refers to something that can be told.
+    pub fn of(doc: &DocumentMut, op: &EditOp) -> Vec<Self> {
+        let nodes = doc.get("node").and_then(Item::as_table_like);
+        let nodes = nodes.into_iter().flat_map(|nodes| nodes.iter());
+        nodes
+            .filter_map(|(node, _)| Self::of_node(doc, node, op))
+            .collect()
+    }
+
+    fn of_node(doc: &DocumentMut, node: &str, op: &EditOp) -> Option<Self> {
+        let used = references(doc, node);
+        if used.is_empty() {
+            return None;
+        }
+        let protocol = node_protocol(doc, node, given_protocol(doc, node).as_deref()).ok()?;
+        let frames = Frames::of(doc, protocol);
+        let section = protocol.frames();
+        Some(Self {
+            node: renamed_node(op, node).unwrap_or(node).to_string(),
+            device: format!("[node.{node}.device]"),
+            used,
+            renamed_frame: renamed_frame(op, section)
+                .filter(|(from, _)| frames.own.contains_key(from)),
+            renamed_case: renamed_case(op, section),
+            edited: edited(op, section),
+            frames,
         })
     }
 
@@ -128,7 +146,7 @@ impl References {
             .iter()
             .map(|reference| Ok((reference, self.moved(reference, &after)?)))
             .collect::<Result<BTreeMap<_, _>, String>>()?;
-        let device = doc.as_table_mut().get_mut("device");
+        let device = item_at_mut(doc, &path(&self.node, &[]));
         if let Some(device) = device.and_then(Item::as_table_like_mut) {
             each_reference(device, &mut |reference| {
                 moved.get(&reference).unwrap_or(reference).clone()
@@ -140,6 +158,7 @@ impl References {
     /// `reference` as it is spelt after the op. It then means the same signal
     /// and number as before, one the op added, or nothing.
     fn moved(&self, reference: &Reference, after: &Frames) -> Result<Reference, String> {
+        let device = &self.device;
         let mut moved = reference.clone();
         let was = self.frames.find(&reference.frame).ok();
         let Some(is) = self.moved_to(&mut moved, was, after)? else {
@@ -173,7 +192,7 @@ impl References {
         let means = named(new, name);
         if meant.len() == 1 && means.len() > 1 {
             return Err(format!(
-                "frame '{frame}' would have two signals called '{name}', and [device] refers to one of them; rename one to something else first"
+                "frame '{frame}' would have two signals called '{name}', and {device} refers to one of them; rename one to something else first"
             ));
         }
         for at in means {
@@ -183,30 +202,30 @@ impl References {
                 Origin::Was(was) if meant.contains(&was) => {}
                 _ if !was_said => {
                     return Err(format!(
-                        "[device] refers to a frame '{frame}', which no frame was called; {}",
-                        way_out(source)
+                        "{device} refers to a frame '{frame}', which no frame was called; {}",
+                        way_out(device, source)
                     ));
                 }
                 Origin::MovedOrRenamed => {
                     return Err(format!(
-                        "it can't be told whether signal '{name}' of frame '{frame}' was moved or renamed, and [device] refers to it; change the signals one at a time"
+                        "it can't be told whether signal '{name}' of frame '{frame}' was moved or renamed, and {device} refers to it; change the signals one at a time"
                     ));
                 }
                 Origin::Hidden if meant.is_empty() => {
                     return Err(format!(
-                        "[device] refers to a signal '{name}' of frame '{frame}', which it didn't have, and this would uncover one called that, which the frame's own signals or mux hid; rename that one, or take the reference out, first"
+                        "{device} refers to a signal '{name}' of frame '{frame}', which it didn't have, and this would uncover one called that, which the frame's own signals or mux hid; rename that one, or take the reference out, first"
                     ));
                 }
                 Origin::Was(was) if meant.is_empty() && is_only_one_called(old, was) => {
                     let present = old[was].name.as_deref().unwrap_or_default();
                     return Err(format!(
-                        "[device] refers to a signal '{name}' of frame '{frame}', which no signal was called; {}",
-                        way_out(present)
+                        "{device} refers to a signal '{name}' of frame '{frame}', which no signal was called; {}",
+                        way_out(device, present)
                     ));
                 }
                 _ => {
                     return Err(format!(
-                        "[device] refers to a signal '{name}' of frame '{frame}', and this would make that a different signal; use another name, or change [device] first"
+                        "{device} refers to a signal '{name}' of frame '{frame}', and this would make that a different signal; use another name, or change {device} first"
                     ));
                 }
             }
@@ -214,6 +233,7 @@ impl References {
         if let (Some(label), [was], Some(is)) = (&reference.label, &meant[..], kept) {
             let signal = format!("signal '{name}' of frame '{frame}'");
             moved.label = Some(moved_label(
+                device,
                 label,
                 &old[*was].labels,
                 &new[is].labels,
@@ -232,6 +252,7 @@ impl References {
         was: Option<&'a str>,
         after: &'a Frames,
     ) -> Result<Option<&'a str>, String> {
+        let device = &self.device;
         let names = after.find(&moved.frame).ok();
         let Some(was) = was else {
             return Ok(names);
@@ -243,7 +264,7 @@ impl References {
             return match left.find(|key| after.is_spelt(key, &moved.frame)) {
                 None => Ok(None),
                 Some(other) => Err(format!(
-                    "[device] refers to frame '{}', and this would leave that to '{other}'; change [device] first",
+                    "{device} refers to frame '{}', and this would leave that to '{other}'; change {device} first",
                     moved.frame
                 )),
             };
@@ -254,26 +275,26 @@ impl References {
         match after.find(is) {
             Ok(_) => Ok(Some(is)),
             Err(_) => Err(format!(
-                "frame '{is}' would be in the file twice, spelt differently, and [device] refers to it; give one of them another id first"
+                "frame '{is}' would be in the file twice, spelt differently, and {device} refers to it; give one of them another id first"
             )),
         }
     }
 
-    /// Keeps `[device]` on the protocol its references are in, by writing down
+    /// Keeps the device on the protocol its references are in, by writing down
     /// one that was only worked out. An op that names another is refused while a
     /// reference would then mean something else.
     fn keep_protocol(&self, doc: &mut DocumentMut) -> Result<(), String> {
         let was = self.frames.protocol;
-        let given = given_protocol(doc);
-        let is = protocol_in_use(given.as_deref(), sections(doc));
+        let given = given_protocol(doc, &self.node);
+        let is = node_protocol(doc, &self.node, given.as_deref());
         if is == Ok(was) || is == Err(ProtocolError::NoFrames) {
             return Ok(());
         }
-        let left = references(doc);
+        let left = references(doc, &self.node);
         let mut kept = left.iter().filter(|r| self.frames.has(r));
         let Some(given) = given else {
             if kept.next().is_some()
-                && let Some(device) = doc.get_mut("device")
+                && let Some(device) = item_at_mut(doc, &path(&self.node, &[]))
             {
                 edit_table(device, |d| write_field(d, "protocol", val(was.as_str())));
             }
@@ -284,7 +305,8 @@ impl References {
             kept.find(|r| self.used.contains(r) && new.as_ref().is_none_or(|new| new.has(r)));
         match changed {
             Some(Reference { frame, signal, .. }) => Err(format!(
-                "[device] refers to signal '{}' of frame '{frame}' over {was}, and protocol '{given}' would change what that is; take the reference out first",
+                "{} refers to signal '{}' of frame '{frame}' over {was}, and protocol '{given}' would change what that is; take the reference out first",
+                self.device,
                 signal.as_deref().unwrap_or_default()
             )),
             None => Ok(()),
@@ -497,10 +519,14 @@ fn push_can_signals(owner: &toml::Value, cases: &[String], own: &mut Vec<Signal>
     }
 }
 
-/// Every reference in `[device]`, by its frame.
-fn references(doc: &DocumentMut) -> Vec<Reference> {
+fn device<'a>(doc: &'a DocumentMut, node: &str) -> Option<&'a Item> {
+    doc.get("node")?.get(node)?.get("device")
+}
+
+/// Every reference in `node`'s device, by its frame.
+fn references(doc: &DocumentMut, node: &str) -> Vec<Reference> {
     let mut used = Vec::new();
-    let mut device = doc.get("device").cloned();
+    let mut device = device(doc, node).cloned();
     if let Some(device) = device.as_mut().and_then(Item::as_table_like_mut) {
         each_reference(device, &mut |reference| {
             used.push(reference.clone());
@@ -510,19 +536,21 @@ fn references(doc: &DocumentMut) -> Vec<Reference> {
     used
 }
 
-fn given_protocol(doc: &DocumentMut) -> Option<String> {
-    let given = doc.get("device")?.get("protocol")?;
+fn given_protocol(doc: &DocumentMut, node: &str) -> Option<String> {
+    let given = device(doc, node)?.get("protocol")?;
     Some(given.as_str().unwrap_or(given.type_name()).to_string())
 }
 
-/// The protocols the file has frames of.
-fn sections(doc: &DocumentMut) -> impl Iterator<Item = &'static str> {
-    frame_sections(|section| {
-        let frames = doc.get("frame").and_then(|f| f.get(section));
-        frames
-            .and_then(Item::as_table_like)
-            .map_or_else(Vec::new, key_list)
-    })
+fn node_protocol(
+    doc: &DocumentMut,
+    node: &str,
+    given: Option<&str>,
+) -> Result<DeviceProtocol, ProtocolError> {
+    let sections = match given {
+        Some(_) => Vec::new(),
+        None => frame_sections(&plain_table(doc.as_table()), node),
+    };
+    protocol_in_use(given, &sections)
 }
 
 impl Edit {
@@ -669,10 +697,10 @@ impl Signal {
     }
 }
 
-/// How to rename `present` to a name only `[device]` says.
-fn way_out(present: &str) -> String {
+/// How to rename `present` to a name only `device` says.
+fn way_out(device: &str, present: &str) -> String {
     format!(
-        "to rename '{present}' to that, point [device] at '{present}' first, and the reference follows"
+        "to rename '{present}' to that, point {device} at '{present}' first, and the reference follows"
     )
 }
 
@@ -684,6 +712,7 @@ fn is_only_one_called(signals: &[&Signal], at: usize) -> bool {
 /// `label` as it is spelt after an op, so it names the number it named, one
 /// that had no label, or nothing.
 fn moved_label(
+    device: &str,
     label: &str,
     old: &BTreeMap<i64, String>,
     new: &BTreeMap<i64, String>,
@@ -701,7 +730,7 @@ fn moved_label(
     let means = on(new, label);
     if let ([_], [first, second, ..]) = (&meant[..], &means[..]) {
         return Err(format!(
-            "{signal} would have the label '{label}' on {first} and {second}, and [device] uses it; give each number its own label in one save"
+            "{signal} would have the label '{label}' on {first} and {second}, and {device} uses it; give each number its own label in one save"
         ));
     }
     let other = |number: &&i64| old.contains_key(number) && !meant.contains(number);
@@ -709,12 +738,12 @@ fn moved_label(
         let present = &old[number];
         if meant.is_empty() && on(old, present).len() == 1 {
             return Err(format!(
-                "[device] uses the label '{label}' of {signal}, which no number had; {}",
-                way_out(present)
+                "{device} uses the label '{label}' of {signal}, which no number had; {}",
+                way_out(device, present)
             ));
         }
         return Err(format!(
-            "[device] uses the label '{label}' of {signal}, and this would put it on {number}, which had a different one; give {number} another label, or change [device] first"
+            "{device} uses the label '{label}' of {signal}, and this would put it on {number}, which had a different one; give {number} another label, or change {device} first"
         ));
     }
     Ok(label.to_string())
@@ -756,6 +785,19 @@ pub(super) fn renamed_frame(op: &EditOp, protocol: Protocol) -> Option<(String, 
     };
     let from = norm(from);
     (from != to).then(|| (from.to_string(), to.to_string()))
+}
+
+/// The name `op` gives `node`, where it renames that one.
+fn renamed_node<'a>(op: &'a EditOp, node: &str) -> Option<&'a str> {
+    match op {
+        EditOp::RenameKey {
+            parent_path,
+            old,
+            new,
+            ..
+        } if segments(parent_path) == ["node"] && norm(old) == node => Some(norm(new)),
+        _ => None,
+    }
 }
 
 fn edited(op: &EditOp, protocol: Protocol) -> Option<(Owner, Edit)> {

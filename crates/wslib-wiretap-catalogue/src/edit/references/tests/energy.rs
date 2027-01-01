@@ -1,35 +1,48 @@
-//! What holds where an energy total is the only reference in `[device]`.
+//! What holds where an energy total is the only reference in the device.
 
 use super::meters::FRAMES;
 use super::*;
 
-/// Each total's table and key, and where that is in `[device]`.
+/// Each total's table and key, and where that is in the device.
 const TOTALS: [(&str, &str, &str); 6] = [
-    ("[device.battery]", "charged", "/battery/charged"),
-    ("[device.battery]", "discharged", "/battery/discharged"),
     (
-        "[device.battery]",
+        "[node.product.device.battery]",
+        "charged",
+        "/battery/charged",
+    ),
+    (
+        "[node.product.device.battery]",
+        "discharged",
+        "/battery/discharged",
+    ),
+    (
+        "[node.product.device.battery]",
         "charged_from_grid",
         "/battery/charged_from_grid",
     ),
     (
-        "[device.battery]",
+        "[node.product.device.battery]",
         "charged_from_solar",
         "/battery/charged_from_solar",
     ),
     (
-        "[device.solar_total]",
+        "[node.product.device.solar_total]",
         "generated",
         "/solar_total/generated",
     ),
-    ("[[ device.solar ]]", "generated", "/solar/0/generated"),
+    (
+        "[[ node.product.device.solar ]]",
+        "generated",
+        "/solar/0/generated",
+    ),
 ];
 
 /// A file for each total, which is signal A of `frame`, with its place.
 fn files(protocol: &str, frame: &str) -> [(String, &'static str); 6] {
     TOTALS.map(|(table, key, place)| {
         let total = format!("{key} = {{ frame = \"{frame}\", signal = \"A\" }}");
-        let text = format!("[device]\nprotocol = \"{protocol}\"\n{table}\n{total}\n{FRAMES}");
+        let text =
+            format!("[node.product.device]\nprotocol = \"{protocol}\"\n{table}\n{total}\n{FRAMES}");
         (text, place)
     })
 }
@@ -99,7 +112,7 @@ fn what_would_change_the_signal_a_total_means_is_refused() {
 
 #[test]
 fn a_total_keeps_the_protocol_it_is_in() {
-    let to_can = json!({ "op": "SetDevice", "device": { "protocol": "can" } });
+    let to_can = json!({ "op": "SetDevice", "node": "product","device": { "protocol": "can" } });
     for (text, place) in files("modbus", "0x200") {
         let in_both = text.replace("modbus.out", "modbus.0x200");
         let why = refused(&in_both, &to_can);

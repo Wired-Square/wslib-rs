@@ -1,12 +1,15 @@
-//! Which frame and signal a `[device]` reference means.
+//! Which frame and signal a device's reference means.
 
-use super::{DeviceProtocol, ProtocolError, SignalRef};
+use super::product::Product;
+use super::{DeviceProtocol, NodeError, ProtocolError, SignalRef};
 use crate::model::{Catalogue, Frame, Mux, Protocol, Signal};
 use crate::parse::parse_id;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ReferenceError {
+    #[error("the device can't be found")]
+    Node(#[source] NodeError),
     #[error("the protocol to look a reference up in isn't known")]
     Protocol(#[source] ProtocolError),
     #[error("a reference needs a frame and a signal")]
@@ -28,6 +31,35 @@ pub enum ReferenceError {
     Tunnel(String),
     #[error("frame '{0}' is a UDS message, which a reference can't name yet")]
     UdsFrame(String),
+    #[error("frame '{frame}' names a node the file doesn't have: '{node}'")]
+    FrameNode { frame: String, node: String },
+    /// The node's own, or that of the node a frame names.
+    #[error("the device address of node '{node}' can't be read: {address}")]
+    NodeAddress { node: String, address: String },
+    #[error(
+        "frame '{frame}' names node '{node}' at device address {node_address}, but is read from {address}"
+    )]
+    AddressMismatch {
+        frame: String,
+        /// Where the frame is read from.
+        address: u8,
+        node: String,
+        node_address: u8,
+    },
+    /// Another node's frame, which a reference or a command never reaches.
+    #[error(
+        "frame '{frame}' is read from device address {address}{}, and node '{node}' has {node_address}",
+        owner.as_ref().map(|owner| format!(", node '{owner}'")).unwrap_or_default()
+    )]
+    OtherNode {
+        frame: String,
+        address: u8,
+        /// The node the frame is of, where the file has it.
+        owner: Option<String>,
+        /// The node the reference is in.
+        node: String,
+        node_address: u8,
+    },
     #[error("frame '{frame}' has no signal '{signal}'")]
     NoSignal { frame: String, signal: String },
     #[error("frame '{frame}' has more than one signal '{signal}'")]
@@ -86,26 +118,38 @@ pub(crate) fn pick_can_frame<'k>(
 }
 
 impl Catalogue {
-    /// The signal a `[device]` reference means, looked up in the frames of
-    /// [`Self::device_protocol`]. A CAN frame is its number however it is spelt,
-    /// and any signal of it can be meant, those in its mux cases and those it
-    /// has from the frame it mirrors included.
-    pub fn resolve(&self, reference: &SignalRef) -> Result<ResolvedSignal<'_>, ReferenceError> {
+    /// The signal a reference in `node`'s device means, looked up in the frames
+    /// of [`Self::device_protocol`]. A CAN frame is its number however it is
+    /// spelt, and any signal of it can be meant, those in its mux cases and those
+    /// it has from the frame it mirrors included. A Modbus frame of another node
+    /// is refused.
+    pub fn resolve(
+        &self,
+        node: &str,
+        reference: &SignalRef,
+    ) -> Result<ResolvedSignal<'_>, ReferenceError> {
+        let product = self.product(node).map_err(ReferenceError::Node)?;
+        product.resolve(reference)
+    }
+}
+
+impl<'a> Product<'a> {
+    pub fn resolve(self, reference: &SignalRef) -> Result<ResolvedSignal<'a>, ReferenceError> {
         if let Some(key) = reference.unknown_keys.first() {
             return Err(ReferenceError::UnknownKey(key.clone()));
         }
-        self.device_signal(reference.frame.as_deref(), reference.signal.as_deref())
+        self.signal(reference.frame.as_deref(), reference.signal.as_deref())
     }
 
-    pub(super) fn device_signal(
-        &self,
+    pub fn signal(
+        self,
         frame: Option<&str>,
         signal: Option<&str>,
-    ) -> Result<ResolvedSignal<'_>, ReferenceError> {
+    ) -> Result<ResolvedSignal<'a>, ReferenceError> {
         let (Some(key), Some(name)) = (frame, signal) else {
             return Err(ReferenceError::Incomplete);
         };
-        let frame = self.device_frame(key)?;
+        let frame = self.frame(key)?;
         let mut found = Vec::new();
         push_named(name, &frame.signals, frame.mux.as_ref(), &[], &mut found);
         let (frame_name, signal_name) = (key.to_string(), name.to_string());
@@ -130,34 +174,84 @@ impl Catalogue {
         }
     }
 
-    pub(super) fn device_frame(&self, key: &str) -> Result<&Frame, ReferenceError> {
-        match self.device_protocol().map_err(ReferenceError::Protocol)? {
-            DeviceProtocol::Can => self.device_can_frame(key),
-            protocol => {
-                self.frame_by_key(protocol.frames(), key)
-                    .ok_or_else(|| ReferenceError::NoFrame {
-                        protocol,
-                        frame: key.to_string(),
-                    })
+    /// The frame `key` means, which over Modbus is one read from this node's
+    /// address.
+    pub fn frame(self, key: &str) -> Result<&'a Frame, ReferenceError> {
+        match self.protocol().map_err(ReferenceError::Protocol)? {
+            DeviceProtocol::Can => self.can_frame(key),
+            DeviceProtocol::Modbus => {
+                // First, as no register is read from a file with such a node.
+                let node_address = self.catalogue.node_address(self.node)?;
+                let frame = self.catalogue.frame_by_key(Protocol::Modbus, key);
+                let frame = frame.ok_or_else(|| ReferenceError::NoFrame {
+                    protocol: DeviceProtocol::Modbus,
+                    frame: key.to_string(),
+                })?;
+                self.owns(frame, node_address)?;
+                Ok(frame)
             }
         }
     }
 
-    fn device_can_frame(&self, key: &str) -> Result<&Frame, ReferenceError> {
+    /// Refuses a Modbus frame that isn't this node's, or that says two things of
+    /// whose it is.
+    fn owns(self, frame: &Frame, node_address: u8) -> Result<(), ReferenceError> {
+        let catalogue = self.catalogue;
+        let named = match &frame.modbus_named_node {
+            None => None,
+            Some(name) => {
+                let node = catalogue
+                    .node_def(name)
+                    .ok_or_else(|| ReferenceError::FrameNode {
+                        frame: frame.key.clone(),
+                        node: name.clone(),
+                    })?;
+                Some((name, catalogue.node_address(node)?))
+            }
+        };
+        let address = match (frame.modbus_device_address, named) {
+            (Some(address), Some((node, node_address))) if address != node_address => {
+                return Err(ReferenceError::AddressMismatch {
+                    frame: frame.key.clone(),
+                    address,
+                    node: node.clone(),
+                    node_address,
+                });
+            }
+            (Some(address), _) | (None, Some((_, address))) => address,
+            (None, None) => return Ok(()),
+        };
+        if address == node_address && named.is_none_or(|(name, _)| *name == self.node.name) {
+            return Ok(());
+        }
+        Err(ReferenceError::OtherNode {
+            frame: frame.key.clone(),
+            address,
+            owner: named
+                .map(|(name, _)| name)
+                .or(frame.modbus_node.as_ref())
+                .cloned(),
+            node: self.node.name.clone(),
+            node_address,
+        })
+    }
+
+    fn can_frame(self, key: &str) -> Result<&'a Frame, ReferenceError> {
+        let catalogue = self.catalogue;
         let id = parse_id(key);
-        let same_number: Vec<_> = self
+        let same_number: Vec<_> = catalogue
             .frames
             .iter()
             .filter(|f| f.protocol == Protocol::Can && Some(f.frame_id) == id)
             .map(|f| (f.key.as_str(), f.is_extended == Some(true)))
             .collect();
-        if same_number.is_empty() && self.frame_by_key(Protocol::Uds, key).is_some() {
+        if same_number.is_empty() && catalogue.frame_by_key(Protocol::Uds, key).is_some() {
             return Err(ReferenceError::UdsFrame(key.to_string()));
         }
         let picked = pick_can_frame(key, &same_number)?;
-        let frame = self.frame_by_key(Protocol::Can, picked);
+        let frame = catalogue.frame_by_key(Protocol::Can, picked);
         let frame = frame.expect("a frame picked from the catalogue's own");
-        if self.is_tunnelled(frame) {
+        if catalogue.is_tunnelled(frame) {
             return Err(ReferenceError::Tunnel(key.to_string()));
         }
         Ok(frame)

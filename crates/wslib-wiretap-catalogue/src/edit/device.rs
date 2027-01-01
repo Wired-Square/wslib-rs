@@ -1,5 +1,5 @@
-//! The `[device]` ops, which take each part as [`crate::device::Device`] serves
-//! it. A reference and an enum name are written as given, never trimmed, as
+//! The ops on a node's `device`, which take each part as
+//! [`crate::device::Device`] serves it. A reference and an enum name are written as given, never trimmed, as
 //! they are matched exactly. A part that is only incomplete is written; one the
 //! parser could not read back is refused.
 
@@ -9,15 +9,15 @@ use serde::Deserialize;
 use toml_edit::{Array, DocumentMut, Item, Key, Value};
 
 use super::list::{List, edit_list};
-use super::typed::{Field, Record, opt, text, uint, val, write_record};
+use super::typed::{Field, Record, above_zero, opt, text, val, write_record};
 use super::{edit_table, item_at_mut, key_list, navigate_create, norm};
 use crate::device::{
-    CapabilityName, CapabilitySource, CommandStep, CommandWrite, DeviceBattery, DeviceCan,
-    DeviceLimits, DeviceMeter, DeviceModbus, DeviceModel, DeviceProtocol, DeviceSolar,
-    DeviceSolarTotal, FlowDirection, IdentifyValue, MeterDirection, SignalRef, TriedOn, WriteValue,
+    CapabilityName, CapabilitySource, CommandStep, CommandWrite, DeviceBattery, DeviceLimits,
+    DeviceMeter, DeviceModel, DeviceProtocol, DeviceSolar, DeviceSolarTotal, FlowDirection,
+    IdentifyValue, MeterDirection, SignalRef, TriedOn, WriteValue,
 };
 
-/// `[device]`'s own keys, for [`super::EditOp::SetDevice`].
+/// A device's own keys, for [`super::EditOp::SetDevice`].
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
@@ -56,25 +56,22 @@ fn number(key: &str, n: f64) -> Result<Field, String> {
     Ok(if whole { val(n as i64) } else { val(n) })
 }
 
-fn above_zero(key: &str, n: Option<u32>) -> Result<Field, String> {
-    match n {
-        Some(0) => Err(format!("{key} must be above zero")),
-        n => Ok(uint(n)),
-    }
+/// The path of `segments` in `node`'s device.
+pub(super) fn path(node: &str, segments: &[&str]) -> Vec<String> {
+    let device = ["node", norm(node), "device"];
+    let all = device.iter().chain(segments);
+    all.map(|s| s.to_string()).collect()
 }
 
-fn path(segments: &[&str]) -> Vec<String> {
-    segments.iter().map(|s| s.to_string()).collect()
-}
-
-/// The table at `path`, made if missing. Something else there is refused, so
-/// it isn't lost.
+/// The table at `segments` in `node`'s device, made if missing. Something else
+/// there is refused, so it isn't lost.
 fn section<'a>(
     doc: &'a mut DocumentMut,
+    node: &str,
     segments: &[&str],
     header: bool,
 ) -> Result<&'a mut Item, String> {
-    let path = path(segments);
+    let path = path(node, segments);
     for end in 1..=path.len() {
         if item_at_mut(doc, &path[..end]).is_some_and(|item| !item.is_table_like()) {
             return Err(format!("'{}' is not a table", path[..end].join(".")));
@@ -83,25 +80,34 @@ fn section<'a>(
     Ok(navigate_create(doc, &path, header))
 }
 
-fn remove(doc: &mut DocumentMut, parent: &[&str], key: &str) {
-    if let Some(parent) = item_at_mut(doc, &path(parent)).filter(|p| p.is_table_like()) {
+fn remove(doc: &mut DocumentMut, node: &str, parent: &[&str], key: &str) {
+    if let Some(parent) = item_at_mut(doc, &path(node, parent)).filter(|p| p.is_table_like()) {
         edit_table(parent, |parent| parent.remove(key));
     }
 }
 
-fn set_part(doc: &mut DocumentMut, part: &str, record: Option<Record>) -> Result<(), String> {
+fn set_part(
+    doc: &mut DocumentMut,
+    node: &str,
+    part: &str,
+    record: Option<Record>,
+) -> Result<(), String> {
     match record {
-        Some(record) => edit_table(section(doc, &["device", part], true)?, |t| {
+        Some(record) => edit_table(section(doc, node, &[part], true)?, |t| {
             write_record(t, record)
         }),
-        None => remove(doc, &["device"], part),
+        None => remove(doc, node, &[], part),
     }
     Ok(())
 }
 
-pub(super) fn set_device(doc: &mut DocumentMut, device: &DeviceFields) -> Result<(), String> {
+pub(super) fn set_device(
+    doc: &mut DocumentMut,
+    node: &str,
+    device: &DeviceFields,
+) -> Result<(), String> {
     let mut record = vec![("kind", text(&device.kind)), ("make", text(&device.make))];
-    edit_table(section(doc, &["device"], true)?, |t| {
+    edit_table(section(doc, node, &[], true)?, |t| {
         let is_known = t.get("protocol").is_none_or(|given| {
             let given = given.as_str();
             given.and_then(DeviceProtocol::parse).is_some()
@@ -114,52 +120,31 @@ pub(super) fn set_device(doc: &mut DocumentMut, device: &DeviceFields) -> Result
     Ok(())
 }
 
-pub(super) fn set_modbus(
-    doc: &mut DocumentMut,
-    modbus: Option<&DeviceModbus>,
-) -> Result<(), String> {
-    let record = modbus
-        .map(|m| Ok::<_, String>(vec![("port", above_zero("port", m.port.map(u32::from))?)]))
-        .transpose()?;
-    set_part(doc, "modbus", record)
-}
-
-pub(super) fn set_can(doc: &mut DocumentMut, can: Option<&DeviceCan>) -> Result<(), String> {
-    let record = can
-        .map(|c| {
-            let rate = |key, rate| Ok::<_, String>((key, above_zero(key, rate)?));
-            Ok::<_, String>(vec![
-                rate("bitrate", c.bitrate)?,
-                rate("data_bitrate", c.data_bitrate)?,
-            ])
-        })
-        .transpose()?;
-    set_part(doc, "can", record)
-}
-
 pub(super) fn set_identify(
     doc: &mut DocumentMut,
+    node: &str,
     identify: Option<&SignalRef>,
 ) -> Result<(), String> {
-    set_part(doc, "identify", identify.map(reference_record))
+    set_part(doc, node, "identify", identify.map(reference_record))
 }
 
 pub(super) fn set_model(
     doc: &mut DocumentMut,
+    node: &str,
     name: &str,
     rename_from: Option<&str>,
     model: Option<&DeviceModel>,
 ) -> Result<(), String> {
-    let name = named(doc, "model", name, rename_from)?;
+    let name = named(doc, node, "model", name, rename_from)?;
     let Some(model) = model else {
-        remove(doc, &["device", "model"], name);
+        remove(doc, node, &["model"], name);
         return Ok(());
     };
     let identify = model.identify.as_ref().map(|value| match value {
         IdentifyValue::Number(n) => Value::from(*n),
         IdentifyValue::Text(text) => Value::from(text.as_str()),
     });
-    edit_table(section(doc, &["device", "model", name], true)?, |t| {
+    edit_table(section(doc, node, &["model", name], true)?, |t| {
         write_record(t, vec![("identify", opt(identify))])
     });
     Ok(())
@@ -167,6 +152,7 @@ pub(super) fn set_model(
 
 pub(super) fn set_battery(
     doc: &mut DocumentMut,
+    node: &str,
     battery: Option<&DeviceBattery>,
 ) -> Result<(), String> {
     let record = battery.map(|b| {
@@ -186,19 +172,21 @@ pub(super) fn set_battery(
             ("charged_from_solar", reference(&b.charged_from_solar)),
         ]
     });
-    set_part(doc, "battery", record)
+    set_part(doc, node, "battery", record)
 }
 
 pub(super) fn set_solar_total(
     doc: &mut DocumentMut,
+    node: &str,
     total: Option<&DeviceSolarTotal>,
 ) -> Result<(), String> {
     let record = total.map(|t| vec![("generated", reference(&t.generated))]);
-    set_part(doc, "solar_total", record)
+    set_part(doc, node, "solar_total", record)
 }
 
 pub(super) fn set_solar(
     doc: &mut DocumentMut,
+    node: &str,
     index: Option<usize>,
     input: Option<&DeviceSolar>,
 ) -> Result<(), String> {
@@ -212,11 +200,12 @@ pub(super) fn set_solar(
             ("positive", Field::Absent),
         ]
     });
-    set_listed(doc, "solar", "solar input", index, record)
+    set_listed(doc, node, "solar", "solar input", index, record)
 }
 
 pub(super) fn set_meter(
     doc: &mut DocumentMut,
+    node: &str,
     index: Option<usize>,
     meter: Option<&DeviceMeter>,
 ) -> Result<(), String> {
@@ -236,20 +225,22 @@ pub(super) fn set_meter(
             ("positive", opt(positive)),
         ]
     });
-    set_listed(doc, "meter", "meter", index, record)
+    set_listed(doc, node, "meter", "meter", index, record)
 }
 
 pub(super) fn set_tried_on(
     doc: &mut DocumentMut,
+    node: &str,
     index: Option<usize>,
     entry: Option<&TriedOn>,
 ) -> Result<(), String> {
     let record = entry.map(|e| vec![("model", exact(&e.model)), ("firmware", exact(&e.firmware))]);
-    set_listed(doc, "tried_on", "tried_on entry", index, record)
+    set_listed(doc, node, "tried_on", "tried_on entry", index, record)
 }
 
 pub(super) fn set_capability(
     doc: &mut DocumentMut,
+    node: &str,
     capability: &BTreeMap<CapabilityName, CapabilitySource>,
 ) -> Result<(), String> {
     let record = CapabilityName::ALL
@@ -267,16 +258,17 @@ pub(super) fn set_capability(
             Ok((key, field))
         })
         .collect::<Result<Record, String>>()?;
-    let table = section(doc, &["device", "capability"], true)?;
+    let table = section(doc, node, &["capability"], true)?;
     edit_table(table, |t| write_record(t, record));
     if table.as_table_like().is_some_and(|t| t.is_empty()) {
-        remove(doc, &["device"], "capability");
+        remove(doc, node, &[], "capability");
     }
     Ok(())
 }
 
 pub(super) fn set_limits(
     doc: &mut DocumentMut,
+    node: &str,
     limits: Option<&DeviceLimits>,
 ) -> Result<(), String> {
     const WRITES: &str = "writes_per_register_per_day";
@@ -286,24 +278,26 @@ pub(super) fn set_limits(
             Ok::<_, String>(vec![(WRITES, writes)])
         })
         .transpose()?;
-    set_part(doc, "limits", record)
+    set_part(doc, node, "limits", record)
 }
 
 pub(super) fn set_command(
     doc: &mut DocumentMut,
+    node: &str,
     name: &str,
     rename_from: Option<&str>,
 ) -> Result<(), String> {
-    let name = named(doc, "command", name, rename_from)?;
-    section(doc, &["device", "command", name], true).map(|_| ())
+    let name = named(doc, node, "command", name, rename_from)?;
+    section(doc, node, &["command", name], true).map(|_| ())
 }
 
-pub(super) fn remove_command(doc: &mut DocumentMut, name: &str) {
-    remove(doc, &["device", "command"], norm(name));
+pub(super) fn remove_command(doc: &mut DocumentMut, node: &str, name: &str) {
+    remove(doc, node, &["command"], norm(name));
 }
 
 pub(super) fn set_step(
     doc: &mut DocumentMut,
+    node: &str,
     command: &str,
     index: Option<usize>,
     step: Option<&CommandStep>,
@@ -314,7 +308,7 @@ pub(super) fn set_step(
             Ok::<_, String>((exact(&step.frame), writes.collect::<Result<_, _>>()?))
         })
         .transpose()?;
-    edit_steps(doc, command, |steps| {
+    edit_steps(doc, node, command, |steps| {
         let edit = step.map(|(frame, writes)| {
             |item: &mut Item| {
                 edit_table(item, |t| write_record(t, vec![("frame", frame)]));
@@ -327,11 +321,12 @@ pub(super) fn set_step(
 
 pub(super) fn move_step(
     doc: &mut DocumentMut,
+    node: &str,
     command: &str,
     from: usize,
     to: usize,
 ) -> Result<(), String> {
-    edit_steps(doc, command, |steps| {
+    edit_steps(doc, node, command, |steps| {
         in_range(steps, "step", from)?;
         in_range(steps, "step", to)?;
         let step = steps.entries.remove(from);
@@ -340,9 +335,10 @@ pub(super) fn move_step(
     })
 }
 
-/// `name` as a key under `[device.<kind>]`, once `rename_from` has its name.
+/// `name` as a key under the device's `<kind>`, once `rename_from` has its name.
 fn named<'a>(
     doc: &mut DocumentMut,
+    node: &str,
     kind: &str,
     name: &'a str,
     rename_from: Option<&str>,
@@ -352,7 +348,7 @@ fn named<'a>(
         return Err(format!("a {kind} needs a name"));
     }
     if let Some(from) = rename_from.map(norm).filter(|from| *from != name) {
-        let parent = item_at_mut(doc, &path(&["device", kind]))
+        let parent = item_at_mut(doc, &path(node, &[kind]))
             .filter(|p| p.get(from).is_some())
             .ok_or_else(|| format!("{kind} '{from}' does not exist"))?;
         if parent.get(name).is_some() {
@@ -433,12 +429,13 @@ fn set_entry(
 
 fn set_listed(
     doc: &mut DocumentMut,
+    node: &str,
     key: &str,
     what: &str,
     index: Option<usize>,
     record: Option<Record>,
 ) -> Result<(), String> {
-    edit_list(section(doc, &["device"], false)?, key, |list| {
+    edit_list(section(doc, node, &[], false)?, key, |list| {
         let edit = record.map(|record| {
             |item: &mut Item| {
                 edit_table(item, |t| write_record(t, record));
@@ -451,11 +448,12 @@ fn set_listed(
 
 fn edit_steps(
     doc: &mut DocumentMut,
+    node: &str,
     command: &str,
     edit: impl FnOnce(&mut List) -> Result<(), String>,
 ) -> Result<(), String> {
     let command = norm(command);
-    let owner = item_at_mut(doc, &path(&["device", "command", command]))
+    let owner = item_at_mut(doc, &path(node, &["command", command]))
         .filter(|c| c.is_table_like())
         .ok_or_else(|| format!("command '{command}' does not exist"))?;
     edit_list(owner, "step", edit)?;

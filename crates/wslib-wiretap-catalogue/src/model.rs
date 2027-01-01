@@ -91,6 +91,19 @@ pub struct Signal {
     /// `byte_order`). Stored here as the resolved byte order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endianness: Option<Endianness>,
+    /// The order of the 16-bit words of a signal over 16 bits. `little` reverses
+    /// the words before `byte_order` is applied to the whole, so with a little
+    /// `byte_order` the high word comes first. `0x12345678` is sent as:
+    ///
+    /// | `byte_order` | `word_order` | Bytes |
+    /// |---|---|---|
+    /// | `big` | `big` | `12 34 56 78` |
+    /// | `little` | `big` | `78 56 34 12` |
+    /// | `little` | `little` | `34 12 78 56` |
+    /// | `big` | `little` | `56 78 12 34` |
+    ///
+    /// Left out, it is `[meta.modbus]`'s `default_word_order` on Modbus, and
+    /// `big` elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub word_order: Option<Endianness>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

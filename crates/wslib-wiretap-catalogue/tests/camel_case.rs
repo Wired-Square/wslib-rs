@@ -54,7 +54,9 @@ fn ops() -> Value {
         { "op": "DeleteAtPath", "path": ["a"], "sortParentNumeric": true },
         {
             "op": "UpsertSignal", "ownerPath": ["frame", "can", "0x100"],
-            "signal": { "startBit": 8, "bitLength": 8, "byteOrder": "big" }
+            "signal": {
+                "startBit": 8, "bitLength": 32, "byteOrder": "big", "wordOrder": "little"
+            }
         },
         {
             "op": "SetFrame", "protocol": "can", "key": "0x100", "renameFrom": "0x0FF",
@@ -172,7 +174,7 @@ fn every_edit_op_field_is_read_in_camel_case_and_in_its_old_snake_case() {
 
     let mut paths = Vec::new();
     camel_paths(&camel, &mut Vec::new(), &mut paths);
-    assert_eq!(paths.len(), 60);
+    assert_eq!(paths.len(), 61);
     for path in paths {
         assert_ne!(
             read(without(&camel, &path)),

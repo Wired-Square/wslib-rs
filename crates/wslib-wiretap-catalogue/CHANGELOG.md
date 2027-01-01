@@ -1,7 +1,15 @@
 # Changelog
 
-## 0.8.1
+## 0.9.0
 
+- Breaking: `UpsertSignal` owns `word_order`, in a new public field
+  `edit::SignalFields::word_order`. A form that doesn't send it removes it from
+  the file, which changes what a signal over 16 bits that had one decodes to.
+  Fill it from `Signal::word_order`, as with `byte_order`.
+- `validate` reports a signal's `word_order` that can't be read on CAN, serial
+  and UDS, as it did on Modbus. It was read as `big`.
+- `Signal::word_order`'s docs give the bytes of each of the four orders.
+  Decoding is unchanged.
 - Fix: `migrate` keeps a frame's own `interval` where it also has one under
   `[tx]`. It wrote the `[tx]` one as `interval_ms`, which changed a CAN or
   serial frame's interval and stopped every Modbus frame being read.

@@ -24,6 +24,7 @@ fn the_field_sets_are_camel_case() {
         "type SignalFields = { name?: string, startBit?: number, bitLength?: number, \
          factor?: number | null, offset?: number | null, unit?: string | null, \
          signed?: boolean | null, byteOrder?: Endianness | \"\" | null, \
+         wordOrder?: Endianness | \"\" | null, \
          min?: number | null, max?: number | null, writable?: boolean | null, \
          format?: string | null, \
          confidence?: Confidence | \"\" | null, enum?: { [key in string]: string }, \

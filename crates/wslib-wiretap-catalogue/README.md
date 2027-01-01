@@ -29,7 +29,8 @@ fn show(text: &str, bytes: &[u8]) -> Result<(), CatalogueError> {
   granular `validate_*_fields` check one form's fields.
 - `decode`: bytes to signal values, 1 to 64 bits signed or unsigned (to 2048
   for text), scaled exactly, in either byte and word order, through enum, hex,
-  text and Unix-time formats and nested mux selection.
+  text and Unix-time formats and nested mux selection. `model::Signal::word_order`
+  has the bytes each of the four orders gives.
 - `rtu`: a catalogue's `[meta.modbus.function_code.<code>]` tables as
   `wslib_modbus::ModbusRtuOptions` (`Catalogue::rtu_options`), a Modbus RTU
   tunnel's stream (`FrameTunnel::stream`, and `Catalogue::tunnel_stream` with
@@ -152,5 +153,5 @@ snake_case an edit op's fields and a tunnel's or framing's values had before
 0.5.0, and a `validate_*_fields` input's before 0.6.0, is still read.
 
 ```toml
-wslib-wiretap-catalogue = { version = "0.8", registry = "wired-square" }
+wslib-wiretap-catalogue = { version = "0.9", registry = "wired-square" }
 ```

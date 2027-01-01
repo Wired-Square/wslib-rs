@@ -899,15 +899,17 @@ fn each_reference(device: &mut dyn TableLike, respell: Respell) {
             respell_label(model, "identify", &reference, respell);
         }
     }
-    for part in ["battery", "capability"] {
+    for part in ["battery", "solar_total", "capability"] {
         for table in children(device.get_mut(part)) {
             respell_table(table, respell);
         }
     }
-    for input in tables_mut(device.get_mut("solar")) {
-        for (_, reading) in input.iter_mut() {
-            if let Some(reading) = reading.as_table_like_mut() {
-                respell_table(reading, respell);
+    for list in ["solar", "meter"] {
+        for entry in tables_mut(device.get_mut(list)) {
+            for (_, reading) in entry.iter_mut() {
+                if let Some(reading) = reading.as_table_like_mut() {
+                    respell_table(reading, respell);
+                }
             }
         }
     }

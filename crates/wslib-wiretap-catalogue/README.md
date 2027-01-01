@@ -29,7 +29,8 @@ fn show(text: &str, bytes: &[u8]) -> Result<(), CatalogueError> {
   granular `validate_*_fields` check one form's fields.
 - `decode`: bytes to signal values, 1 to 64 bits signed or unsigned (to 2048
   for text), scaled exactly, in either byte and word order, through enum, hex,
-  text and Unix-time formats and nested mux selection.
+  text and Unix-time formats and nested mux selection. `model::Signal::word_order`
+  has the bytes each of the four orders gives.
 - `rtu`: a catalogue's `[meta.modbus.function_code.<code>]` tables as
   `wslib_modbus::ModbusRtuOptions` (`Catalogue::rtu_options`), a Modbus RTU
   tunnel's stream (`FrameTunnel::stream`, and `Catalogue::tunnel_stream` with
@@ -91,6 +92,16 @@ frames of only one. `Catalogue::resolve` gives the frame and signal that a
 reading, or any other reference, means, the mux cases the signal is in and how
 often the frame comes.
 
+A device of any kind can list meters, each a `[[ device.meter ]]`, served as
+`Device::meters`. A meter's totals are running totals, and its voltage and
+current never stand in for its power.
+
+`[device.battery]`, `[device.solar_total]` and each `[[ device.solar ]]` can
+give running totals of energy. The library adds and subtracts none of them. A
+battery's `charged_from_grid` and `charged_from_solar` are inside its `charged`,
+so never add them to it. `[device.solar_total]` wins over the inputs, which add
+up to the device's total only where it is left out and every input has one.
+
 This version only listens to a device on CAN: it plans no command for one and
 asks it for no value. That is a limit of this version, not of CAN.
 
@@ -139,6 +150,10 @@ it joins neighbouring registers, so two steps would go out as one write.
 and the amounts each takes, and `device::FROM_NAMES` and `device::CAPABILITIES`
 describe the rest of the section's names, each with its unit.
 
+`device::KINDS` lists the kinds of product the library knows, and the commands
+and capabilities each takes. A file's `kind` is free text and only steers
+`notes`: a command its kind doesn't take is still planned.
+
 Catalogues already written read and write unchanged, byte for byte.
 `tests/fixtures/uds.toml` shows the ISO-TP tunnel and UDS keys 0.5.0 adds.
 
@@ -152,5 +167,5 @@ snake_case an edit op's fields and a tunnel's or framing's values had before
 0.5.0, and a `validate_*_fields` input's before 0.6.0, is still read.
 
 ```toml
-wslib-wiretap-catalogue = { version = "0.8", registry = "wired-square" }
+wslib-wiretap-catalogue = { version = "0.9", registry = "wired-square" }
 ```

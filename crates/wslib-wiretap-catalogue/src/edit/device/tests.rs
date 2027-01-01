@@ -72,6 +72,34 @@ step = [ # the steps
 const NESTED: &str = r#"device = { command = { charge = { step = [{ frame = "a", write = [{ signal = "one", value = 1 }] }, { frame = "b", note = "kept", write = [{ signal = "two", from = "power" }] }, { frame = "c" }] } } }
 "#;
 
+const METERS: &str = r#"# grid
+[[ device.meter ]] # by the door
+name     = "Grid"
+power    = { frame = "a", signal = "P" } # both ways
+positive = "importing"
+fitted   = "grid"
+
+[device.meter.imported] # its own table
+frame = "b"
+signal = "In"
+scale = 2
+
+[[ device.meter ]]
+name = " Shed "
+exported = { protocol = "uds", frame = "b", signal = "Out" }
+voltage = { frame = "a", signal = "V" }
+current = { frame = "a", signal = "I" }
+frequency = { frame = "a", signal = "F" }
+"#;
+
+const INLINE_METERS: &str = r#"[device]
+meter = [ # the meters
+  { name = "Grid", power = { frame = "a", signal = "P" }, fitted = "grid" }, # beside Grid
+  # above Shed
+  { name = "Shed", imported = { frame = "b", signal = "In" } }
+]
+"#;
+
 fn frames(text: &str) -> Vec<String> {
     let steps = &device(text).commands["charge"].steps;
     steps
@@ -126,8 +154,12 @@ mod whole {
             ops.push(json!({ "op": "SetDeviceModel", "name": name, "model": model }));
         }
         ops.push(json!({ "op": "SetDeviceBattery", "battery": device.battery }));
+        ops.push(json!({ "op": "SetDeviceSolarTotal", "total": device.solar_total }));
         for input in &device.solar {
             ops.push(json!({ "op": "SetDeviceSolar", "input": input }));
+        }
+        for meter in &device.meters {
+            ops.push(json!({ "op": "SetDeviceMeter", "meter": meter }));
         }
         ops.push(json!({ "op": "SetDeviceCapability", "capability": device.capability }));
         for (name, command) in &device.commands {
@@ -184,7 +216,14 @@ mod whole {
 
     #[test]
     fn saving_every_part_unchanged_changes_nothing() {
-        for text in [HYBRID, &headers(COMMANDS), INLINE, NESTED] {
+        for text in [
+            HYBRID,
+            &headers(COMMANDS),
+            INLINE,
+            NESTED,
+            &headers(METERS),
+            INLINE_METERS,
+        ] {
             let device = device(text);
             let mut ops = parts(&device);
             for op in &mut ops {
@@ -192,6 +231,10 @@ mod whole {
                     "SetDeviceStep" => {
                         let steps = &device.commands[op["command"].as_str().unwrap()].steps;
                         let at = steps.iter().position(|s| sent(s) == op["step"]).unwrap();
+                        op["index"] = at.into();
+                    }
+                    "SetDeviceMeter" => {
+                        let at = device.meters.iter().position(|m| sent(m) == op["meter"]);
                         op["index"] = at.into();
                     }
                     "SetDeviceTriedOn" => op["index"] = 0.into(),
@@ -511,6 +554,73 @@ scale = 2
         }
     }
 
+    const TOTALS: &str = r#"[device.battery]
+charged = { frame = "e", signal = "C" } # lifetime
+charged_from_grid = { frame = "e", signal = "G" }
+generated = { frame = "e", signal = "S" }
+
+[device.solar_total] # the whole device
+charged = 1
+generated = { frame = "e", signal = "S" } # lifetime
+
+[[ device.solar ]]
+charged = 1
+generated = { frame = "e", signal = "S1" }
+"#;
+
+    #[test]
+    fn saving_the_energy_totals_unchanged_changes_nothing() {
+        let device = device(TOTALS);
+        let ops = json!([
+            { "op": "SetDeviceBattery", "battery": device.battery },
+            { "op": "SetDeviceSolarTotal", "total": device.solar_total },
+            { "op": "SetDeviceSolar", "index": 0, "input": device.solar[0] },
+        ]);
+        let ops: Vec<EditOp> = serde_json::from_value(ops).unwrap();
+        assert_eq!(apply_edits(TOTALS, &ops).unwrap(), TOTALS);
+    }
+
+    #[test]
+    fn an_op_owns_its_own_sections_totals_and_keeps_anothers() {
+        let total = |signal: &str| json!({ "frame": "f", "signal": signal });
+        let set = json!([
+            { "op": "SetDeviceBattery", "battery": {
+                "discharged": total("D"), "chargedFromSolar": total("P"), "generated": total("X")
+            } },
+            { "op": "SetDeviceSolarTotal", "total": { "generated": total("S"), "charged": 2 } },
+            { "op": "SetDeviceSolar", "index": 0, "input": {} },
+        ]);
+        let set: Vec<EditOp> = serde_json::from_value(set).unwrap();
+        assert_eq!(
+            apply_edits(TOTALS, &set).unwrap(),
+            r#"[device.battery]
+generated = { frame = "e", signal = "S" }
+discharged = { frame = "f", signal = "D" }
+charged_from_solar = { frame = "f", signal = "P" }
+
+[device.solar_total] # the whole device
+charged = 1
+generated = { frame = "f", signal = "S" } # lifetime
+
+[[ device.solar ]]
+charged = 1
+"#
+        );
+    }
+
+    #[test]
+    fn the_whole_solar_total_is_added_and_removed_apart_from_the_inputs() {
+        let total = json!({ "generated": { "frame": "e", "signal": "S" } });
+        let text = headers("[[ device.solar ]]\nname = \"roof\"\n");
+        let added = edit(
+            &text,
+            json!({ "op": "SetDeviceSolarTotal", "total": total }),
+        );
+        assert!(device(&added).solar_total.unwrap().generated.is_some());
+        assert_eq!(device(&added).solar.len(), 1);
+        assert_eq!(edit(&added, json!({ "op": "SetDeviceSolarTotal" })), text);
+    }
+
     #[test]
     fn saving_a_solar_input_removes_a_stray_direction() {
         for text in [
@@ -524,6 +634,65 @@ scale = 2
             assert!(!saved.contains("positive"), "{saved}");
             assert_eq!(device(&saved).solar[0].power, device(&text).solar[0].power);
         }
+    }
+
+    #[test]
+    fn a_meter_is_added_set_and_removed_and_keeps_the_keys_no_op_models() {
+        for text in [headers(METERS), INLINE_METERS.to_string()] {
+            let set = edit(
+                &text,
+                json!({
+                    "op": "SetDeviceMeter", "index": 0,
+                    "meter": {
+                        "name": "House", "exported": { "frame": "c", "signal": "Out" },
+                        "positive": "exporting"
+                    }
+                }),
+            );
+            assert!(set.contains("\"grid\""), "{set}");
+            let meters = device(&set).meters;
+            assert_eq!(meters[1], device(&text).meters[1]);
+            assert_eq!(
+                meters[0],
+                crate::device::DeviceMeter {
+                    name: Some("House".into()),
+                    exported: Some(crate::device::SignalRef {
+                        frame: Some("c".into()),
+                        signal: Some("Out".into()),
+                        unknown_keys: Vec::new(),
+                    }),
+                    positive: Some(crate::device::MeterDirection::Exporting),
+                    ..Default::default()
+                }
+            );
+
+            let added = edit(
+                &text,
+                json!({ "op": "SetDeviceMeter", "meter": { "name": "Barn" } }),
+            );
+            assert_eq!(device(&added).meters[2].name.as_deref(), Some("Barn"));
+            let removed = edit(&text, json!({ "op": "SetDeviceMeter", "index": 0 }));
+            assert_eq!(device(&removed).meters, device(&text).meters[1..]);
+            assert_eq!(
+                refused(
+                    &text,
+                    json!({ "op": "SetDeviceMeter", "index": 2, "meter": {} })
+                ),
+                "there is no meter 3; there are 2"
+            );
+            assert_eq!(
+                refused(&text, json!({ "op": "SetDeviceMeter" })),
+                "removing a meter needs its index"
+            );
+        }
+        let first = edit(
+            "",
+            json!({ "op": "SetDeviceMeter", "meter": { "name": "Grid" } }),
+        );
+        assert_eq!(
+            first.trim_start(),
+            headers("[[ device.meter ]]\nname = \"Grid\"\n")
+        );
     }
 
     #[test]

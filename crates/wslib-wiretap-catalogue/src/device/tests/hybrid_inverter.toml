@@ -28,6 +28,8 @@ level   = { frame = "battery_status", signal = "Battery_SoC" }
 voltage = { frame = "battery_status", signal = "Battery_Voltage" }
 current = { frame = "battery_config", signal = "Battery_Current" }
 positive = "discharging"
+charged = { frame = "battery_energy", signal = "Battery_Charged_Total" }
+discharged = { frame = "battery_energy", signal = "Battery_Discharged_Total" }
 
 [device.capability]
 rated         = { frame = "device_info", signal = "Inverter_Rated_Output" }
@@ -120,6 +122,25 @@ bit_length = 16
 signed = true
 factor = 0.1
 unit = "A"
+
+[frame.modbus.battery_energy]
+register_number = 9000
+register_type = "input"
+length = 4
+
+[[frame.modbus.battery_energy.signals]]
+name = "Battery_Charged_Total"
+start_bit = 0
+bit_length = 32
+factor = 0.1
+unit = "kWh"
+
+[[frame.modbus.battery_energy.signals]]
+name = "Battery_Discharged_Total"
+start_bit = 32
+bit_length = 32
+factor = 0.1
+unit = "kWh"
 
 [frame.modbus.ems_control]
 register_number = 13049

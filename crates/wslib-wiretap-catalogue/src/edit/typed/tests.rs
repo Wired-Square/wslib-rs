@@ -415,6 +415,31 @@ fn writable_is_written_when_true_and_removed_when_false_or_unset() {
     }
 }
 
+#[test]
+fn word_order_is_written_when_set_and_removed_when_unset_or_blank() {
+    for (protocol, key) in [(Protocol::Can, "0x100"), (Protocol::Modbus, "100")] {
+        let path = frame_path(protocol, key);
+        let save = |text: &str, word_order: serde_json::Value| {
+            let op = json!({
+                "op": "UpsertSignal", "ownerPath": path, "index": 0,
+                "signal": {
+                    "name": "s", "startBit": 0, "bitLength": 32, "wordOrder": word_order
+                }
+            });
+            edit(text, serde_json::from_value(op).unwrap())
+        };
+        let plain = format!(
+            "[[ {}.signals ]]\nname = \"s\"\nstart_bit = 0\nbit_length = 32\n",
+            path.join(".")
+        );
+        let ordered = save(&plain, "little".into());
+        assert_eq!(ordered, format!("{plain}word_order = \"little\"\n"));
+        for unset in [json!(""), json!(null)] {
+            assert_eq!(save(&ordered, unset), plain);
+        }
+    }
+}
+
 /// The served signal as a form holds it. Every field is named, so a new one
 /// doesn't compile until it is served and in the file below.
 fn as_a_form_fills_itself(signal: &Signal) -> SignalFields {
@@ -427,6 +452,7 @@ fn as_a_form_fills_itself(signal: &Signal) -> SignalFields {
         unit: signal.unit.clone(),
         signed: signal.signed,
         byte_order: signal.endianness,
+        word_order: signal.word_order,
         min: signal.min,
         max: signal.max,
         writable: signal.writable,
@@ -450,7 +476,7 @@ fn a_signal_saved_as_it_was_served_keeps_every_key_in_every_protocol() {
     let keys = [
         "name = \"s\"",
         "start_bit = 0",
-        "bit_length = 16",
+        "bit_length = 32",
         "factor = 0.5",
         "offset = -2",
         "unit = \"V\"",
@@ -1016,7 +1042,7 @@ fn a_mux_needs_its_frame_and_parent_mux_but_not_its_case() {
 fn updating_a_signal_writes_its_display_and_keeps_keys_it_does_not_model() {
     let authored = ONE_SIGNAL.replace(
         "bit_length = 16\n",
-        "bit_length = 16\nword_order = \"little\"\nvendor_tag = 7\ndisplay = { widget = \"gauge\", max = 100 }\n",
+        "bit_length = 16\nprecision = 2\nvendor_tag = 7\ndisplay = { widget = \"gauge\", max = 100 }\n",
     );
     let hint = DisplayHint {
         widget: "gauge".into(),
@@ -1035,7 +1061,7 @@ fn updating_a_signal_writes_its_display_and_keeps_keys_it_does_not_model() {
         ),
     );
 
-    assert!(text.contains(r#"word_order = "little""#), "{text}");
+    assert!(text.contains("precision = 2"), "{text}");
     assert!(text.contains("vendor_tag = 7"), "{text}");
     let signal = &assert_clean(&text).frames[0].signals[0];
     assert_eq!(signal.display, Some(hint));

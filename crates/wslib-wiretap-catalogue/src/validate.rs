@@ -674,7 +674,7 @@ fn validate_signal(
         )),
     }
 
-    for key in ["byte_order", "endianness"] {
+    for key in ["byte_order", "endianness", "word_order"] {
         if let Some(order) = table.get(key)
             && !matches!(order.as_str(), Some("little" | "big"))
         {
@@ -1547,6 +1547,42 @@ bit_length = 8
                 "frame.can.0x100.signal[0].endianness"
             ]
         );
+    }
+
+    #[test]
+    fn a_word_order_that_cannot_be_read_is_a_finding_wherever_one_is_read() {
+        for order in ["\"middle\"", "\"BIG\"", "1"] {
+            let signal =
+                format!("{{ name = \"A\", start_bit = 0, bit_length = 32, word_order = {order} }}");
+            let muxed = |frame: &str| {
+                format!(
+                    "[frame.{frame}]\nlength = 8\nsignals = [{signal}]\n\
+                     [frame.{frame}.mux]\nname = \"Sel\"\nstart_bit = 32\nbit_length = 8\n\
+                     [frame.{frame}.mux.1]\nsignals = [{signal}]\n"
+                )
+            };
+            let errs = validate(&format!(
+                "[meta]\nname = \"x\"\n[meta.serial]\nencoding = \"slip\"\n\
+                 [meta.modbus]\ndefault_word_order = {order}\n{}{}\
+                 [frame.uds.vin]\nrequest = \"22 F1 90\"\nsignals = [{signal}]\n\
+                 [frame.modbus.100]\nlength = 2\nsignals = [{signal}]\n",
+                muxed("can.0x100"),
+                muxed("serial.status"),
+            ));
+            assert_eq!(
+                fields(&errs),
+                [
+                    "meta.modbus.default_word_order",
+                    "frame.can.0x100.signal[0].word_order",
+                    "frame.can.0x100.mux.1.signal[0].word_order",
+                    "frame.serial.status.signal[0].word_order",
+                    "frame.serial.status.mux.1.signal[0].word_order",
+                    "frame.modbus.100.signal[0].word_order",
+                    "frame.uds.vin.signal[0].word_order",
+                ],
+                "{errs:?}"
+            );
+        }
     }
 
     #[test]

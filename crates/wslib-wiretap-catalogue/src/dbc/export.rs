@@ -12,8 +12,8 @@ use crate::isotp::MAX_EXTENDED_ID;
 use crate::model::{EffectiveDefaults, Endianness};
 use crate::mux_case::is_mux_case_key;
 use crate::parse::{
-    byte_order_of, find_source_frame, id_ref_to_string, is_extended_frame, parse_can_config,
-    parse_id, repeated_can_keys, signal_entries,
+    byte_order_of, endianness_at, find_source_frame, id_ref_to_string, is_extended_frame,
+    parse_can_config, parse_id, repeated_can_keys, signal_entries,
 };
 
 /// Marks a 29-bit id on every DBC line that carries one.
@@ -30,6 +30,7 @@ struct SignalDoc {
     unit: Option<String>,
     signed: Option<bool>,
     endianness: Option<Endianness>,
+    word_order: Option<Endianness>,
     min: Option<f64>,
     max: Option<f64>,
     enum_map: Option<HashMap<String, String>>,
@@ -53,6 +54,7 @@ impl SignalDoc {
             unit: table.get("unit").and_then(|v| v.as_str()).map(String::from),
             signed: table.get("signed").and_then(|v| v.as_bool()),
             endianness: byte_order_of(value),
+            word_order: endianness_at(value, "word_order"),
             min: table
                 .get("min")
                 .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64))),
@@ -72,6 +74,11 @@ impl SignalDoc {
                 .map(String::from),
             notes: parse_notes(table.get("notes")),
         })
+    }
+
+    /// As decode swaps them.
+    fn has_swapped_words(&self) -> bool {
+        self.word_order == Some(Endianness::Little) && self.bit_length > 16
     }
 }
 
@@ -175,6 +182,13 @@ impl MuxDoc {
             cases,
         })
     }
+
+    fn swapped_signal(&self) -> Option<&SignalDoc> {
+        self.cases.iter().find_map(|case| {
+            let own = case.signals.iter().find(|s| s.has_swapped_words());
+            own.or_else(|| case.nested_mux.as_deref()?.swapped_signal())
+        })
+    }
 }
 
 /// CAN frame from parsed TOML
@@ -211,6 +225,11 @@ impl CanFrameDoc {
             mux: table.get("mux").and_then(MuxDoc::from_toml),
             notes: parse_notes(table.get("notes")),
         })
+    }
+
+    fn swapped_signal(&self) -> Option<&SignalDoc> {
+        let plain = self.signals.iter().find(|s| s.has_swapped_words());
+        plain.or_else(|| self.mux.as_ref()?.swapped_signal())
     }
 }
 
@@ -851,6 +870,12 @@ fn render(
                     }
                 }
 
+                if let Some(SignalDoc { name, .. }) = frame.swapped_signal() {
+                    return Err(format!(
+                        "Signal \"{name}\" of CAN frame \"{id_str}\" has a little word_order, and a DBC can't say that its 16-bit words are swapped"
+                    ));
+                }
+
                 // A frame that is also a copy takes its metadata from that source alone
                 let copies = frame_value.get("copy").and_then(id_ref_to_string).is_some();
                 if let Some(source) = named_by(if copies { "copy" } else { "mirror_of" }) {
@@ -1025,6 +1050,7 @@ fn render_mux_flattened(
         unit: None,
         signed: Some(false),
         endianness: None,
+        word_order: None,
         min: None,
         max: None,
         enum_map: None,
@@ -1106,6 +1132,7 @@ fn render_mux_extended(
         unit: None,
         signed: Some(false),
         endianness: None,
+        word_order: None,
         min: None,
         max: None,
         enum_map: None,
@@ -1130,6 +1157,7 @@ fn render_mux_extended(
             unit: None,
             signed: Some(false),
             endianness: None,
+            word_order: None,
             min: None,
             max: None,
             enum_map: None,
@@ -2492,6 +2520,125 @@ signal = [{ name = "Speed", start_bit = 0, bit_length = 16 }]
             imported.contains("[frame.can.\"0x1FFFFFFF\"]"),
             "{imported}"
         );
+    }
+
+    #[test]
+    fn swapped_words_are_refused_and_any_other_order_decodes_the_same_after_export() {
+        let bytes = [0x12, 0x34, 0x56, 0x78];
+        let scaled = |toml: &str| {
+            let catalogue = crate::Catalogue::parse(toml).unwrap();
+            let decoded = crate::decode::decode_frame(&catalogue, &catalogue.frames[0], &bytes);
+            decoded.signals[0].scaled
+        };
+        let file = |order: &str, bits: u32| {
+            format!(
+                "[meta]\nname = \"x\"\n[frame.can.0x100]\nlength = 4\n\
+                 signals = [{{ name = \"S\", start_bit = 0, bit_length = {bits}, {order} }}]\n"
+            )
+        };
+        for byte_order in ["big", "little"] {
+            for bits in [16, 24, 32] {
+                let given = |word_order: &str| {
+                    let order =
+                        format!("byte_order = \"{byte_order}\", word_order = \"{word_order}\"");
+                    file(&order, bits)
+                };
+                let without = file(&format!("byte_order = \"{byte_order}\""), bits);
+                let big = given("big");
+                let little = given("little");
+                let exported = |toml: &str| {
+                    let dbc = render_catalogue_as_dbc(toml, "Rx").unwrap();
+                    scaled(&crate::dbc::convert_dbc_to_toml(&dbc).unwrap())
+                };
+                assert_eq!(exported(&without), scaled(&without));
+                assert_eq!(exported(&big), scaled(&big));
+                if bits <= 16 {
+                    assert_eq!(exported(&little), scaled(&little));
+                    continue;
+                }
+                assert_ne!(scaled(&little), scaled(&big), "{byte_order} {bits}");
+                for mode in [MuxExportMode::Flattened, MuxExportMode::Extended] {
+                    let refused = render_catalogue_as_dbc_with_mode(&little, "Rx", mode);
+                    assert!(
+                        matches!(&refused, Err(DocumentError::Refused(why))
+                            if why.contains("\"0x100\"") && why.contains("\"S\"")),
+                        "{refused:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn swapped_words_are_refused_in_a_mux_case_and_in_a_frame_that_inherits_them() {
+        let swapped = |name: &str| {
+            format!(
+                "signals = [{{ name = \"{name}\", start_bit = 16, bit_length = 32, word_order = \"little\" }}]\n"
+            )
+        };
+        let mux = |at: &str, start_bit: u32| {
+            format!("[frame.can.{at}.mux]\nstart_bit = {start_bit}\nbit_length = 8\n")
+        };
+        let muxed = format!(
+            "{}[frame.can.0x100.mux.1]\n{}",
+            mux("0x100", 0),
+            swapped("Cased")
+        );
+        let nested = format!(
+            "{}{}[frame.can.0x100.mux.1.mux.2]\n{}",
+            mux("0x100", 0),
+            mux("0x100.mux.1", 8),
+            swapped("Nested")
+        );
+        let refused = |toml: &str| {
+            let [flattened, extended] =
+                [MuxExportMode::Flattened, MuxExportMode::Extended].map(|mode| {
+                    match render_catalogue_as_dbc_with_mode(toml, "Rx", mode) {
+                        Err(DocumentError::Refused(why)) => why,
+                        other => panic!("{other:?}"),
+                    }
+                });
+            assert_eq!(flattened, extended);
+            extended
+        };
+        for (toml, name) in [(&muxed, "\"Cased\""), (&nested, "\"Nested\"")] {
+            let why = refused(toml);
+            assert!(why.contains("\"0x100\"") && why.contains(name), "{why}");
+        }
+
+        for source in [
+            format!("[frame.can.0x300]\n{}", swapped("Plain")),
+            muxed.replace("0x100", "0x300"),
+        ] {
+            let why = refused(&format!(
+                "{source}[frame.can.0x200]\nmirror_of = \"0x300\"\n"
+            ));
+            assert!(why.contains("\"0x200\""), "{why}");
+        }
+    }
+
+    #[test]
+    fn swapped_words_are_no_fault_in_a_signal_the_export_does_not_write() {
+        let source = "[frame.can.0x300]\nsignals = [{ name = \"S\", start_bit = 0, bit_length = 32, word_order = \"little\" }]\n";
+        let own = "signals = [{ name = \"S\", start_bit = 0, bit_length = 32 }]\n";
+        let why = |frame: &str| {
+            let toml = format!("{source}[frame.can.0x200]\n{frame}");
+            render_catalogue_as_dbc(&toml, "Rx")
+                .unwrap_err()
+                .to_string()
+        };
+        for frame in [
+            format!("mirror_of = \"0x300\"\n{own}"),
+            "copy = \"0x300\"\n".to_string(),
+        ] {
+            assert!(
+                why(&frame).contains("\"0x300\""),
+                "only the source is at fault"
+            );
+        }
+        let no_such_case = "[frame.can.0x100.mux]\nstart_bit = 0\nbit_length = 4\n\
+             [frame.can.0x100.mux.16]\nsignals = [{ name = \"S\", start_bit = 8, bit_length = 32, word_order = \"little\" }]\n";
+        assert!(render_catalogue_as_dbc(no_such_case, "Rx").is_ok());
     }
 
     #[test]

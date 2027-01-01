@@ -33,8 +33,8 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Tab
 
 use crate::DocumentError;
 use crate::device::{
-    CapabilityName, CapabilitySource, CommandStep, DeviceCan, DeviceLimits, DeviceModbus,
-    DeviceModel, DeviceReadings, SignalRef, TriedOn,
+    CapabilityName, CapabilitySource, CommandStep, DeviceBattery, DeviceCan, DeviceLimits,
+    DeviceMeter, DeviceModbus, DeviceModel, DeviceSolar, DeviceSolarTotal, SignalRef, TriedOn,
 };
 use crate::model::Protocol;
 
@@ -43,7 +43,7 @@ mod list;
 mod references;
 mod sources;
 mod typed;
-pub use device::{DeviceFields, SolarFields};
+pub use device::DeviceFields;
 use references::References;
 use sources::Sources;
 pub use typed::{
@@ -277,17 +277,34 @@ pub enum EditOp {
     SetDeviceBattery {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
-        battery: Option<DeviceReadings>,
+        battery: Option<DeviceBattery>,
+    },
+    /// Set `[device.solar_total]`, or remove it when `total` is absent.
+    SetDeviceSolarTotal {
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        total: Option<DeviceSolarTotal>,
     },
     /// Update the solar input at `index`, add one where there is no `index`, or
-    /// remove the one at `index` when `input` is absent.
+    /// remove the one at `index` when `input` is absent. A `positive` in the
+    /// file is removed, as solar flows one way.
     SetDeviceSolar {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
         index: Option<usize>,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
-        input: Option<SolarFields>,
+        input: Option<DeviceSolar>,
+    },
+    /// Update the meter at `index`, add one where there is no `index`, or remove
+    /// the one at `index` when `meter` is absent.
+    SetDeviceMeter {
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        index: Option<usize>,
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        meter: Option<DeviceMeter>,
     },
     /// Set every known name of `[device.capability]`; one not given is removed.
     SetDeviceCapability {
@@ -625,7 +642,9 @@ fn apply_op(doc: &mut DocumentMut, op: &EditOp) -> Result<(), String> {
             model,
         } => device::set_model(doc, name, rename_from.as_deref(), model.as_ref())?,
         EditOp::SetDeviceBattery { battery } => device::set_battery(doc, battery.as_ref())?,
+        EditOp::SetDeviceSolarTotal { total } => device::set_solar_total(doc, total.as_ref())?,
         EditOp::SetDeviceSolar { index, input } => device::set_solar(doc, *index, input.as_ref())?,
+        EditOp::SetDeviceMeter { index, meter } => device::set_meter(doc, *index, meter.as_ref())?,
         EditOp::SetDeviceCapability { capability } => device::set_capability(doc, capability)?,
         EditOp::SetDeviceCommand { name, rename_from } => {
             device::set_command(doc, name, rename_from.as_deref())?

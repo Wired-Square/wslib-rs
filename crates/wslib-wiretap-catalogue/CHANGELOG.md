@@ -1,7 +1,46 @@
 # Changelog
 
-## 0.8.1
+## 0.9.0
 
+- Breaking: `UpsertSignal` owns `word_order`, in a new public field
+  `edit::SignalFields::word_order`. A form that doesn't send it removes it from
+  the file, which changes what a signal over 16 bits that had one decodes to.
+  Fill it from `Signal::word_order`, as with `byte_order`.
+- `validate` reports a signal's `word_order` that can't be read on CAN, serial
+  and UDS, as it did on Modbus. It was read as `big`.
+- `Signal::word_order`'s docs give the bytes of each of the four orders.
+  Decoding is unchanged.
+- Breaking, a new public field: `device::Device::meters`, each
+  `[[ device.meter ]]` as a `device::DeviceMeter`, on a device of any kind.
+- Breaking: `EditOp` gains `SetDeviceMeter`, which adds, sets or removes a
+  meter.
+- `validate` checks a meter's references as it does a battery's, that several
+  meters have names of their own, that a signed `power` has a `positive`, and
+  that each reading's signal is in a unit of its sort. `device::notes` says
+  where a meter has neither power nor a running total, and where its power
+  signal has no `max`. A renamed frame or signal is followed into a meter.
+- `device::KINDS` lists the kinds `inverter`, `hv_battery` and `meter`, each a
+  `KindInfo` with the commands and capabilities it takes. `Device::kind` stays
+  free text.
+- `device::notes` reports a kind that isn't one of them, and a command or
+  capability the kind doesn't take. A battery's commands are "Not filled in
+  yet" only where the kind takes them. Planning doesn't read the kind.
+- Breaking: `device::DeviceReadings` is now `DeviceBattery` and `DeviceSolar`,
+  as each has energy totals of its own. `DeviceSolar` has no `positive`, which
+  `validate` still reports. It also replaces `edit::SolarFields`.
+- Breaking, new public fields: `DeviceBattery`'s `charged`, `discharged`,
+  `charged_from_grid` and `charged_from_solar`, `DeviceSolar::generated`, and
+  `Device::solar_total`, which is `[device.solar_total]` with a `generated` for
+  the whole device. All are running totals, and the library adds up none.
+- Breaking: `SetDeviceBattery` and `SetDeviceSolar` own those keys, so a form
+  that doesn't send them removes them from the file. `EditOp` gains
+  `SetDeviceSolarTotal`.
+- `validate` reports an energy total whose signal has no unit of energy.
+  `device::notes` says where `charged`, `discharged` or the device's solar total
+  is not filled in yet, in a section the file has and its kind takes.
+- Fix: DBC export refuses a signal over 16 bits whose `word_order` is little,
+  naming it and its frame, as DBC can't express swapped words. It wrote the
+  signal without the swap, so a DBC reader read another value.
 - Fix: `migrate` keeps a frame's own `interval` where it also has one under
   `[tx]`. It wrote the `[tx]` one as `interval_ms`, which changed a CAN or
   serial frame's interval and stopped every Modbus frame being read.

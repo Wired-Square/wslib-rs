@@ -60,6 +60,15 @@ pub struct SignalFields {
         deserialize_with = "blank_is_none"
     )]
     pub byte_order: Option<Endianness>,
+    /// [`Signal::word_order`](crate::model::Signal::word_order), in every
+    /// protocol. A signal over 16 bits that loses its own decodes to another
+    /// value.
+    #[cfg_attr(
+        feature = "ts",
+        ts(optional = nullable, as = "Option<OrBlank<Endianness>>")
+    )]
+    #[serde(alias = "word_order", deserialize_with = "blank_is_none")]
+    pub word_order: Option<Endianness>,
     pub min: Option<f64>,
     pub max: Option<f64>,
     /// Whether a command may write it. Not written when false, which means the
@@ -672,6 +681,7 @@ impl SignalFields {
             ("signed", opt(self.signed.filter(|s| *s))),
             ("byte_order", order(self.byte_order)),
             ("endianness", Field::Absent),
+            ("word_order", order(self.word_order)),
             ("min", opt(self.min)),
             ("max", opt(self.max)),
             ("writable", opt(self.writable.filter(|w| *w))),

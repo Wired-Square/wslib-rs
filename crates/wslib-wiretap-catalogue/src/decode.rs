@@ -719,6 +719,34 @@ unit = "W"
     }
 
     #[test]
+    fn byte_order_and_word_order_give_four_orders_in_every_protocol() {
+        for (section, length, protocol, key) in [
+            ("can.0x100", "length = 4", Protocol::Can, "0x100"),
+            ("serial.0x100", "length = 4", Protocol::Serial, "0x100"),
+            ("modbus.100", "length = 2", Protocol::Modbus, "100"),
+        ] {
+            for (byte_order, word_order, bytes) in [
+                ("big", "big", [0x12, 0x34, 0x56, 0x78]),
+                ("little", "big", [0x78, 0x56, 0x34, 0x12]),
+                ("little", "little", [0x34, 0x12, 0x78, 0x56]),
+                ("big", "little", [0x56, 0x78, 0x12, 0x34]),
+            ] {
+                let c = parse(&format!(
+                    "[meta]\nname = \"x\"\n[frame.{section}]\n{length}\n\
+                     signals = [{{ name = \"s\", start_bit = 0, bit_length = 32, \
+                     byte_order = \"{byte_order}\", word_order = \"{word_order}\" }}]\n"
+                ));
+                let d = decode_frame(&c, c.frame_by_key(protocol, key).unwrap(), &bytes);
+                assert_eq!(
+                    decoded(&d, "s").scaled,
+                    f64::from(0x1234_5678),
+                    "{section}: {byte_order}, {word_order}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_coil_frame_decodes_lsb_first_whatever_the_orders_say() {
         // Both orders are set, and one signal overrides them itself. A coil
         // block has neither, so none of it may reach the extraction — resolving

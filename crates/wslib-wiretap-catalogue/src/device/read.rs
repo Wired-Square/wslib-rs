@@ -78,12 +78,18 @@ impl Reader<'_> {
                 .collect(),
             battery: self
                 .table(device, path, "battery")
-                .map(|t| self.readings(t, "device.battery")),
+                .map(|t| self.battery(t, "device.battery")),
+            solar_total: self
+                .table(device, path, "solar_total")
+                .map(|t| DeviceSolarTotal {
+                    generated: self.reference(t, "device.solar_total", "generated"),
+                }),
             solar: self
                 .list(device, path, "solar")
                 .iter()
-                .map(|(path, t)| self.readings(t, path))
+                .map(|(path, t)| self.solar(t, path))
                 .collect(),
+            meters: self.meters(device),
             capability: self.capability(device),
             commands: self
                 .named(device, path, "command")
@@ -109,8 +115,8 @@ impl Reader<'_> {
         }
     }
 
-    fn readings(&mut self, t: &Table, path: &str) -> DeviceReadings {
-        DeviceReadings {
+    fn battery(&mut self, t: &Table, path: &str) -> DeviceBattery {
+        DeviceBattery {
             level: self.reference(t, path, "level"),
             voltage: self.reference(t, path, "voltage"),
             current: self.reference(t, path, "current"),
@@ -123,6 +129,66 @@ impl Reader<'_> {
                 |v| match v.as_str()? {
                     "charging" => Some(FlowDirection::Charging),
                     "discharging" => Some(FlowDirection::Discharging),
+                    _ => None,
+                },
+            ),
+            charged: self.reference(t, path, "charged"),
+            discharged: self.reference(t, path, "discharged"),
+            charged_from_grid: self.reference(t, path, "charged_from_grid"),
+            charged_from_solar: self.reference(t, path, "charged_from_solar"),
+        }
+    }
+
+    fn solar(&mut self, t: &Table, path: &str) -> DeviceSolar {
+        if t.contains_key("positive") {
+            self.find(
+                &format!("{path}.positive"),
+                "Only for the battery, as solar flows one way",
+            );
+        }
+        DeviceSolar {
+            level: self.reference(t, path, "level"),
+            voltage: self.reference(t, path, "voltage"),
+            current: self.reference(t, path, "current"),
+            power: self.reference(t, path, "power"),
+            generated: self.reference(t, path, "generated"),
+        }
+    }
+
+    fn meters(&mut self, device: &Table) -> Vec<DeviceMeter> {
+        let listed = self.list(device, "device", "meter");
+        let mut meters: Vec<DeviceMeter> = Vec::new();
+        for (path, t) in &listed {
+            let meter = self.meter(t, path);
+            let name = compared_name(&meter);
+            if name.is_empty() && listed.len() > 1 {
+                self.missing(path, "name", "Each of several meters needs a name");
+            }
+            if !name.is_empty() && meters.iter().any(|m| compared_name(m) == name) {
+                self.find(&format!("{path}.name"), "Another meter has the same name");
+            }
+            meters.push(meter);
+        }
+        meters
+    }
+
+    fn meter(&mut self, t: &Table, path: &str) -> DeviceMeter {
+        DeviceMeter {
+            name: self.text(t, path, "name"),
+            power: self.reference(t, path, "power"),
+            imported: self.reference(t, path, "imported"),
+            exported: self.reference(t, path, "exported"),
+            voltage: self.reference(t, path, "voltage"),
+            current: self.reference(t, path, "current"),
+            frequency: self.reference(t, path, "frequency"),
+            positive: self.at(
+                t,
+                path,
+                "positive",
+                "'importing' or 'exporting'",
+                |v| match v.as_str()? {
+                    "importing" => Some(MeterDirection::Importing),
+                    "exporting" => Some(MeterDirection::Exporting),
                     _ => None,
                 },
             ),
@@ -311,6 +377,10 @@ impl Reader<'_> {
             Table::new()
         })
     }
+}
+
+fn compared_name(meter: &DeviceMeter) -> &str {
+    meter.name.as_deref().unwrap_or_default().trim()
 }
 
 fn whole<T: TryFrom<i64>>(v: &Value) -> Option<T> {

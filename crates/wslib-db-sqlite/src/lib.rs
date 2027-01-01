@@ -319,6 +319,8 @@ impl Database {
             .min_connections(1)
             .idle_timeout(None)
             .max_lifetime(None)
+            // An acquire cancelled during the test drops the connection, and the database with it.
+            .test_before_acquire(false)
             .connect_with(opts)
             .await?;
         Self::pooled(pool.clone(), pool, chains, Schema::Migrate).await

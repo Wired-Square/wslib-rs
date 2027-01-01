@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- A task cancelled while it waits for `open_in_memory`'s connection no longer
+  loses the database, which left later queries failing with `no such table`.
+
 ## 0.4.0
 
 The crate no longer logs, and `tracing` is gone. What it warned of is returned,

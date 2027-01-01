@@ -69,6 +69,7 @@ impl fmt::Debug for Candidate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Precision {
+    /// A building or other single named place, not always a street address.
     House,
     Street,
     /// A named place of no particular size.

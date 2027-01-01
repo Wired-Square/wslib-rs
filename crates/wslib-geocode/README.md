@@ -58,7 +58,8 @@ A Nominatim of your own, or a commercial one, has its own terms.
 - **`Candidate`**: latitude and longitude, finite and in range; a label of
   plain text without control characters, up to 300 bytes, which a web page
   still escapes; and a `Precision`, with `Unknown` for a kind this crate
-  doesn't know.
+  doesn't know. `House` is also any single named place, such as a station, so
+  it doesn't promise a street address.
 - **`Nominatim`**: `/search` read as `geocodejson`. The base URL is https
   without credentials, a query or a fragment; it may have a path and may be on
   a private network. Redirects are refused, a reply stops at 1 MiB once
@@ -86,7 +87,9 @@ proxy that opens its TLS, sees the text.
 
 reqwest 0.13 on rustls, with no crypto provider: install one as the process's
 default, or give the builder a `reqwest::ClientBuilder` that has its own.
-`build()` panics with neither. The same `ClientBuilder` takes the app's own
+`build()` panics with neither. Any provider works. From rustls 0.23.48, ring's
+`default_provider` is marked deprecated because ring has no post-quantum
+algorithms; aws-lc-rs has them. The same `ClientBuilder` takes the app's own
 roots or proxy; its user agent, redirect, retry, https-only and verbose
 settings are replaced.
 

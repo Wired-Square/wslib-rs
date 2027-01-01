@@ -23,7 +23,7 @@ wslib-build-id = { path = "../wslib-build-id", version = "0.1.0", registry = "wi
 [target.'cfg(unix)'.dependencies]
 chrono = { version = "0.4.39", default-features = false }
 cms = { version = "0.2.3", default-features = false }
-http-body-util = { version = "0.1", default-features = false }
+http-body-util = { version = "0.1.2", default-features = false }
 hyper = { version = "1.8", default-features = false, features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.18", default-features = false, features = ["tokio"] }
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "pkcs8", "std"] }

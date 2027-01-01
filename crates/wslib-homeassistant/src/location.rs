@@ -86,6 +86,9 @@ impl HomeAssistant {
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                     Error::Unauthorised { status: code }
                 }
+                StatusCode::BAD_GATEWAY
+                | StatusCode::SERVICE_UNAVAILABLE
+                | StatusCode::GATEWAY_TIMEOUT => Error::Unavailable { status: code },
                 _ if status.is_redirection() => Error::Redirected { status: code },
                 _ => Error::Refused { status: code },
             });
@@ -260,8 +263,11 @@ pub enum Error {
     /// A redirect, which is never followed.
     #[error("Home Assistant redirected the request ({status})")]
     Redirected { status: u16 },
-    /// Any other status than 200, such as the Supervisor's 502 while Home
-    /// Assistant is not up.
+    /// 502, 503 or 504: a later try may work. The Supervisor answers 502 while
+    /// Home Assistant is not up.
+    #[error("Home Assistant is not available ({status})")]
+    Unavailable { status: u16 },
+    /// Any other status than 200.
     #[error("Home Assistant refused the request ({status})")]
     Refused { status: u16 },
     /// The reply passed `limit` bytes, counted once decompressed.

@@ -88,14 +88,15 @@ let home_assistant = HomeAssistant::builder("http://homeassistant.local:8123", t
 match home_assistant.location().await {
     Ok(location) => { /* location.coordinates, .time_zone, .country: each may be None */ }
     Err(Error::Unauthorised { .. }) => { /* the token, or homeassistant_api */ }
+    Err(Error::Unavailable { .. }) => { /* not up, or still starting: try later */ }
     Err(e) => { /* safe to log: it holds neither the token nor the reply */ }
 }
 ```
 
 **An add-on needs `homeassistant_api: true` in its `config.yaml`.** Without it
 the Supervisor answers 401, which is `Unauthorised`. While Home Assistant is
-not up the Supervisor answers 502, which is `Refused`. The app says whether it
-is an add-on; this crate doesn't guess.
+not up the Supervisor answers 502, which is `Unavailable`. The app says whether
+it is an add-on; this crate doesn't guess.
 
 - **`HomeAssistant`**: one `GET <base>/api/config` per `location()`, with no
   retry. The base URL is http or https and may have a path, but no credentials,

@@ -266,7 +266,11 @@ async fn a_status_other_than_200_is_told_apart() {
         let error = failure(reply(&format!("{status} No"), "", "Hidden")).await;
         assert!(matches!(error, Error::Unauthorised { status: s } if s == status));
     }
-    for status in [204, 400, 404, 502] {
+    for status in [502, 503, 504] {
+        let error = failure(reply(&format!("{status} No"), "", "Hidden")).await;
+        assert!(matches!(error, Error::Unavailable { status: s } if s == status));
+    }
+    for status in [204, 400, 404, 500] {
         let error = failure(reply(&format!("{status} No"), "", "")).await;
         assert!(matches!(error, Error::Refused { status: s } if s == status));
     }

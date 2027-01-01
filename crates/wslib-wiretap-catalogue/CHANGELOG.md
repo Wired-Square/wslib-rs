@@ -10,6 +10,21 @@
   and UDS, as it did on Modbus. It was read as `big`.
 - `Signal::word_order`'s docs give the bytes of each of the four orders.
   Decoding is unchanged.
+- Breaking, a new public field: `device::Device::meters`, each
+  `[[ device.meter ]]` as a `device::DeviceMeter`, on a device of any kind.
+- Breaking: `EditOp` gains `SetDeviceMeter`, which adds, sets or removes a
+  meter.
+- `validate` checks a meter's references as it does a battery's, that several
+  meters have names of their own, that a signed `power` has a `positive`, and
+  that each reading's signal is in a unit of its sort. `device::notes` says
+  where a meter has neither power nor a running total, and where its power
+  signal has no `max`. A renamed frame or signal is followed into a meter.
+- `device::KINDS` lists the kinds `inverter`, `hv_battery` and `meter`, each a
+  `KindInfo` with the commands and capabilities it takes. `Device::kind` stays
+  free text.
+- `device::notes` reports a kind that isn't one of them, and a command or
+  capability the kind doesn't take. A battery's commands are "Not filled in
+  yet" only where the kind takes them. Planning doesn't read the kind.
 - Fix: `migrate` keeps a frame's own `interval` where it also has one under
   `[tx]`. It wrote the `[tx]` one as `interval_ms`, which changed a CAN or
   serial frame's interval and stopped every Modbus frame being read.

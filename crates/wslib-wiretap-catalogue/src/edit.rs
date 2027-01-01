@@ -33,8 +33,8 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Tab
 
 use crate::DocumentError;
 use crate::device::{
-    CapabilityName, CapabilitySource, CommandStep, DeviceCan, DeviceLimits, DeviceModbus,
-    DeviceModel, DeviceReadings, SignalRef, TriedOn,
+    CapabilityName, CapabilitySource, CommandStep, DeviceCan, DeviceLimits, DeviceMeter,
+    DeviceModbus, DeviceModel, DeviceReadings, SignalRef, TriedOn,
 };
 use crate::model::Protocol;
 
@@ -288,6 +288,16 @@ pub enum EditOp {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
         input: Option<SolarFields>,
+    },
+    /// Update the meter at `index`, add one where there is no `index`, or remove
+    /// the one at `index` when `meter` is absent.
+    SetDeviceMeter {
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        index: Option<usize>,
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        meter: Option<DeviceMeter>,
     },
     /// Set every known name of `[device.capability]`; one not given is removed.
     SetDeviceCapability {
@@ -626,6 +636,7 @@ fn apply_op(doc: &mut DocumentMut, op: &EditOp) -> Result<(), String> {
         } => device::set_model(doc, name, rename_from.as_deref(), model.as_ref())?,
         EditOp::SetDeviceBattery { battery } => device::set_battery(doc, battery.as_ref())?,
         EditOp::SetDeviceSolar { index, input } => device::set_solar(doc, *index, input.as_ref())?,
+        EditOp::SetDeviceMeter { index, meter } => device::set_meter(doc, *index, meter.as_ref())?,
         EditOp::SetDeviceCapability { capability } => device::set_capability(doc, capability)?,
         EditOp::SetDeviceCommand { name, rename_from } => {
             device::set_command(doc, name, rename_from.as_deref())?

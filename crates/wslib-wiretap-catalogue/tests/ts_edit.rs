@@ -138,6 +138,7 @@ fn every_edit_op_is_tagged_on_op() {
          model?: DeviceModel | null, } | { \"op\": \"SetDeviceBattery\", \
          battery?: DeviceReadings | null, } | { \"op\": \"SetDeviceSolar\", \
          index?: number | null, input?: SolarFields | null, \
+         } | { \"op\": \"SetDeviceMeter\", index?: number | null, meter?: DeviceMeter | null, \
          } | { \"op\": \"SetDeviceCapability\", \
          capability: { [key in CapabilityName]?: CapabilitySource }, \
          } | { \"op\": \"SetDeviceCommand\", name: string, renameFrom?: string | null, \

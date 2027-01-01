@@ -1,8 +1,10 @@
 //! What is wrong with a `[device]`, and what is only worth a look.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use toml::{Table, Value};
+use wslib_quantity::{Dimension, Unit};
 
 use super::identify::{ambiguous, fits, matches};
 use super::modbus::Span;
@@ -98,13 +100,38 @@ pub fn notes(content: &str) -> Vec<ValidationError> {
             ));
         }
     }
-    if device.battery.is_some() && catalogue.device_protocol() != Ok(DeviceProtocol::Can) {
+    for (path, meter) in listed_meters(device) {
+        let power = format!("{path}.power");
+        match &meter.power {
+            None if meter.imported.is_none() && meter.exported.is_none() => notes.push(finding(
+                power,
+                "Not filled in yet: give power, or a running total",
+            )),
+            Some(reference)
+                if (catalogue.resolve(reference)).is_ok_and(|found| found.signal.max.is_none()) =>
+            {
+                notes.push(finding(
+                    power,
+                    "Not filled in yet: the signal needs a max, to tell when a running total wraps or jumps",
+                ));
+            }
+            _ => {}
+        }
+    }
+    let has_commands = catalogue.device_protocol() != Ok(DeviceProtocol::Can);
+    let kind = device.kind.as_deref().and_then(KindName::parse);
+    let kind = kind.map(KindInfo::of);
+    let takes = |name| kind.is_none_or(|kind| kind.commands.contains(&name));
+    if device.kind.is_some() && kind.is_none() {
+        notes.push(finding("device.kind", "Not a known kind"));
+    }
+    if device.battery.is_some() && has_commands {
         for name in [
             CommandName::Charge,
             CommandName::Discharge,
             CommandName::SelfConsume,
         ] {
-            if !device.commands.contains_key(name.as_str()) {
+            if takes(name) && !device.commands.contains_key(name.as_str()) {
                 notes.push(finding(
                     format!("device.command.{name}"),
                     "Not filled in yet",
@@ -113,10 +140,19 @@ pub fn notes(content: &str) -> Vec<ValidationError> {
         }
     }
     for name in device.commands.keys() {
-        if CommandName::parse(name).is_none() {
+        let message = match CommandName::parse(name) {
+            None => "Not a known command",
+            // Over CAN each one is already a finding.
+            Some(known) if has_commands && !takes(known) => "Not a command for this kind of device",
+            Some(_) => continue,
+        };
+        notes.push(finding(format!("device.command.{name}"), message));
+    }
+    for name in device.capability.keys() {
+        if kind.is_some_and(|kind| !kind.capabilities.contains(name)) {
             notes.push(finding(
-                format!("device.command.{name}"),
-                "Not a known command",
+                format!("device.capability.{name}"),
+                "Not a capability of this kind of device",
             ));
         }
     }
@@ -173,6 +209,55 @@ fn all_readings(device: &Device) -> impl Iterator<Item = (String, &DeviceReading
     battery.chain(solar.map(|(idx, input)| (format!("device.solar[{idx}]"), input)))
 }
 
+fn listed_meters(device: &Device) -> impl Iterator<Item = (String, &DeviceMeter)> {
+    let meters = device.meters.iter().enumerate();
+    meters.map(|(idx, meter)| (format!("device.meter[{idx}]"), meter))
+}
+
+/// What a meter's reading must be in.
+enum MeterUnit {
+    AnyPower,
+    AnyEnergy,
+    Only(Unit),
+}
+
+impl MeterUnit {
+    fn takes(&self, unit: &Unit) -> bool {
+        match self {
+            MeterUnit::AnyPower => unit.dimension() == Some(Dimension::Power),
+            MeterUnit::AnyEnergy => unit.dimension() == Some(Dimension::Energy),
+            MeterUnit::Only(only) => unit == only,
+        }
+    }
+}
+
+impl fmt::Display for MeterUnit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MeterUnit::AnyPower => f.write_str("a unit of power"),
+            MeterUnit::AnyEnergy => f.write_str("a unit of energy"),
+            MeterUnit::Only(unit) => unit.fmt(f),
+        }
+    }
+}
+
+/// Each reading the file gives, by its key.
+fn meter_readings(
+    meter: &DeviceMeter,
+) -> impl Iterator<Item = (&'static str, MeterUnit, &SignalRef)> {
+    use MeterUnit::{AnyEnergy, AnyPower, Only};
+    [
+        ("power", AnyPower, &meter.power),
+        ("imported", AnyEnergy, &meter.imported),
+        ("exported", AnyEnergy, &meter.exported),
+        ("voltage", Only(Unit::V), &meter.voltage),
+        ("current", Only(Unit::A), &meter.current),
+        ("frequency", Only(Unit::Hz), &meter.frequency),
+    ]
+    .into_iter()
+    .filter_map(|(key, unit, reference)| Some((key, unit, reference.as_ref()?)))
+}
+
 fn capability_signals<'a>(
     catalogue: &'a Catalogue,
     device: &'a Device,
@@ -193,7 +278,9 @@ fn unpaced_can_frames<'a>(catalogue: &'a Catalogue, device: &'a Device) -> BTree
     let readings = all_readings(device)
         .flat_map(|(_, r)| [&r.level, &r.voltage, &r.current, &r.power])
         .flatten();
+    let metered = device.meters.iter().flat_map(meter_readings);
     let found = (device.identify.iter().chain(readings))
+        .chain(metered.map(|(_, _, reference)| reference))
         .filter_map(|reference| catalogue.resolve(reference).ok())
         .chain(capability_signals(catalogue, device).map(|(_, found)| found));
     found
@@ -270,6 +357,7 @@ impl<'a> Check<'a> {
     fn all(&mut self) {
         self.identify();
         self.readings();
+        self.meters();
         self.capability();
         let commands = &self.device.commands;
         if self.catalogue.device_protocol() == Ok(DeviceProtocol::Can) {
@@ -487,6 +575,29 @@ impl<'a> Check<'a> {
                 let positive = format!("{path}.positive");
                 if readings.positive.is_none() {
                     self.missing(positive, "Needed for current and power");
+                }
+            }
+        }
+    }
+
+    fn meters(&mut self) {
+        for (path, meter) in listed_meters(self.device) {
+            for (key, wanted, reference) in meter_readings(meter) {
+                let field = format!("{path}.{key}");
+                let Some(found) = self.reference(&field, reference) else {
+                    continue;
+                };
+                let given = found.signal.unit.as_deref().unwrap_or_default();
+                if !wanted.takes(&Unit::parse(given)) {
+                    let has = match given {
+                        "" => "has no unit".to_string(),
+                        given => format!("is in {given}"),
+                    };
+                    self.push(field, format!("Needs a signal in {wanted}; this one {has}"));
+                }
+                if key == "power" && found.signal.signed == Some(true) && meter.positive.is_none() {
+                    let positive = format!("{path}.positive");
+                    self.missing(positive, "Needed for a signed power");
                 }
             }
         }

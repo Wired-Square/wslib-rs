@@ -2,7 +2,7 @@ use super::*;
 
 /// A battery on CAN: a plain signal, one in a mux case, one in a nested case,
 /// and a mirror of the frame that holds them.
-const BATTERY: &str = include_str!("can_battery.toml");
+pub(super) const BATTERY: &str = include_str!("can_battery.toml");
 
 fn battery(edits: &[(&str, &str)]) -> String {
     edited(BATTERY, edits)

@@ -6,9 +6,9 @@ use ts_rs::{Config, TS};
 use wslib_modbus::{LengthRule, ModbusSignal, ModbusWrite, Selector, VendorLen};
 use wslib_wiretap_catalogue::device::{
     AmountUnit, CapabilityInfo, CapabilityName, CapabilitySource, CommandInfo, CommandName,
-    CommandStep, CommandWrite, Device, DeviceCan, DeviceCommand, DeviceLimits, DeviceModbus,
-    DeviceModel, DeviceProtocol, DeviceReadings, FlowDirection, FromInfo, FromName, IdentifyValue,
-    SignalRef, TriedOn, WriteValue,
+    CommandStep, CommandWrite, Device, DeviceCan, DeviceCommand, DeviceLimits, DeviceMeter,
+    DeviceModbus, DeviceModel, DeviceProtocol, DeviceReadings, FlowDirection, FromInfo, FromName,
+    IdentifyValue, KindInfo, KindName, MeterDirection, SignalRef, TriedOn, WriteValue,
 };
 use wslib_wiretap_catalogue::model::{
     CanConfig, Catalogue, ChecksumParameters, Confidence, DisplayHint, EffectiveDefaults, Frame,
@@ -264,7 +264,7 @@ fn a_device_is_served_camel_case_with_its_names_as_the_file_has_them() {
          unknownProtocol?: string | null, modbus?: DeviceModbus | null, \
          can?: DeviceCan | null, identify?: SignalRef | null, \
          models?: { [key in string]: DeviceModel }, battery?: DeviceReadings | null, \
-         solar?: Array<DeviceReadings>, \
+         solar?: Array<DeviceReadings>, meters?: Array<DeviceMeter>, \
          capability?: { [key in CapabilityName]?: CapabilitySource }, \
          commands?: { [key in string]: DeviceCommand }, limits?: DeviceLimits | null, \
          triedOn?: Array<TriedOn>, };"
@@ -305,6 +305,15 @@ fn a_device_is_served_camel_case_with_its_names_as_the_file_has_them() {
          \"preserve\" | \"limit_solar\" | \"limit_output\";"
     );
     assert_eq!(
+        decl::<KindInfo>(),
+        "type KindInfo = { name: KindName, description: string, commands: Array<CommandName>, \
+         capabilities: Array<CapabilityName>, };"
+    );
+    assert_eq!(
+        decl::<KindName>(),
+        "type KindName = \"inverter\" | \"hv_battery\" | \"meter\";"
+    );
+    assert_eq!(
         decl::<FromName>(),
         "type FromName = \"power\" | \"max_charge_power\" | \"max_discharge_power\" | \
          \"max_export_power\" | \"max_import_power\" | \"max_solar_power\" | \
@@ -343,6 +352,17 @@ fn every_part_of_a_device_is_declared() {
     assert_eq!(
         decl::<FlowDirection>(),
         "type FlowDirection = \"charging\" | \"discharging\";"
+    );
+    assert_eq!(
+        decl::<DeviceMeter>(),
+        "type DeviceMeter = { name?: string | null, power?: SignalRef | null, \
+         imported?: SignalRef | null, exported?: SignalRef | null, voltage?: SignalRef | null, \
+         current?: SignalRef | null, frequency?: SignalRef | null, \
+         positive?: MeterDirection | null, };"
+    );
+    assert_eq!(
+        decl::<MeterDirection>(),
+        "type MeterDirection = \"importing\" | \"exporting\";"
     );
     assert_eq!(
         decl::<CapabilitySource>(),

@@ -13,8 +13,8 @@ use super::typed::{Field, Record, opt, text, uint, val, write_record};
 use super::{edit_table, item_at_mut, key_list, navigate_create, norm};
 use crate::device::{
     CapabilityName, CapabilitySource, CommandStep, CommandWrite, DeviceCan, DeviceLimits,
-    DeviceModbus, DeviceModel, DeviceProtocol, DeviceReadings, FlowDirection, IdentifyValue,
-    SignalRef, TriedOn, WriteValue,
+    DeviceMeter, DeviceModbus, DeviceModel, DeviceProtocol, DeviceReadings, FlowDirection,
+    IdentifyValue, MeterDirection, SignalRef, TriedOn, WriteValue,
 };
 
 /// `[device]`'s own keys, for [`super::EditOp::SetDevice`].
@@ -213,6 +213,30 @@ pub(super) fn set_solar(
         ]
     });
     set_listed(doc, "solar", "solar input", index, record)
+}
+
+pub(super) fn set_meter(
+    doc: &mut DocumentMut,
+    index: Option<usize>,
+    meter: Option<&DeviceMeter>,
+) -> Result<(), String> {
+    let record = meter.map(|m| {
+        let positive = m.positive.map(|positive| match positive {
+            MeterDirection::Importing => "importing",
+            MeterDirection::Exporting => "exporting",
+        });
+        vec![
+            ("name", exact(&m.name)),
+            ("power", reference(&m.power)),
+            ("imported", reference(&m.imported)),
+            ("exported", reference(&m.exported)),
+            ("voltage", reference(&m.voltage)),
+            ("current", reference(&m.current)),
+            ("frequency", reference(&m.frequency)),
+            ("positive", opt(positive)),
+        ]
+    });
+    set_listed(doc, "meter", "meter", index, record)
 }
 
 pub(super) fn set_tried_on(

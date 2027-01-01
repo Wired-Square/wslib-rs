@@ -119,6 +119,20 @@ file_names! {
     CAPABILITIES: CapabilityInfo
 }
 
+file_names! {
+    /// A kind of product the library knows; [`KINDS`] describes each.
+    KindName {
+        /// An inverter, with or without solar panels and a battery of its own.
+        Inverter = "inverter",
+        /// A high-voltage battery.
+        HvBattery = "hv_battery",
+        /// A meter of power, energy or both.
+        Meter = "meter",
+    }
+    /// Every known kind.
+    KINDS: KindInfo
+}
+
 /// The unit an amount is given in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -237,6 +251,46 @@ impl CapabilityInfo {
             name,
             description: name.description(),
             unit: AmountUnit::Watts,
+        }
+    }
+}
+
+/// A kind, what it is, and the commands and capabilities it takes. A device of
+/// any kind can have a meter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct KindInfo {
+    pub name: KindName,
+    pub description: &'static str,
+    /// None of them over CAN, where no command is supported yet.
+    #[cfg_attr(feature = "ts", ts(as = "Vec<CommandName>"))]
+    pub commands: &'static [CommandName],
+    #[cfg_attr(feature = "ts", ts(as = "Vec<CapabilityName>"))]
+    pub capabilities: &'static [CapabilityName],
+}
+
+impl KindInfo {
+    pub(super) const fn of(name: KindName) -> Self {
+        let (commands, capabilities): (&[_], &[_]) = match name {
+            KindName::Inverter => (CommandName::ALL, CapabilityName::ALL),
+            KindName::HvBattery => (
+                &[
+                    CommandName::Charge,
+                    CommandName::Discharge,
+                    CommandName::SelfConsume,
+                    CommandName::ChargeOnly,
+                    CommandName::Preserve,
+                ],
+                &[CapabilityName::MaxCharge, CapabilityName::MaxDischarge],
+            ),
+            KindName::Meter => (&[], &[]),
+        };
+        Self {
+            name,
+            description: name.description(),
+            commands,
+            capabilities,
         }
     }
 }

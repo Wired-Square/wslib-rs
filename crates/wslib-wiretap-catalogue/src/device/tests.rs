@@ -8,6 +8,8 @@ use super::modbus::join;
 use super::*;
 use crate::model::{Catalogue, Frame, LimitKey, Protocol, ValidationError};
 
+mod kinds;
+mod meters;
 mod transports;
 
 const HYBRID: &str = include_str!("tests/hybrid_inverter.toml");
@@ -335,6 +337,7 @@ mod names {
         check(CommandName::ALL, CommandName::as_str);
         check(FromName::ALL, FromName::as_str);
         check(CapabilityName::ALL, CapabilityName::as_str);
+        check(KindName::ALL, KindName::as_str);
     }
 
     #[test]
@@ -342,7 +345,8 @@ mod names {
         let commands = COMMANDS.iter().map(|c| c.description);
         let froms = FROM_NAMES.iter().map(|f| f.description);
         let capabilities = CAPABILITIES.iter().map(|c| c.description);
-        for description in commands.chain(froms).chain(capabilities) {
+        let kinds = KINDS.iter().map(|k| k.description);
+        for description in commands.chain(froms).chain(capabilities).chain(kinds) {
             assert!(
                 description.starts_with(|c: char| c.is_ascii_uppercase())
                     && description.ends_with('.')
@@ -382,6 +386,15 @@ mod names {
                 "name": "max_charge",
                 "description": "The most the battery can charge at.",
                 "unit": "watts",
+            })
+        );
+        assert_eq!(
+            json!(KINDS)[2],
+            json!({
+                "name": "meter",
+                "description": "A meter of power, energy or both.",
+                "commands": [],
+                "capabilities": [],
             })
         );
     }

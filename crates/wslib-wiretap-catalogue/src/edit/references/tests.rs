@@ -5,6 +5,7 @@ use crate::edit::{EditOp, apply_edits};
 use crate::validate::validate;
 
 mod can;
+mod meters;
 
 const FILE: &str = r#"[meta]
 name = "x"
@@ -25,6 +26,14 @@ signal = "A"
 
 [[ device.solar ]]
 power = { frame = "out", signal = "A" }
+
+[[ device.meter ]]
+name = "Grid"
+power = { frame = "out", signal = "A" }
+
+[device.meter.imported]
+frame = "other"
+signal = "B"
 
 [device.capability]
 rated = { frame = "out", signal = "B" }
@@ -65,7 +74,7 @@ start_bit = 0
 bit_length = 8
 "#;
 
-const INLINE: &str = r#"device = { protocol = "modbus", identify = { frame = "out", signal = "A" }, battery = { level = { frame = "out", signal = "A" }, power = { frame = "other", signal = "A" } }, solar = [{ power = { frame = "out", signal = "A" } }], capability = { rated = { frame = "out", signal = "B" }, max_charge = { frame = "other", signal = "B" }, max_discharge = 5 }, command = { charge = { step = [{ frame = "out", write = [{ signal = "A", value = 1 }, { signal = "B", value = 1 }] }, { frame = "other", write = [{ signal = "A", value = 1 }] }] }, preserve = { step = [{ frame = "out", write = [{ signal = "A", value = 1 }] }] } } }
+const INLINE: &str = r#"device = { protocol = "modbus", identify = { frame = "out", signal = "A" }, battery = { level = { frame = "out", signal = "A" }, power = { frame = "other", signal = "A" } }, solar = [{ power = { frame = "out", signal = "A" } }], meter = [{ name = "Grid", power = { frame = "out", signal = "A" }, imported = { frame = "other", signal = "B" } }], capability = { rated = { frame = "out", signal = "B" }, max_charge = { frame = "other", signal = "B" }, max_discharge = 5 }, command = { charge = { step = [{ frame = "out", write = [{ signal = "A", value = 1 }, { signal = "B", value = 1 }] }, { frame = "other", write = [{ signal = "A", value = 1 }] }] }, preserve = { step = [{ frame = "out", write = [{ signal = "A", value = 1 }] }] } } }
 frame = { modbus = { out = { register_number = 100, signals = [{ name = "A", start_bit = 0, bit_length = 16 }, { name = "B", start_bit = 16, bit_length = 16 }] }, other = { register_number = 200, signals = [{ name = "A", start_bit = 0, bit_length = 16 }, { name = "B", start_bit = 16, bit_length = 16 }] } } }
 "#;
 

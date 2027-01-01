@@ -4,7 +4,7 @@ version = 1
 default_frame = "can"
 
 [device]
-kind = "battery"
+kind = "hv_battery"
 protocol = "can"
 
 [device.can]

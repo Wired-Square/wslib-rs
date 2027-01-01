@@ -92,6 +92,10 @@ frames of only one. `Catalogue::resolve` gives the frame and signal that a
 reading, or any other reference, means, the mux cases the signal is in and how
 often the frame comes.
 
+A device of any kind can list meters, each a `[[ device.meter ]]`, served as
+`Device::meters`. A meter's totals are running totals, and its voltage and
+current never stand in for its power.
+
 This version only listens to a device on CAN: it plans no command for one and
 asks it for no value. That is a limit of this version, not of CAN.
 
@@ -139,6 +143,10 @@ it joins neighbouring registers, so two steps would go out as one write.
 `device::notes` what is only unfinished. `device::COMMANDS` lists the commands
 and the amounts each takes, and `device::FROM_NAMES` and `device::CAPABILITIES`
 describe the rest of the section's names, each with its unit.
+
+`device::KINDS` lists the kinds of product the library knows, and the commands
+and capabilities each takes. A file's `kind` is free text and only steers
+`notes`: a command its kind doesn't take is still planned.
 
 Catalogues already written read and write unchanged, byte for byte.
 `tests/fixtures/uds.toml` shows the ISO-TP tunnel and UDS keys 0.5.0 adds.

@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 pub use identify::{IdentifiedDevice, IdentifyError};
 pub use names::{
     AmountUnit, CAPABILITIES, COMMANDS, CapabilityInfo, CapabilityName, CommandInfo, CommandName,
-    FROM_NAMES, FromInfo, FromName,
+    FROM_NAMES, FromInfo, FromName, KINDS, KindInfo, KindName,
 };
 pub use plan::{PlanError, RefusedWrite, StepError, WriteRequest};
 pub use protocol::{DeviceProtocol, ProtocolError};
@@ -44,6 +44,8 @@ pub(crate) use validate::validate_device;
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
+    /// As the file spells it, a [`KindName`] or not. It only steers [`notes`]:
+    /// a command it doesn't take is planned like any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,6 +76,9 @@ pub struct Device {
     /// `[[ device.solar ]]`, one per input.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub solar: Vec<DeviceReadings>,
+    /// `[[ device.meter ]]`, one per meter it reports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub meters: Vec<DeviceMeter>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub capability: BTreeMap<CapabilityName, CapabilitySource>,
     /// `[device.command.<name>]`, by the name the file gives, known or not.
@@ -173,6 +178,47 @@ pub struct DeviceReadings {
 pub enum FlowDirection {
     Charging,
     Discharging,
+}
+
+/// One `[[ device.meter ]]`: where each of a meter's readings is, on a device of
+/// any kind. `voltage` and `current` never stand in for `power`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceMeter {
+    /// Which meter it is, needed and unique on a device with several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Active power.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<SignalRef>,
+    /// The energy that has flowed into what is measured: a running total, never
+    /// one that resets each day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<SignalRef>,
+    /// As `imported`, out of what is measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported: Option<SignalRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voltage: Option<SignalRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<SignalRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency: Option<SignalRef>,
+    /// What a positive `power` means. Left out with an unsigned `power`, it is
+    /// importing; a signed one needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub positive: Option<MeterDirection>,
+}
+
+/// Which way power flows, by what is measured: a grid meter imports from the
+/// grid into the building.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum MeterDirection {
+    Importing,
+    Exporting,
 }
 
 /// Where a capability comes from: a number of watts, or a signal.

@@ -38,6 +38,9 @@
 - `validate` reports an energy total whose signal has no unit of energy.
   `device::notes` says where `charged`, `discharged` or the device's solar total
   is not filled in yet, in a section the file has and its kind takes.
+- Fix: DBC export refuses a signal over 16 bits whose `word_order` is little,
+  naming it and its frame, as DBC can't express swapped words. It wrote the
+  signal without the swap, so a DBC reader read another value.
 - Fix: `migrate` keeps a frame's own `interval` where it also has one under
   `[tx]`. It wrote the `[tx]` one as `interval_ms`, which changed a CAN or
   serial frame's interval and stopped every Modbus frame being read.

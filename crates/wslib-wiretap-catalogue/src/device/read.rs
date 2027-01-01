@@ -1,32 +1,33 @@
-//! Reads `[device]` leniently: a part that can't be read is a finding and is
-//! left out, and an array keeps its length so an index means the same in both.
+//! Reads a node's `device` leniently: a part that can't be read is a finding and
+//! is left out, and an array keeps its length so an index means the same in both.
 
 use toml::{Table, Value};
 
+use super::product::device_path;
 use super::validate::finding;
 use super::*;
 use crate::model::ValidationError;
 use crate::parse::get;
 
-pub(crate) fn read_device(root: &Value, findings: &mut Vec<ValidationError>) -> Option<Device> {
-    let value = get(root, "device")?;
+pub(crate) fn read_device(
+    root: &Value,
+    node: &str,
+    findings: &mut Vec<ValidationError>,
+) -> Option<Device> {
+    let value = get(get(get(root, "node")?, node)?, "device")?;
+    let path = device_path(node);
     let Some(device) = value.as_table() else {
-        findings.push(finding("device", "Must be a table"));
+        findings.push(finding(path, "Must be a table"));
         return None;
     };
-    let frame = get(root, "frame");
-    let sections = frame_sections(|section| {
-        let frames = frame.and_then(|f| get(f, section)?.as_table());
-        frames.into_iter().flat_map(Table::keys).collect()
-    });
     let given = device
         .get("protocol")
         .map(|v| v.as_str().unwrap_or(v.type_str()).to_string());
-    let in_use = protocol_in_use(given.as_deref(), sections);
+    let in_use = protocol_in_use(given.as_deref(), &frame_sections(root, node));
     if let Err(error @ (ProtocolError::Unknown(_) | ProtocolError::Undecided)) = &in_use {
-        findings.push(finding("device.protocol", error.to_string()));
+        findings.push(finding(format!("{path}.protocol"), error.to_string()));
     }
-    let mut device = Reader { findings }.device(device);
+    let mut device = Reader { findings }.device(device, &path);
     device.protocol = given.as_deref().and_then(DeviceProtocol::parse);
     match in_use {
         Ok(protocol) => device.protocol_in_use = Some(protocol),
@@ -41,23 +42,10 @@ struct Reader<'f> {
 }
 
 impl Reader<'_> {
-    fn device(&mut self, device: &Table) -> Device {
-        let path = "device";
+    fn device(&mut self, device: &Table, path: &str) -> Device {
         Device {
             kind: self.text(device, path, "kind"),
             make: self.text(device, path, "make"),
-            modbus: self.table(device, path, "modbus").map(|t| DeviceModbus {
-                port: self.at(t, "device.modbus", "port", "1 to 65535", |v| {
-                    whole(v).filter(|port| *port > 0)
-                }),
-            }),
-            can: self.table(device, path, "can").map(|t| {
-                let mut rate = |key| self.above_zero(t, "device.can", key);
-                DeviceCan {
-                    bitrate: rate("bitrate"),
-                    data_bitrate: rate("data_bitrate"),
-                }
-            }),
             identify: self.reference(device, path, "identify"),
             models: self
                 .named(device, path, "model")
@@ -78,29 +66,31 @@ impl Reader<'_> {
                 .collect(),
             battery: self
                 .table(device, path, "battery")
-                .map(|t| self.battery(t, "device.battery")),
+                .map(|t| self.battery(t, &format!("{path}.battery"))),
             solar_total: self
                 .table(device, path, "solar_total")
                 .map(|t| DeviceSolarTotal {
-                    generated: self.reference(t, "device.solar_total", "generated"),
+                    generated: self.reference(t, &format!("{path}.solar_total"), "generated"),
                 }),
             solar: self
                 .list(device, path, "solar")
                 .iter()
                 .map(|(path, t)| self.solar(t, path))
                 .collect(),
-            meters: self.meters(device),
-            capability: self.capability(device),
+            meters: self.meters(device, path),
+            capability: self.capability(device, path),
             commands: self
                 .named(device, path, "command")
                 .into_iter()
                 .map(|(name, path, t)| (name, self.command(&t, &path)))
                 .collect(),
             limits: self.table(device, path, "limits").map(|t| DeviceLimits {
-                writes_per_register_per_day: self.above_zero(
+                writes_per_register_per_day: self.at(
                     t,
-                    "device.limits",
+                    &format!("{path}.limits"),
                     "writes_per_register_per_day",
+                    ABOVE_ZERO,
+                    above_zero,
                 ),
             }),
             tried_on: self
@@ -155,8 +145,8 @@ impl Reader<'_> {
         }
     }
 
-    fn meters(&mut self, device: &Table) -> Vec<DeviceMeter> {
-        let listed = self.list(device, "device", "meter");
+    fn meters(&mut self, device: &Table, path: &str) -> Vec<DeviceMeter> {
+        let listed = self.list(device, path, "meter");
         let mut meters: Vec<DeviceMeter> = Vec::new();
         for (path, t) in &listed {
             let meter = self.meter(t, path);
@@ -195,20 +185,25 @@ impl Reader<'_> {
         }
     }
 
-    fn capability(&mut self, device: &Table) -> BTreeMap<CapabilityName, CapabilitySource> {
-        let Some(t) = self.table(device, "device", "capability") else {
+    fn capability(
+        &mut self,
+        device: &Table,
+        path: &str,
+    ) -> BTreeMap<CapabilityName, CapabilitySource> {
+        let Some(t) = self.table(device, path, "capability") else {
             return BTreeMap::new();
         };
+        let path = &format!("{path}.capability");
         for name in t.keys().filter(|n| CapabilityName::parse(n).is_none()) {
             self.find(
-                &format!("device.capability.{name}"),
+                &format!("{path}.{name}"),
                 "Not a known capability, so it limits nothing",
             );
         }
         CapabilityName::ALL
             .iter()
             .filter_map(|name| {
-                let (path, key) = ("device.capability", name.as_str());
+                let key = name.as_str();
                 let source = if t.get(key).is_some_and(Value::is_table) {
                     CapabilitySource::Signal(self.reference(t, path, key)?)
                 } else {
@@ -324,12 +319,6 @@ impl Reader<'_> {
         self.at(t, path, key, "a table", Value::as_table)
     }
 
-    fn above_zero(&mut self, t: &Table, path: &str, key: &str) -> Option<u32> {
-        self.at(t, path, key, "a whole number above zero", |v| {
-            whole(v).filter(|n| *n > 0)
-        })
-    }
-
     fn reference(&mut self, t: &Table, path: &str, key: &str) -> Option<SignalRef> {
         let reference = self.at(t, path, key, "a frame and signal", Value::as_table)?;
         let part = |key| reference.get(key).and_then(Value::as_str);
@@ -383,8 +372,11 @@ fn compared_name(meter: &DeviceMeter) -> &str {
     meter.name.as_deref().unwrap_or_default().trim()
 }
 
-fn whole<T: TryFrom<i64>>(v: &Value) -> Option<T> {
-    v.as_integer().and_then(|i| T::try_from(i).ok())
+pub(super) const ABOVE_ZERO: &str = "a whole number above zero";
+
+pub(super) fn above_zero(v: &Value) -> Option<u32> {
+    let number = v.as_integer().and_then(|i| u32::try_from(i).ok());
+    number.filter(|n| *n > 0)
 }
 
 fn number(v: &Value) -> Option<f64> {

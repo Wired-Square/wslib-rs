@@ -19,8 +19,8 @@
 //! rules here instead: a caller sends form values and the op decides what is
 //! written. Notes are tidied by one rule wherever they are written, generic ops too.
 //!
-//! Whichever op renames a frame or signal of the protocol `[device]` uses, its
-//! references follow, unless another signal in the frame still has the old name.
+//! Whichever op renames a frame or signal of the protocol a node's `device` uses,
+//! its references follow, unless another signal in the frame still has the old name.
 //! A CAN frame's `mirror_of` and `copy` follow the frame they name. Deleting one
 //! leaves them, for [`crate::validate::validate`] to report.
 
@@ -32,12 +32,13 @@ use serde_json::{Map, Value as Json};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use crate::device::{
-    CapabilityName, CapabilitySource, CommandStep, DeviceBattery, DeviceCan, DeviceLimits,
-    DeviceMeter, DeviceModbus, DeviceModel, DeviceSolar, DeviceSolarTotal, SignalRef, TriedOn,
+    CapabilityName, CapabilitySource, CommandStep, DeviceBattery, DeviceLimits, DeviceMeter,
+    DeviceModel, DeviceSolar, DeviceSolarTotal, SignalRef, TriedOn,
 };
 use crate::model::Protocol;
 use crate::{DocumentError, UnsupportedFormat};
 
+mod address;
 mod device;
 mod list;
 mod references;
@@ -141,7 +142,7 @@ pub enum EditOp {
     /// body and comments), optionally applying `set_value` to the renamed child,
     /// re-sorting the parent numerically, and rewriting CAN `transmitter`
     /// references. `error_if_exists` rejects a collision with an existing `new`;
-    /// one between frames is always rejected.
+    /// one between frames or nodes is always rejected.
     RenameKey {
         #[serde(alias = "parent_path")]
         parent_path: Vec<String>,
@@ -241,30 +242,36 @@ pub enum EditOp {
         #[serde(default)]
         entry: Option<UdsEntryFields>,
     },
-    /// `[device]`'s own keys; its parts are kept.
+    /// Set `[node.<node>] device_address`, and with it the `node_address` of the
+    /// node's registers: those whose `node` names it, and those that name no node
+    /// and are read from the address it had. One that had no address of its own
+    /// gets only the first. Absent or null, the address is taken off the node and
+    /// its registers keep theirs, as they do where it had one that can't be read.
+    /// Refused where another node has the new address, or where whose a register
+    /// is can't be told.
+    SetNodeAddress {
+        node: String,
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        #[serde(default)]
+        address: Option<u8>,
+    },
+    /// The own keys of `[node.<node>.device]`, made if missing; its parts are
+    /// kept. Every op on a device refuses a `node` the file doesn't have, with
+    /// [`DocumentError::NoNode`], as [`EditOp::SetNodeAddress`] does.
     SetDevice {
+        node: String,
         device: DeviceFields,
     },
-    /// Set `[device.modbus]`, or remove it when `modbus` is absent.
-    SetDeviceModbus {
-        #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
-        modbus: Option<DeviceModbus>,
-    },
-    /// Set `[device.can]`, or remove it when `can` is absent.
-    SetDeviceCan {
-        #[cfg_attr(feature = "ts", ts(optional = nullable))]
-        #[serde(default)]
-        can: Option<DeviceCan>,
-    },
-    /// Set `[device.identify]`, or remove it when `identify` is absent.
+    /// Set `[…device.identify]`, or remove it when `identify` is absent.
     SetDeviceIdentify {
+        node: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
         identify: Option<SignalRef>,
     },
-    /// Set `[device.model.<name>]`, or remove it when `model` is absent.
+    /// Set `[…device.model.<name>]`, or remove it when `model` is absent.
     SetDeviceModel {
+        node: String,
         name: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default, alias = "rename_from")]
@@ -273,14 +280,16 @@ pub enum EditOp {
         #[serde(default)]
         model: Option<DeviceModel>,
     },
-    /// Set `[device.battery]`, or remove it when `battery` is absent.
+    /// Set `[…device.battery]`, or remove it when `battery` is absent.
     SetDeviceBattery {
+        node: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
         battery: Option<DeviceBattery>,
     },
-    /// Set `[device.solar_total]`, or remove it when `total` is absent.
+    /// Set `[…device.solar_total]`, or remove it when `total` is absent.
     SetDeviceSolarTotal {
+        node: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
         total: Option<DeviceSolarTotal>,
@@ -289,6 +298,7 @@ pub enum EditOp {
     /// remove the one at `index` when `input` is absent. A `positive` in the
     /// file is removed, as solar flows one way.
     SetDeviceSolar {
+        node: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
         index: Option<usize>,
@@ -299,6 +309,7 @@ pub enum EditOp {
     /// Update the meter at `index`, add one where there is no `index`, or remove
     /// the one at `index` when `meter` is absent.
     SetDeviceMeter {
+        node: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
         index: Option<usize>,
@@ -306,13 +317,15 @@ pub enum EditOp {
         #[serde(default)]
         meter: Option<DeviceMeter>,
     },
-    /// Set every known name of `[device.capability]`; one not given is removed.
+    /// Set every known name of `[…device.capability]`; one not given is removed.
     SetDeviceCapability {
+        node: String,
         capability: BTreeMap<CapabilityName, CapabilitySource>,
     },
-    /// Add `[device.command.<name>]` if it is missing, or rename one to it. Its
+    /// Add `[…device.command.<name>]` if it is missing, or rename one to it. Its
     /// steps are kept.
     SetDeviceCommand {
+        node: String,
         name: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default, alias = "rename_from")]
@@ -320,11 +333,13 @@ pub enum EditOp {
     },
     /// Remove a command and its steps (no-op if absent).
     RemoveDeviceCommand {
+        node: String,
         name: String,
     },
     /// Update the step at `index` of an existing command, add one last where
     /// there is no `index`, or remove the one at `index` when `step` is absent.
     SetDeviceStep {
+        node: String,
         command: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
@@ -335,12 +350,14 @@ pub enum EditOp {
     },
     /// Move the step at `from` so that it is the one at `to`.
     MoveDeviceStep {
+        node: String,
         command: String,
         from: usize,
         to: usize,
     },
-    /// Set `[device.limits]`, or remove it when `limits` is absent.
+    /// Set `[…device.limits]`, or remove it when `limits` is absent.
     SetDeviceLimits {
+        node: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
         limits: Option<DeviceLimits>,
@@ -348,6 +365,7 @@ pub enum EditOp {
     /// Update the `tried_on` entry at `index`, add one where there is no
     /// `index`, or remove the one at `index` when `entry` is absent.
     SetDeviceTriedOn {
+        node: String,
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         #[serde(default)]
         index: Option<usize>,
@@ -355,6 +373,30 @@ pub enum EditOp {
         #[serde(default)]
         entry: Option<TriedOn>,
     },
+}
+
+impl EditOp {
+    /// The node an op works inside, which it never makes.
+    fn node(&self) -> Option<&str> {
+        match self {
+            Self::SetNodeAddress { node, .. }
+            | Self::SetDevice { node, .. }
+            | Self::SetDeviceIdentify { node, .. }
+            | Self::SetDeviceModel { node, .. }
+            | Self::SetDeviceBattery { node, .. }
+            | Self::SetDeviceSolarTotal { node, .. }
+            | Self::SetDeviceSolar { node, .. }
+            | Self::SetDeviceMeter { node, .. }
+            | Self::SetDeviceCapability { node, .. }
+            | Self::SetDeviceCommand { node, .. }
+            | Self::RemoveDeviceCommand { node, .. }
+            | Self::SetDeviceStep { node, .. }
+            | Self::MoveDeviceStep { node, .. }
+            | Self::SetDeviceLimits { node, .. }
+            | Self::SetDeviceTriedOn { node, .. } => Some(norm(node)),
+            _ => None,
+        }
+    }
 }
 
 /// The outcome of [`bump_meta_version`]: the new text, and the pair of numbers so a
@@ -469,8 +511,9 @@ fn insert_meta_version(text: &str, meta: &Table, to: u32) -> Result<VersionBump,
 
 /// Apply one edit to the raw catalogue TOML, preserving comments and formatting.
 /// `Err` is [`DocumentError::TomlDocument`] for invalid TOML,
-/// [`DocumentError::UnsupportedFormat`], or [`DocumentError::Refused`] naming a
-/// missing target or rename collision; the document is left untouched.
+/// [`DocumentError::UnsupportedFormat`], [`DocumentError::NoNode`], or
+/// [`DocumentError::Refused`] naming another missing target or a rename
+/// collision; the document is left untouched.
 pub fn apply_edit(text: &str, op: EditOp) -> Result<String, DocumentError> {
     apply_edits(text, std::slice::from_ref(&op))
 }
@@ -479,9 +522,9 @@ pub fn apply_edit(text: &str, op: EditOp) -> Result<String, DocumentError> {
 /// failing op's `Err` is returned. A new catalogue is `apply_edits("", ops)`.
 /// The output keeps the line ending of the input's first line.
 ///
-/// An op that would make `[device]` mean another frame, signal or number is
-/// refused, and so is one that would make a `mirror_of` or `copy` mean another
-/// frame. One that leaves `[device]`'s protocol in doubt writes it down.
+/// An op that would make a node's `device` mean another frame, signal or number
+/// is refused, and so is one that would make a `mirror_of` or `copy` mean another
+/// frame. One that leaves a `device`'s protocol in doubt writes it down.
 /// Each op is judged alone, so a batch that passes through a duplicate name or
 /// label is refused even where it ends well: swap two names through a temporary
 /// one, and two labels in one op.
@@ -489,11 +532,16 @@ pub fn apply_edits(text: &str, ops: &[EditOp]) -> Result<String, DocumentError> 
     let mut doc = text.parse::<DocumentMut>()?;
     UnsupportedFormat::check_document(&doc)?;
     for op in ops {
+        if let Some(node) = op.node()
+            && (doc.get("node").and_then(|nodes| nodes.get(node))).is_none()
+        {
+            return Err(DocumentError::NoNode(node.to_string()));
+        }
         let sources = Sources::of(&doc, op);
         let references = References::of(&doc, op);
         apply_op(&mut doc, op)
             .and_then(|()| sources.map_or(Ok(()), |s| s.follow(&mut doc)))
-            .and_then(|()| references.map_or(Ok(()), |r| r.follow(&mut doc)))
+            .and_then(|()| references.into_iter().try_for_each(|r| r.follow(&mut doc)))
             .map_err(DocumentError::Refused)?;
     }
     let out = doc.to_string();
@@ -625,7 +673,7 @@ fn apply_op(doc: &mut DocumentMut, op: &EditOp) -> Result<(), String> {
             typed::set_table(doc, ["meta", "serial"], config.record()?)
         }
         EditOp::SetModbusConfig { config } => {
-            typed::set_table(doc, ["meta", "modbus"], config.record())
+            typed::set_table(doc, ["meta", "modbus"], config.record()?)
         }
         EditOp::SetTunnel { key, tunnel } => typed::set_tunnel(doc, key, tunnel.as_ref())?,
         EditOp::SetUdsConfig { config } => typed::set_table(doc, ["meta", "uds"], config.record()),
@@ -635,35 +683,55 @@ fn apply_op(doc: &mut DocumentMut, op: &EditOp) -> Result<(), String> {
             key,
             entry,
         } => typed::set_uds_entry(doc, node.as_deref(), *table, *key, entry.as_ref())?,
-        EditOp::SetDevice { device } => device::set_device(doc, device)?,
-        EditOp::SetDeviceModbus { modbus } => device::set_modbus(doc, modbus.as_ref())?,
-        EditOp::SetDeviceCan { can } => device::set_can(doc, can.as_ref())?,
-        EditOp::SetDeviceIdentify { identify } => device::set_identify(doc, identify.as_ref())?,
+        EditOp::SetNodeAddress { node, address } => {
+            address::set_node_address(doc, norm(node), *address)?
+        }
+        EditOp::SetDevice { node, device } => device::set_device(doc, node, device)?,
+        EditOp::SetDeviceIdentify { node, identify } => {
+            device::set_identify(doc, node, identify.as_ref())?
+        }
         EditOp::SetDeviceModel {
+            node,
             name,
             rename_from,
             model,
-        } => device::set_model(doc, name, rename_from.as_deref(), model.as_ref())?,
-        EditOp::SetDeviceBattery { battery } => device::set_battery(doc, battery.as_ref())?,
-        EditOp::SetDeviceSolarTotal { total } => device::set_solar_total(doc, total.as_ref())?,
-        EditOp::SetDeviceSolar { index, input } => device::set_solar(doc, *index, input.as_ref())?,
-        EditOp::SetDeviceMeter { index, meter } => device::set_meter(doc, *index, meter.as_ref())?,
-        EditOp::SetDeviceCapability { capability } => device::set_capability(doc, capability)?,
-        EditOp::SetDeviceCommand { name, rename_from } => {
-            device::set_command(doc, name, rename_from.as_deref())?
+        } => device::set_model(doc, node, name, rename_from.as_deref(), model.as_ref())?,
+        EditOp::SetDeviceBattery { node, battery } => {
+            device::set_battery(doc, node, battery.as_ref())?
         }
-        EditOp::RemoveDeviceCommand { name } => device::remove_command(doc, name),
+        EditOp::SetDeviceSolarTotal { node, total } => {
+            device::set_solar_total(doc, node, total.as_ref())?
+        }
+        EditOp::SetDeviceSolar { node, index, input } => {
+            device::set_solar(doc, node, *index, input.as_ref())?
+        }
+        EditOp::SetDeviceMeter { node, index, meter } => {
+            device::set_meter(doc, node, *index, meter.as_ref())?
+        }
+        EditOp::SetDeviceCapability { node, capability } => {
+            device::set_capability(doc, node, capability)?
+        }
+        EditOp::SetDeviceCommand {
+            node,
+            name,
+            rename_from,
+        } => device::set_command(doc, node, name, rename_from.as_deref())?,
+        EditOp::RemoveDeviceCommand { node, name } => device::remove_command(doc, node, name),
         EditOp::SetDeviceStep {
+            node,
             command,
             index,
             step,
-        } => device::set_step(doc, command, *index, step.as_ref())?,
-        EditOp::MoveDeviceStep { command, from, to } => {
-            device::move_step(doc, command, *from, *to)?
-        }
-        EditOp::SetDeviceLimits { limits } => device::set_limits(doc, limits.as_ref())?,
-        EditOp::SetDeviceTriedOn { index, entry } => {
-            device::set_tried_on(doc, *index, entry.as_ref())?
+        } => device::set_step(doc, node, command, *index, step.as_ref())?,
+        EditOp::MoveDeviceStep {
+            node,
+            command,
+            from,
+            to,
+        } => device::move_step(doc, node, command, *from, *to)?,
+        EditOp::SetDeviceLimits { node, limits } => device::set_limits(doc, node, limits.as_ref())?,
+        EditOp::SetDeviceTriedOn { node, index, entry } => {
+            device::set_tried_on(doc, node, *index, entry.as_ref())?
         }
     }
     Ok(())
@@ -846,13 +914,17 @@ fn op_rename_key(
 ) -> Result<(), String> {
     let oldk = norm(old).to_string();
     let newk = norm(new).to_string();
-    let holds_frames = matches!(parent_path, [frame, _] if norm(frame) == "frame");
+    let keeps_both = match parent_path {
+        [frame, _] => norm(frame) == "frame",
+        [node] => norm(node) == "node",
+        _ => false,
+    };
     edit_table(navigate_create(doc, parent_path, true), |parent| {
         if !parent.contains_key(&oldk) {
             return Err(format!("'{old}' not found"));
         }
         if oldk != newk {
-            if (error_if_exists || holds_frames) && parent.contains_key(&newk) {
+            if (error_if_exists || keeps_both) && parent.contains_key(&newk) {
                 return Err(format!("'{new}' already exists"));
             }
             if let Some(item) = parent.remove(&oldk) {
@@ -867,7 +939,7 @@ fn op_rename_key(
         Ok(())
     })?;
     if update_transmitter_refs && oldk != newk {
-        update_transmitter_references(doc, old, new);
+        update_transmitter_references(doc, &oldk, &newk);
     }
     if sort_numeric {
         sort_numerically(item_at_mut(doc, parent_path));
@@ -881,14 +953,14 @@ fn update_transmitter_references(doc: &mut DocumentMut, old: &str, new: &str) {
     let Some(frame) = doc
         .as_table_mut()
         .get_mut("frame")
-        .and_then(Item::as_table_mut)
+        .and_then(Item::as_table_like_mut)
     else {
         return;
     };
     rewrite_ref_field(frame.get_mut("can"), "transmitter", old, new);
     rewrite_ref_field(frame.get_mut("modbus"), "node", old, new);
     rewrite_ref_field(frame.get_mut("uds"), "node", old, new);
-    let can_frames = frame.get_mut("can").and_then(Item::as_table_mut);
+    let can_frames = frame.get_mut("can").and_then(Item::as_table_like_mut);
     for (_k, item) in can_frames.into_iter().flat_map(|t| t.iter_mut()) {
         if let Some(tunnel) = item
             .as_table_like_mut()
@@ -903,7 +975,7 @@ fn update_transmitter_references(doc: &mut DocumentMut, old: &str, new: &str) {
 /// Rewrite `field = "old"` → `field = "new"` across every child table of a
 /// `[frame.<protocol>]` section.
 fn rewrite_ref_field(section: Option<&mut Item>, field: &str, old: &str, new: &str) {
-    let Some(table) = section.and_then(Item::as_table_mut) else {
+    let Some(table) = section.and_then(Item::as_table_like_mut) else {
         return;
     };
     for (_k, item) in table.iter_mut() {
@@ -915,7 +987,7 @@ fn rewrite_ref_field(section: Option<&mut Item>, field: &str, old: &str, new: &s
 
 fn rewrite_ref(tbl: &mut dyn TableLike, field: &str, old: &str, new: &str) {
     if tbl.get(field).and_then(|i| i.as_str()) == Some(old) {
-        tbl.insert(field, toml_edit::value(new));
+        typed::write_field(tbl, field, typed::val(new));
     }
 }
 

@@ -844,6 +844,55 @@ fn config_byte_order_replaces_its_legacy_key() {
 }
 
 #[test]
+fn a_bus_setting_not_sent_is_kept_and_null_clears_it() {
+    let config = |op: &str, config: serde_json::Value| -> EditOp {
+        serde_json::from_value(json!({ "op": op, "config": config })).unwrap()
+    };
+    let can = "[meta.can]\nbitrate = 250000 # slow\ndata_bitrate = 2000000\nvendor = 1\n";
+    let modbus = "[meta.modbus]\nport = 502 # TCP\n";
+    for (text, op, sent, wanted) in [
+        (can, "SetCanConfig", json!({}), can),
+        (
+            can,
+            "SetCanConfig",
+            json!({ "bitrate": 500000 }),
+            "[meta.can]\nbitrate = 500000 # slow\ndata_bitrate = 2000000\nvendor = 1\n",
+        ),
+        (
+            can,
+            "SetCanConfig",
+            json!({ "bitrate": null, "data_bitrate": null }),
+            "[meta.can]\nvendor = 1\n",
+        ),
+        (modbus, "SetModbusConfig", json!({}), modbus),
+        (
+            modbus,
+            "SetModbusConfig",
+            json!({ "port": 1502 }),
+            "[meta.modbus]\nport = 1502 # TCP\n",
+        ),
+        (
+            modbus,
+            "SetModbusConfig",
+            json!({ "port": null }),
+            "[meta.modbus]\n",
+        ),
+    ] {
+        assert_eq!(edit(text, config(op, sent)), wanted);
+    }
+    for (op, key) in [
+        ("SetCanConfig", "bitrate"),
+        ("SetCanConfig", "data_bitrate"),
+        ("SetModbusConfig", "port"),
+    ] {
+        assert_eq!(
+            said(apply_edit("", config(op, json!({ key: 0 })))),
+            Err(format!("{key} must be above zero"))
+        );
+    }
+}
+
+#[test]
 fn can_config_byte_order_at_decode_default_is_written_only_where_the_file_states_one() {
     let little = || EditOp::SetCanConfig {
         config: CanConfigFields {

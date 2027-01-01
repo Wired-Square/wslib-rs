@@ -548,12 +548,16 @@ pub struct Frame {
     /// Modbus-specific: register count (not bytes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modbus_register_count: Option<u16>,
-    /// Modbus-specific: the slave node this register is read from
-    /// (`[frame.modbus.<name>].node` → `[node.<name>]`).
+    /// Modbus-specific: the node whose `device_address` is
+    /// [`Self::modbus_device_address`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modbus_node: Option<String>,
-    /// Modbus-specific: resolved device (slave) address — from the assigned
-    /// node, the legacy `[meta.modbus].device_address`, else `1`.
+    /// Modbus-specific: the node the frame's own `node` names. It doesn't set
+    /// the address, so a device's reference is refused where the two disagree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modbus_named_node: Option<String>,
+    /// Modbus-specific: the address the register is read from: the frame's
+    /// `node_address`, else `[meta.modbus] device_address`, else 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modbus_device_address: Option<u8>,
     /// UDS-specific: the request bytes that identify the frame, those its
@@ -695,11 +699,22 @@ pub struct HeaderFieldPosition {
     pub bytes: u32,
 }
 
-/// `[meta.can]` defaults.
+/// `[meta.can]`: defaults, and the bus the file expects.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CanConfig {
+    /// In bits a second, to check a connection against. Never set a bus from
+    /// it, as the wrong rate can stop every device there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate: Option<u32>,
+    /// As `bitrate`, of a CAN FD frame's data.
+    #[serde(
+        default,
+        alias = "data_bitrate",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub data_bitrate: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_byte_order: Option<Endianness>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -759,13 +774,17 @@ pub struct SerialConfig {
     pub header_fields: Vec<HeaderFieldPosition>,
 }
 
-/// `[meta.modbus]` defaults.
+/// `[meta.modbus]`: defaults, and the port the file expects.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ModbusConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_address: Option<u8>,
+    /// The TCP port the products usually answer on. A suggestion for a new
+    /// connection, never a reason to change one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
     /// 0 = IEC (0-based); 1 = traditional 1-based with a type prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub register_base: Option<u8>,
@@ -823,11 +842,19 @@ pub struct NodeDef {
     /// (`[node.<name>].device_address`). `None` for CAN/serial nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_address: Option<u8>,
+    /// The `device_address` the file gives that is no address, for a message.
+    /// Such a node is at no address, not at the file's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable_address: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
     /// `[node.<name>.uds]`: this ECU's own entries, which win over `[meta.uds]`'s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uds: Option<UdsTables>,
+    /// `[node.<name>.device]`: the product this node is, and how to drive it.
+    /// A node without one is only a peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<Device>,
 }
 
 /// The defaults decode applies where the catalogue sets none.
@@ -918,9 +945,6 @@ pub struct Catalogue {
     /// Network nodes/peers from the `[node]` table, in key order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<NodeDef>,
-    /// The product the file describes and how to drive it, from `[device]`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub device: Option<Device>,
     /// The served copy of [`Catalogue::derived_defaults`], for consumers.
     #[serde(default)]
     pub effective_defaults: EffectiveDefaults,

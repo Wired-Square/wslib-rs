@@ -108,11 +108,11 @@ fn migrate_modbus_nodes(doc: &mut DocumentMut, summary: &mut Vec<String>) {
 
     // Resolve the address the parser would: `[meta.modbus].device_address`,
     // defaulting to 1 when modbus frames exist.
-    let addr = meta_modbus(doc)
-        .and_then(|t| t.get("device_address"))
-        .and_then(Item::as_integer)
-        .and_then(|i| u8::try_from(i).ok())
-        .unwrap_or(1);
+    let given = meta_modbus(doc).and_then(|t| t.get("device_address"));
+    let read = |item: &Item| u8::try_from(item.as_integer()?).ok();
+    let Some(addr) = given.map_or(Some(1), read) else {
+        return;
+    };
     let name = slave_node_name(addr);
 
     // Attach every register that lacks an explicit slave address.

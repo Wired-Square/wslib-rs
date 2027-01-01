@@ -74,7 +74,7 @@ fn plain(item: &Item) -> Option<Value> {
     }
 }
 
-fn plain_table(table: &dyn TableLike) -> Value {
+pub(super) fn plain_table(table: &dyn TableLike) -> Value {
     let entries = table.iter();
     let plain = entries.filter_map(|(key, item)| Some((key.to_string(), plain(item)?)));
     Value::Table(plain.collect())

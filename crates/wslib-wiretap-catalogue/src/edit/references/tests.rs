@@ -7,55 +7,56 @@ use crate::validate::validate;
 mod can;
 mod energy;
 mod meters;
+mod nodes;
 
 const FILE: &str = r#"[meta]
 name = "x"
 
-[device]
+[node.product.device]
 protocol = "modbus"
 
-[device.identify]
+[node.product.device.identify]
 frame = "out" # who
 signal = "A"
 
-[device.battery]
+[node.product.device.battery]
 level = { frame = "out", signal = "A" }
 
-[device.battery.power]
+[node.product.device.battery.power]
 frame = "other"
 signal = "A"
 
-[device.battery.charged]
+[node.product.device.battery.charged]
 frame = "out"
 signal = "B"
 
-[device.solar_total]
+[node.product.device.solar_total]
 generated = { frame = "out", signal = "A" }
 
-[[ device.solar ]]
+[[ node.product.device.solar ]]
 power = { frame = "out", signal = "A" }
 generated = { frame = "other", signal = "B" }
 
-[[ device.meter ]]
+[[ node.product.device.meter ]]
 name = "Grid"
 power = { frame = "out", signal = "A" }
 
-[device.meter.imported]
+[node.product.device.meter.imported]
 frame = "other"
 signal = "B"
 
-[device.capability]
+[node.product.device.capability]
 rated = { frame = "out", signal = "B" }
 max_charge = { frame = "other", signal = "B" }
 max_discharge = 5
 
-[device.command.charge]
+[node.product.device.command.charge]
 step = [{ frame = "out", write = [{ signal = "A", value = 1 }, { signal = "B", value = 1 }] }, { frame = "other", write = [{ signal = "A", value = 1 }] }]
 
-[[ device.command.preserve.step ]]
+[[ node.product.device.command.preserve.step ]]
 frame = "out"
 
-[[ device.command.preserve.step.write ]]
+[[ node.product.device.command.preserve.step.write ]]
 signal = "A" # one
 value = 1
 
@@ -83,7 +84,7 @@ start_bit = 0
 bit_length = 8
 "#;
 
-const INLINE: &str = r#"device = { protocol = "modbus", identify = { frame = "out", signal = "A" }, battery = { level = { frame = "out", signal = "A" }, power = { frame = "other", signal = "A" }, charged = { frame = "out", signal = "B" } }, solar_total = { generated = { frame = "out", signal = "A" } }, solar = [{ power = { frame = "out", signal = "A" }, generated = { frame = "other", signal = "B" } }], meter = [{ name = "Grid", power = { frame = "out", signal = "A" }, imported = { frame = "other", signal = "B" } }], capability = { rated = { frame = "out", signal = "B" }, max_charge = { frame = "other", signal = "B" }, max_discharge = 5 }, command = { charge = { step = [{ frame = "out", write = [{ signal = "A", value = 1 }, { signal = "B", value = 1 }] }, { frame = "other", write = [{ signal = "A", value = 1 }] }] }, preserve = { step = [{ frame = "out", write = [{ signal = "A", value = 1 }] }] } } }
+const INLINE: &str = r#"node = { product = { device = { protocol = "modbus", identify = { frame = "out", signal = "A" }, battery = { level = { frame = "out", signal = "A" }, power = { frame = "other", signal = "A" }, charged = { frame = "out", signal = "B" } }, solar_total = { generated = { frame = "out", signal = "A" } }, solar = [{ power = { frame = "out", signal = "A" }, generated = { frame = "other", signal = "B" } }], meter = [{ name = "Grid", power = { frame = "out", signal = "A" }, imported = { frame = "other", signal = "B" } }], capability = { rated = { frame = "out", signal = "B" }, max_charge = { frame = "other", signal = "B" }, max_discharge = 5 }, command = { charge = { step = [{ frame = "out", write = [{ signal = "A", value = 1 }, { signal = "B", value = 1 }] }, { frame = "other", write = [{ signal = "A", value = 1 }] }] }, preserve = { step = [{ frame = "out", write = [{ signal = "A", value = 1 }] }] } } } } }
 frame = { modbus = { out = { register_number = 100, signals = [{ name = "A", start_bit = 0, bit_length = 16 }, { name = "B", start_bit = 16, bit_length = 16 }] }, other = { register_number = 200, signals = [{ name = "A", start_bit = 0, bit_length = 16 }, { name = "B", start_bit = 16, bit_length = 16 }] } } }
 "#;
 
@@ -106,14 +107,14 @@ fn refused(text: &str, op: &Json) -> String {
     }
 }
 
-/// `[device]` alone, as JSON.
+/// `[node.product.device]` alone, as JSON.
 #[track_caller]
 fn device(text: &str) -> Json {
     let root: toml::Value = toml::from_str(text).unwrap();
-    serde_json::to_value(&root["device"]).unwrap()
+    serde_json::to_value(&root["node"]["product"]["device"]).unwrap()
 }
 
-/// `[device]` with every reference to `frame` and `signal` moved to the new two.
+/// `[node.product.device]` with every reference to `frame` and `signal` moved to the new two.
 fn moved(text: &str, from: (&str, &str), to: (&str, &str)) -> Json {
     fn walk(value: &mut Json, from: (&str, &str), to: (&str, &str)) {
         if value["frame"] == from.0 {
@@ -249,7 +250,7 @@ fn a_reference_keeps_its_comment_and_layout() {
 fn the_signal_a_frames_own_keys_make_is_renamed_by_its_name_or_its_frames_key() {
     let file = |keys: &str| {
         format!(
-            "[device.identify]\nframe = \"code\"\nsignal = \"code\"\n[frame.modbus.code]\nregister_number = 1\n{keys}"
+            "[node.product.device.identify]\nframe = \"code\"\nsignal = \"code\"\n[frame.modbus.code]\nregister_number = 1\n{keys}"
         )
     };
     let identify = |text: &str, op: Json| device(&apply(text, &[op]))["identify"].clone();
@@ -280,7 +281,7 @@ fn the_signal_a_frames_own_keys_make_is_renamed_by_its_name_or_its_frames_key() 
 
 #[test]
 fn a_numeric_key_is_matched_as_it_is_spelt() {
-    let text = "[device.identify]\nframe = \"16\"\nsignal = \"A\"\n[device.battery]\nlevel = { frame = \"0x10\", signal = \"A\" }\n[frame.modbus.0x10]\nlength = 1\n";
+    let text = "[node.product.device.identify]\nframe = \"16\"\nsignal = \"A\"\n[node.product.device.battery]\nlevel = { frame = \"0x10\", signal = \"A\" }\n[frame.modbus.0x10]\nlength = 1\n";
     let rename =
         json!({ "op": "RenameKey", "parentPath": ["frame", "modbus"], "old": "0x10", "new": "17" });
     let device = device(&apply(text, &[rename]));
@@ -349,7 +350,7 @@ fn a_used_name_is_refused_on_a_second_signal() {
             assert_eq!(
                 refused(text, &op),
                 format!(
-                    "frame '{frame}' would have two signals called 'B', and [device] refers to one of them; rename one to something else first"
+                    "frame '{frame}' would have two signals called 'B', and [node.product.device] refers to one of them; rename one to something else first"
                 )
             );
         }
@@ -383,7 +384,7 @@ fn a_name_that_is_gone_can_be_added_again_but_not_given_to_another_signal() {
     assert_eq!(device(&apply(&gone, &[added])), device(FILE));
     assert_eq!(
         refused(&gone, &set_signal(OUT, 0, "B", 0)),
-        "[device] refers to a signal 'B' of frame 'out', which no signal was called; to rename 'A' to that, point [device] at 'A' first, and the reference follows"
+        "[node.product.device] refers to a signal 'B' of frame 'out', which no signal was called; to rename 'A' to that, point [node.product.device] at 'A' first, and the reference follows"
     );
 
     let deleted = apply(FILE, &[json!({ "op": "DeleteAtPath", "path": OUT })]);
@@ -392,24 +393,24 @@ fn a_name_that_is_gone_can_be_added_again_but_not_given_to_another_signal() {
     });
     assert_eq!(
         refused(&deleted, &rename),
-        "[device] refers to a frame 'out', which no frame was called; to rename 'other' to that, point [device] at 'other' first, and the reference follows"
+        "[node.product.device] refers to a frame 'out', which no frame was called; to rename 'other' to that, point [node.product.device] at 'other' first, and the reference follows"
     );
 }
 
 #[test]
 fn a_rename_to_what_the_device_says_works_once_it_says_the_present_name() {
-    let file = r#"[device.identify]
+    let file = r#"[node.product.device.identify]
 frame = "status"
 signal = "Mode"
 
-[device.model]
+[node.product.device.model]
 S = { identify = "Small" }
 
 [frame.modbus.stat]
 register_number = 1
 signals = [{ name = "Mod", start_bit = 0, bit_length = 16, format = "enum", enum = { 1 = "Smal" } }]
 "#;
-    let point = |frame: &str, signal: &str| json!({ "op": "SetDeviceIdentify", "identify": { "frame": frame, "signal": signal } });
+    let point = |frame: &str, signal: &str| json!({ "op": "SetDeviceIdentify", "node": "product","identify": { "frame": frame, "signal": signal } });
     let frame = json!({
         "op": "RenameKey", "parentPath": ["frame", "modbus"], "old": "stat", "new": "status"
     });
@@ -424,23 +425,23 @@ signals = [{ name = "Mod", start_bit = 0, bit_length = 16, format = "enum", enum
     };
 
     let named = file.replace("name = \"Mod\"", "name = \"Mode\"");
-    assert!(refused(&named, &frame).contains("point [device] at 'stat' first"));
+    assert!(refused(&named, &frame).contains("point [node.product.device] at 'stat' first"));
     let named = apply(&named, &[point("stat", "Mode"), frame]);
     assert_eq!(device(&named)["identify"]["frame"], "status");
 
     let labelled = signal("Mode", "Small");
     assert_eq!(
         refused(&named, &labelled),
-        "[device] uses the label 'Small' of signal 'Mode' of frame 'status', which no number had; to rename 'Smal' to that, point [device] at 'Smal' first, and the reference follows"
+        "[node.product.device] uses the label 'Small' of signal 'Mode' of frame 'status', which no number had; to rename 'Smal' to that, point [node.product.device] at 'Smal' first, and the reference follows"
     );
-    let present = json!({ "op": "SetDeviceModel", "name": "S", "model": { "identify": "Smal" } });
+    let present = json!({ "op": "SetDeviceModel", "node": "product","name": "S", "model": { "identify": "Smal" } });
     let labelled = apply(&named, &[present, labelled]);
     assert_eq!(validate(&labelled).len(), 1, "only the missing [meta]");
     assert_eq!(device(&labelled), device(file));
 
     let misnamed = labelled.replace("name = \"Mode\"", "name = \"Mod\"");
     let renamed = signal("Mode", "Small");
-    assert!(refused(&misnamed, &renamed).contains("point [device] at 'Mod' first"));
+    assert!(refused(&misnamed, &renamed).contains("point [node.product.device] at 'Mod' first"));
     let renamed = apply(&misnamed, &[point("status", "Mod"), renamed]);
     assert_eq!(renamed, labelled);
 }
@@ -477,7 +478,7 @@ fn a_whole_rewrite_that_may_have_moved_or_renamed_a_used_signal_is_refused() {
         assert_eq!(
             refused(text, &rewrite(signals)),
             format!(
-                "it can't be told whether signal '{name}' of frame 'out' was moved or renamed, and [device] refers to it; change the signals one at a time"
+                "it can't be told whether signal '{name}' of frame 'out' was moved or renamed, and [node.product.device] refers to it; change the signals one at a time"
             ),
             "{signals:?}"
         );
@@ -497,10 +498,10 @@ fn a_signal_moved_alone_or_to_bits_nobody_had_keeps_its_references() {
 fn a_frames_own_signal_and_a_listed_one_are_not_the_same_by_name() {
     let file = |keys: &str| {
         format!(
-            "[device.identify]\nframe = \"out\"\nsignal = \"A\"\n[frame.modbus.out]\nregister_number = 100\nname = \"A\"\n{keys}"
+            "[node.product.device.identify]\nframe = \"out\"\nsignal = \"A\"\n[frame.modbus.out]\nregister_number = 100\nname = \"A\"\n{keys}"
         )
     };
-    let reason = "[device] refers to a signal 'A' of frame 'out', and this would make that a different signal; use another name, or change [device] first";
+    let reason = "[node.product.device] refers to a signal 'A' of frame 'out', and this would make that a different signal; use another name, or change [node.product.device] first";
     let listed = |name: &str, bit: u32| {
         file(&format!(
             "signals = [{{ name = \"{name}\", start_bit = {bit}, bit_length = 16 }}]\n"
@@ -584,9 +585,9 @@ fn a_deleted_frame_or_signal_keeps_its_references_for_validate_to_report() {
         stays(std::slice::from_ref(&op));
         let findings = validate(&apply(FILE, &[op]));
         assert!(
-            findings
-                .iter()
-                .any(|f| f.field.starts_with("device.identify") && f.message == message),
+            findings.iter().any(
+                |f| f.field.starts_with("node.product.device.identify") && f.message == message
+            ),
             "{findings:?}"
         );
     }
@@ -611,25 +612,25 @@ mod labels {
     const MODES: &str = r#"[meta]
 name = "x"
 
-[device.identify]
+[node.product.device.identify]
 frame = "id"
 signal = "Model"
 
-[device.model]
+[node.product.device.model]
 S = { identify = "Small" } # the little one
 L = { identify = 2 }
 
-[device.command.self_consume]
+[node.product.device.command.self_consume]
 step = [{ frame = "out", write = [{ signal = "Mode", value = "Auto" }] }]
 
-[[ device.command.preserve.step ]]
+[[ node.product.device.command.preserve.step ]]
 frame = "out"
 
-[[ device.command.preserve.step.write ]]
+[[ node.product.device.command.preserve.step.write ]]
 signal = "Mode"
 value = "Hold" # still
 
-[[ device.command.preserve.step ]]
+[[ node.product.device.command.preserve.step ]]
 frame = "other"
 write = [{ signal = "Mode", value = "Hold" }]
 
@@ -652,7 +653,7 @@ signals = [{ name = "Mode", start_bit = 0, bit_length = 16, format = "enum", enu
         assert_eq!(validate(text), [], "{text}");
         let small = Catalogue::parse(text)
             .unwrap()
-            .identify(&IdentifyValue::Number(1))
+            .identify("product", &IdentifyValue::Number(1))
             .unwrap();
         assert_eq!(small.model(), "S");
         [CommandName::SelfConsume, CommandName::Preserve]
@@ -835,12 +836,12 @@ signals = [{ name = "Mode", start_bit = 0, bit_length = 16, format = "enum", enu
         let three = MODES.replace("2 = \"Hold\" }", "2 = \"Hold\", 5 = \"Off\" }");
         let twice = |label: &str, numbers: &str| {
             format!(
-                "signal 'Mode' of frame 'out' would have the label '{label}' on {numbers}, and [device] uses it; give each number its own label in one save"
+                "signal 'Mode' of frame 'out' would have the label '{label}' on {numbers}, and [node.product.device] uses it; give each number its own label in one save"
             )
         };
         let moved = |label: &str, number: i64| {
             format!(
-                "[device] uses the label '{label}' of signal 'Mode' of frame 'out', and this would put it on {number}, which had a different one; give {number} another label, or change [device] first"
+                "[node.product.device] uses the label '{label}' of signal 'Mode' of frame 'out', and this would put it on {number}, which had a different one; give {number} another label, or change [node.product.device] first"
             )
         };
         for (labels, reason) in [
@@ -949,21 +950,21 @@ mod series {
     use crate::model::{Protocol, Signal};
     use crate::{Catalogue, SignalFormat};
 
-    const START: &str = r#"[device.identify]
+    const START: &str = r#"[node.product.device.identify]
 frame = "id"
 signal = "Model"
 
-[device.model]
+[node.product.device.model]
 S = { identify = "Small" }
 L = { identify = "Large" }
 
-[device.command.self_consume]
+[node.product.device.command.self_consume]
 step = [{ frame = "out", write = [{ signal = "A", value = "Auto" }] }]
 
-[device.command.preserve]
+[node.product.device.command.preserve]
 step = [{ frame = "out", write = [{ signal = "A", value = "Hold" }] }]
 
-[device.command.charge_only]
+[node.product.device.command.charge_only]
 step = [{ frame = "out", write = [{ signal = "B", value = 7 }] }]
 
 [frame.modbus.id]
@@ -1039,15 +1040,15 @@ signals = [{ name = "A", start_bit = 0, bit_length = 16, format = "enum", enum =
             let catalogue = Catalogue::parse(text).unwrap();
             let mut any = None;
             for (number, model) in [(0, "S"), (2, "L"), (5, ""), (7, "")] {
-                if let Ok(device) = catalogue.identify(&IdentifyValue::Number(number)) {
+                if let Ok(device) = catalogue.identify("product", &IdentifyValue::Number(number)) {
                     let sound = device.model() == model || self.absent[1].contains(&number);
                     assert!(sound, "{number} is {}\n{text}", device.model());
                     any = Some(device);
                 } else if !model.is_empty() {
-                    let field = format!("device.model.{model}.identify");
+                    let field = format!("node.product.device.model.{model}.identify");
                     assert!(
                         reported(&field)
-                            || reported("device.identify")
+                            || reported("node.product.device.identify")
                             || self.absent[1].contains(&number),
                         "{findings:?}\n{text}"
                     );
@@ -1068,7 +1069,7 @@ signals = [{ name = "A", start_bit = 0, bit_length = 16, format = "enum", enum =
                         );
                     }
                     Err(_) => assert!(
-                        reported(&format!("device.command.{command}")),
+                        reported(&format!("node.product.device.command.{command}")),
                         "{command}: {findings:?}\n{text}"
                     ),
                 }
@@ -1237,14 +1238,14 @@ signals = [{ name = "A", start_bit = 0, bit_length = 16, format = "enum", enum =
         assert!(reached > 500, "{reached}");
     }
 
-    const PLAIN: &str = r#"[device]
+    const PLAIN: &str = r#"[node.product.device]
 identify = { frame = "id", signal = "Model" }
 model = { S = { identify = 1 } }
 
-[device.command.self_consume]
+[node.product.device.command.self_consume]
 step = [{ frame = "out", write = [{ signal = "A", value = 7 }] }]
 
-[device.command.preserve]
+[node.product.device.command.preserve]
 step = [{ frame = "out", write = [{ signal = "B", value = 9 }] }]
 
 [frame.modbus.id]
@@ -1260,7 +1261,9 @@ register_number = 100
     /// The register each command writes, `None` where it is refused.
     fn registers(text: &str) -> [Option<u32>; 2] {
         let catalogue = Catalogue::parse(text).unwrap();
-        let device = catalogue.identify(&IdentifyValue::Number(1)).unwrap();
+        let device = catalogue
+            .identify("product", &IdentifyValue::Number(1))
+            .unwrap();
         [CommandName::SelfConsume, CommandName::Preserve].map(|command| {
             let sent = device.plan(command, &BTreeMap::new()).ok();
             sent.map(|requests| {
@@ -1290,7 +1293,7 @@ register_number = 100
         let commands = ["self_consume", "preserve"].into_iter();
         for ((command, was), is) in commands.zip(registers(before)).zip(registers(after)) {
             let Some(register) = is else {
-                let field = format!("device.command.{command}");
+                let field = format!("node.product.device.command.{command}");
                 assert!(
                     findings.iter().any(|f| f.field.starts_with(&field)),
                     "{command}\n{after}"

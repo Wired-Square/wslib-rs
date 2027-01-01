@@ -1,4 +1,4 @@
-//! What holds where a meter's are the only references in `[device]`.
+//! What holds where a meter's are the only references in the device.
 
 use super::*;
 
@@ -31,8 +31,8 @@ mirror_of = "0x100"
 /// A file whose second meter's `reading` is signal A of `frame`.
 fn file(protocol: &str, reading: &str, frame: &str) -> String {
     format!(
-        "[device]\nprotocol = \"{protocol}\"\n[[ device.meter ]]\nname = \"Grid\"\n\n\
-         [[ device.meter ]]\nname = \"Shed\"\n{reading} = {{ frame = \"{frame}\", signal = \"A\" }}\n{FRAMES}"
+        "[node.product.device]\nprotocol = \"{protocol}\"\n[[ node.product.device.meter ]]\nname = \"Grid\"\n\n\
+         [[ node.product.device.meter ]]\nname = \"Shed\"\n{reading} = {{ frame = \"{frame}\", signal = \"A\" }}\n{FRAMES}"
     )
 }
 
@@ -106,7 +106,7 @@ fn a_frame_only_a_meter_uses_is_not_put_in_the_file_twice() {
 #[test]
 fn a_meters_references_keep_the_protocol_they_are_in() {
     let in_both = file("modbus", "power", "0x200").replace("modbus.out", "modbus.0x200");
-    let to_can = json!({ "op": "SetDevice", "device": { "protocol": "can" } });
+    let to_can = json!({ "op": "SetDevice", "node": "product","device": { "protocol": "can" } });
     assert!(refused(&in_both, &to_can).contains("take the reference out first"));
 
     let text = file("modbus", "power", "out");

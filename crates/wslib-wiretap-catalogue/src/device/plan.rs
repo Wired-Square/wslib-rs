@@ -7,10 +7,11 @@ use std::fmt;
 use rust_decimal::Decimal;
 use wslib_modbus::WriteBank;
 
+use super::product::Product;
 use super::signal::{Source, Target};
 use super::{
     AmountLimits, CommandName, CommandStep, DeviceCommand, DeviceProtocol, FromName,
-    IdentifiedDevice, ProtocolError, ReferenceError, ResolvedSignal, WriteError, modbus,
+    IdentifiedDevice, NodeError, ProtocolError, ReferenceError, ResolvedSignal, WriteError, modbus,
 };
 use crate::UnsupportedFormat;
 use crate::model::{Catalogue, Frame};
@@ -21,8 +22,8 @@ use crate::model::{Catalogue, Frame};
 #[non_exhaustive]
 pub enum WriteRequest {
     Modbus {
-        /// The file's own. An app whose device is at another address may replace
-        /// it where every frame it uses has the same one, and never with 0.
+        /// The node's, in the file. An app whose device is at another address may
+        /// replace it with the device's own, and never with 0.
         device_address: u8,
         bank: WriteBank,
         /// The first address on the wire, from 0.
@@ -39,6 +40,8 @@ pub enum WriteRequest {
 pub enum PlanError {
     #[error("the catalogue's format is not supported")]
     UnsupportedFormat(#[source] UnsupportedFormat),
+    #[error("the device can't be found")]
+    Node(#[source] NodeError),
     #[error("the device has no {0} command")]
     NoCommand(CommandName),
     #[error("the protocol to send a command over isn't known")]
@@ -123,7 +126,7 @@ impl Error for RefusedWrite {
 
 /// A step's frame, and each of its writes with the signal it goes to, all sound.
 fn resolve<'a>(
-    catalogue: &'a Catalogue,
+    product: Product<'a>,
     command: CommandName,
     step: &'a CommandStep,
 ) -> Result<(&'a Frame, Vec<SoundWrite<'a>>), StepError> {
@@ -134,7 +137,7 @@ fn resolve<'a>(
         .frame
         .as_deref()
         .ok_or(StepError::Frame(ReferenceError::Incomplete))?;
-    let frame = catalogue.device_frame(key).map_err(StepError::Frame)?;
+    let frame = product.frame(key).map_err(StepError::Frame)?;
     if modbus::is_broadcast(frame) {
         return Err(StepError::Broadcast);
     }
@@ -147,13 +150,13 @@ fn resolve<'a>(
                 if let Some(key) = write.unknown_keys.first() {
                     return Err(WriteError::UnknownKey(key.clone()));
                 }
-                let found = catalogue.device_signal(Some(key), signal);
+                let found = product.signal(Some(key), signal);
                 let ResolvedSignal { frame, signal, .. } = found.map_err(WriteError::Reference)?;
                 if let Some(key) = signal.unreadable_limit {
                     return Err(WriteError::UnreadableLimit(key));
                 }
                 let source = Source::of(write)?;
-                let target = Target::new(catalogue, frame, signal)?;
+                let target = Target::new(product.catalogue, frame, signal)?;
                 match target.faults(Some(command), &source).into_iter().next() {
                     Some(fault) => Err(fault),
                     None => Ok((target, source)),
@@ -196,16 +199,18 @@ impl DeviceCommand {
 }
 
 impl Catalogue {
-    fn device_command(&self, command: CommandName) -> Result<&DeviceCommand, PlanError> {
+    fn device_command(
+        &self,
+        node: &str,
+        command: CommandName,
+    ) -> Result<(Product<'_>, &DeviceCommand), PlanError> {
         if let Some(format) = self.meta.unsupported_format {
             return Err(PlanError::UnsupportedFormat(format));
         }
-        let found = self
-            .device
-            .as_ref()
-            .and_then(|d| d.commands.get(command.as_str()))
-            .ok_or(PlanError::NoCommand(command))?;
-        match self.device_protocol().map_err(PlanError::Protocol)? {
+        let product = self.product(node).map_err(PlanError::Node)?;
+        let found = product.device.commands.get(command.as_str());
+        let found = found.ok_or(PlanError::NoCommand(command))?;
+        match product.protocol().map_err(PlanError::Protocol)? {
             DeviceProtocol::Modbus => {}
             protocol => return Err(PlanError::Unsupported { command, protocol }),
         }
@@ -219,23 +224,25 @@ impl Catalogue {
         if found.is_in_watts_and_percent() {
             return Err(PlanError::WattsAndPercent(command));
         }
-        Ok(found)
+        Ok((product, found))
     }
 
-    /// Every amount `command` needs, with the lowest and highest it may be. A
-    /// name that fills two signals has the range both accept.
+    /// Every amount `node`'s `command` needs, with the lowest and highest it may
+    /// be. A name that fills two signals has the range both accept.
     pub fn command_limits(
         &self,
+        node: &str,
         command: CommandName,
     ) -> Result<BTreeMap<FromName, AmountLimits>, PlanError> {
+        let (product, found) = self.device_command(node, command)?;
         let mut all = BTreeMap::new();
-        for (idx, step) in self.device_command(command)?.steps.iter().enumerate() {
+        for (idx, step) in found.steps.iter().enumerate() {
             let in_step = |source| PlanError::Step {
                 command,
                 step: idx,
                 source,
             };
-            let (_, writes) = resolve(self, command, step).map_err(in_step)?;
+            let (_, writes) = resolve(product, command, step).map_err(in_step)?;
             for write in writes {
                 let Some((from, unit)) = write.source.amount() else {
                     continue;
@@ -259,7 +266,9 @@ impl Catalogue {
 
 impl IdentifiedDevice {
     /// The requests that carry out `command`, one per step, to be sent in order
-    /// and never joined; or the first reason none may be sent.
+    /// and never joined; or the first reason none may be sent. Every one has
+    /// [`Self::node`]'s address in the file and no other, as a step that uses a
+    /// frame at another address is refused, whether or not the frame names a node.
     ///
     /// `amounts` are in each [`FromName::unit`]. One is taken down to the
     /// signal's step, then refused outside [`Catalogue::command_limits`]; it is
@@ -269,10 +278,10 @@ impl IdentifiedDevice {
         command: CommandName,
         amounts: &BTreeMap<FromName, Decimal>,
     ) -> Result<Vec<WriteRequest>, PlanError> {
-        let catalogue = self.catalogue();
-        let limits = catalogue.command_limits(command)?;
+        let limits = self.catalogue().command_limits(self.node(), command)?;
+        let (product, found) = self.catalogue().device_command(self.node(), command)?;
         let request = |step| {
-            let (frame, writes) = resolve(catalogue, command, step)?;
+            let (frame, writes) = resolve(product, command, step)?;
             let mut words = Vec::new();
             for write in &writes {
                 let encoded = write
@@ -284,10 +293,7 @@ impl IdentifiedDevice {
             }
             modbus::join(frame, words)
         };
-        catalogue
-            .device_command(command)?
-            .steps
-            .iter()
+        (found.steps.iter())
             .enumerate()
             .map(|(idx, step)| {
                 request(step).map_err(|source| PlanError::Step {

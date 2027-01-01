@@ -1,4 +1,4 @@
-//! The names `[device]` gives a meaning to, each served as the file spells it.
+//! The names a device gives a meaning to, each served as the file spells it.
 
 use serde::{Deserialize, Serialize};
 use wslib_quantity::Unit;

@@ -10,7 +10,7 @@ use wslib_modbus::{EncodeError, ModbusWrite};
 use wslib_quantity::{Quantity, Unit};
 
 use super::{
-    AmountUnit, CapabilityName, CapabilitySource, CommandName, CommandWrite, FromName,
+    AmountUnit, CapabilityName, CapabilitySource, CommandName, CommandWrite, FromName, NodeError,
     ReferenceError, ResolvedSignal, WriteValue, modbus,
 };
 use crate::model::{Catalogue, Frame, LimitKey, RegisterType, Signal, SignalFormat};
@@ -510,6 +510,8 @@ impl Capability<'_> {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CapabilityError {
+    #[error("the device can't be found")]
+    Node(#[source] NodeError),
     #[error("the capability's signal can't be found")]
     Reference(#[source] ReferenceError),
     #[error("the capability's signal needs a unit of power")]
@@ -521,13 +523,15 @@ pub enum CapabilityError {
 }
 
 impl Catalogue {
-    /// Where `[device.capability]` says `name` comes from; `None` when it doesn't.
+    /// Where `[node.<node>.device.capability]` says `name` comes from; `None`
+    /// when it doesn't.
     pub fn capability(
         &self,
+        node: &str,
         name: CapabilityName,
     ) -> Result<Option<Capability<'_>>, CapabilityError> {
-        let device = self.device.as_ref();
-        let reference = match device.and_then(|d| d.capability.get(&name)) {
+        let product = self.product(node).map_err(CapabilityError::Node)?;
+        let reference = match product.device.capability.get(&name) {
             None => return Ok(None),
             Some(CapabilitySource::Watts(watts)) => {
                 let watts = decimal(*watts).ok_or(CapabilityError::Inexact("value"))?;
@@ -535,7 +539,7 @@ impl Catalogue {
             }
             Some(CapabilitySource::Signal(reference)) => reference,
         };
-        let ResolvedSignal { frame, signal, .. } = self
+        let ResolvedSignal { frame, signal, .. } = product
             .resolve(reference)
             .map_err(CapabilityError::Reference)?;
         let unit = Unit::parse(signal.unit.as_deref().unwrap_or_default());

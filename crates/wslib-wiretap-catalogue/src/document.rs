@@ -9,6 +9,11 @@ pub enum DocumentError {
     /// This crate's own reason, such as a missing target or a name collision.
     #[error("{0}")]
     Refused(String),
+    /// An op names a node its text doesn't have, even one that
+    /// [`Catalogue::parse`](crate::Catalogue::parse) makes up for a file without
+    /// any: [`migrate`](crate::migrate::migrate) writes that one.
+    #[error("no [node.{0}] is declared")]
+    NoNode(String),
     #[error("catalogue is not valid TOML")]
     Toml(#[from] toml::de::Error),
     #[error("catalogue is not valid TOML")]

@@ -24,6 +24,17 @@ length = 15
 "#;
 
 #[test]
+fn a_file_address_that_can_not_be_read_makes_no_node() {
+    for address in ["300", "\"1\""] {
+        let text = LEGACY.replace(
+            "device_address = 1 ",
+            &format!("device_address = {address} "),
+        );
+        assert_eq!(migrate(&text).unwrap().toml, text);
+    }
+}
+
+#[test]
 fn upgrades_legacy_modbus_to_node() {
     let m = migrate(LEGACY).unwrap();
     assert!(m.changed);

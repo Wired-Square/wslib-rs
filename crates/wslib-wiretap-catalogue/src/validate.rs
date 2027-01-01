@@ -36,8 +36,8 @@ pub(crate) fn no_such_node(node: &str) -> String {
 /// Validate catalogue TOML. Returns all findings (empty = valid). A TOML
 /// syntax error yields a single `toml`-field error. `[meta]`, but for its
 /// `format`, and `[frame.modbus]` are [`wslib_modbus::validate`]'s: `[meta]`'s
-/// first, the Modbus frames' last. What is no fault in `[device]` is
-/// [`crate::device::notes`]'s.
+/// first, the Modbus frames' last. What is no fault in a node's
+/// `device` is [`crate::device::notes`]'s.
 pub fn validate(content: &str) -> Vec<ValidationError> {
     let table: toml::Table = match toml::from_str(content) {
         Ok(table) => table,

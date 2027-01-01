@@ -332,6 +332,7 @@ pub(crate) fn uds_frames(root: &Value) -> Vec<Frame> {
                 modbus_register_type: None,
                 modbus_register_count: None,
                 modbus_node: None,
+                modbus_named_node: None,
                 modbus_device_address: None,
                 uds_request: request,
                 uds_side: Some(

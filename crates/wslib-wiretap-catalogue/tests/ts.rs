@@ -6,10 +6,9 @@ use ts_rs::{Config, TS};
 use wslib_modbus::{LengthRule, ModbusSignal, ModbusWrite, Selector, VendorLen};
 use wslib_wiretap_catalogue::device::{
     AmountUnit, CapabilityInfo, CapabilityName, CapabilitySource, CommandInfo, CommandName,
-    CommandStep, CommandWrite, Device, DeviceBattery, DeviceCan, DeviceCommand, DeviceLimits,
-    DeviceMeter, DeviceModbus, DeviceModel, DeviceProtocol, DeviceSolar, DeviceSolarTotal,
-    FlowDirection, FromInfo, FromName, IdentifyValue, KindInfo, KindName, MeterDirection,
-    SignalRef, TriedOn, WriteValue,
+    CommandStep, CommandWrite, Device, DeviceBattery, DeviceCommand, DeviceLimits, DeviceMeter,
+    DeviceModel, DeviceProtocol, DeviceSolar, DeviceSolarTotal, FlowDirection, FromInfo, FromName,
+    IdentifyValue, KindInfo, KindName, MeterDirection, SignalRef, TriedOn, WriteValue,
 };
 use wslib_wiretap_catalogue::model::{
     CanConfig, Catalogue, ChecksumParameters, Confidence, DisplayHint, EffectiveDefaults, Frame,
@@ -202,7 +201,8 @@ fn the_resolved_model_is_served_camel_case() {
          isFd?: boolean | null, signals: Array<Signal>, mux?: Mux | null, \
          tunnel?: FrameTunnel | null, mirrorOf?: string | null, copyFrom?: string | null, \
          disabled?: boolean, modbusRegisterType?: RegisterType | null, modbusRegisterCount?: number | null, \
-         modbusNode?: string | null, modbusDeviceAddress?: number | null, \
+         modbusNode?: string | null, modbusNamedNode?: string | null, \
+         modbusDeviceAddress?: number | null, \
          udsRequest?: Array<number> | null, udsSide?: UdsSide | null, \
          udsNode?: string | null, udsResponse?: Array<number> | null, \
          udsSessions?: Array<number>, udsSecurity?: number | null, \
@@ -211,14 +211,16 @@ fn the_resolved_model_is_served_camel_case() {
     );
     assert_eq!(
         decl::<CanConfig>(),
-        "type CanConfig = { defaultByteOrder?: Endianness | null, \
+        "type CanConfig = { bitrate?: number | null, dataBitrate?: number | null, \
+         defaultByteOrder?: Endianness | null, \
          defaultInterval?: number | null, defaultExtended?: boolean | null, \
          defaultFd?: boolean | null, frameIdMask?: number | null, \
          fields?: { [key in string]: HeaderField }, };"
     );
     assert_eq!(
         decl::<ModbusConfig>(),
-        "type ModbusConfig = { deviceAddress?: number | null, registerBase?: number | null, \
+        "type ModbusConfig = { deviceAddress?: number | null, port?: number | null, \
+         registerBase?: number | null, \
          defaultInterval?: number | null, defaultByteOrder?: Endianness | null, \
          defaultWordOrder?: Endianness | null, \
          functionCodes?: { [key in string]: FunctionCode }, };"
@@ -240,7 +242,7 @@ fn the_resolved_model_is_served_camel_case() {
     assert_eq!(
         decl::<NodeDef>(),
         "type NodeDef = { name: string, deviceAddress?: number | null, \
-         notes?: Array<string>, uds?: UdsTables | null, };"
+         unreadableAddress?: string | null, notes?: Array<string>, uds?: UdsTables | null, device?: Device | null, };"
     );
     assert_eq!(
         decl::<EffectiveDefaults>(),
@@ -252,7 +254,7 @@ fn the_resolved_model_is_served_camel_case() {
         decl::<Catalogue>(),
         "type Catalog = { meta: Meta, protocol: Protocol, can?: CanConfig | null, \
          serial?: SerialConfig | null, modbus?: ModbusConfig | null, uds?: UdsConfig | null, \
-         frames: Array<Frame>, nodes?: Array<NodeDef>, device?: Device | null, \
+         frames: Array<Frame>, nodes?: Array<NodeDef>, \
          effectiveDefaults: EffectiveDefaults, };"
     );
     assert_eq!(
@@ -268,8 +270,7 @@ fn a_device_is_served_camel_case_with_its_names_as_the_file_has_them() {
         decl::<Device>(),
         "type Device = { kind?: string | null, make?: string | null, \
          protocol?: DeviceProtocol | null, protocolInUse?: DeviceProtocol | null, \
-         unknownProtocol?: string | null, modbus?: DeviceModbus | null, \
-         can?: DeviceCan | null, identify?: SignalRef | null, \
+         unknownProtocol?: string | null, identify?: SignalRef | null, \
          models?: { [key in string]: DeviceModel }, battery?: DeviceBattery | null, \
          solarTotal?: DeviceSolarTotal | null, solar?: Array<DeviceSolar>, meters?: Array<DeviceMeter>, \
          capability?: { [key in CapabilityName]?: CapabilitySource }, \
@@ -334,14 +335,6 @@ fn a_device_is_served_camel_case_with_its_names_as_the_file_has_them() {
 
 #[test]
 fn every_part_of_a_device_is_declared() {
-    assert_eq!(
-        decl::<DeviceModbus>(),
-        "type DeviceModbus = { port?: number | null, };"
-    );
-    assert_eq!(
-        decl::<DeviceCan>(),
-        "type DeviceCan = { bitrate?: number | null, dataBitrate?: number | null, };"
-    );
     assert_eq!(
         decl::<SignalRef>(),
         "type SignalRef = { frame?: string | null, signal?: string | null, \

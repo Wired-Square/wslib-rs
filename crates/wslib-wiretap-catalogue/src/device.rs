@@ -1,5 +1,6 @@
-//! `[device]`: the product a catalogue describes, how to tell which model it
-//! is, what it can handle, and the commands that drive it.
+//! `[node.<name>.device]`: the product a node is, how to tell which model it
+//! is, what it can handle, and the commands that drive it. Several nodes of a
+//! file can each be one, and every question here is about the node it names.
 //!
 //! Nothing here sends: [`IdentifiedDevice::plan`] gives the requests a command
 //! makes, for the caller to send in order. A device on CAN is only listened to:
@@ -10,6 +11,7 @@ mod identify;
 mod modbus;
 mod names;
 mod plan;
+mod product;
 mod protocol;
 mod read;
 mod reference;
@@ -29,8 +31,9 @@ pub use names::{
     FROM_NAMES, FromInfo, FromName, KINDS, KindInfo, KindName,
 };
 pub use plan::{PlanError, RefusedWrite, StepError, WriteRequest};
+pub use product::NodeError;
 pub use protocol::{DeviceProtocol, ProtocolError};
-pub(crate) use protocol::{frame_sections, protocol_in_use};
+pub(crate) use protocol::{frame_sections, protocol_in_use, raw_frames};
 pub(crate) use read::read_device;
 pub(crate) use reference::pick_can_frame;
 pub use reference::{MuxSelection, ReferenceError, ResolvedSignal};
@@ -38,8 +41,9 @@ pub use signal::{AmountLimits, Capability, CapabilityError, CapabilitySignal, Wr
 pub use validate::notes;
 pub(crate) use validate::validate_device;
 
-/// The `[device]` section. A part that can't be read is left out, for
-/// [`crate::validate::validate`] to report.
+/// A `[node.<name>.device]` section, which the types here write as `[…device]`.
+/// A part that can't be read is left out, for [`crate::validate::validate`] to
+/// report.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -53,72 +57,41 @@ pub struct Device {
     /// As the file gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<DeviceProtocol>,
-    /// [`Self::protocol`], or the only one the file has frames of. `None` where
-    /// neither says, and then no reference means anything.
+    /// [`Self::protocol`], or the only one the node has frames of, or where it
+    /// has none, the only one the file has. `None` where none of them says, and
+    /// then no reference means anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_in_use: Option<DeviceProtocol>,
-    /// The protocol the file gives, or has the only frames of, where this
-    /// version can't use it.
+    /// As [`Self::protocol_in_use`], where this version can't use it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unknown_protocol: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub modbus: Option<DeviceModbus>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub can: Option<DeviceCan>,
     /// The signal whose value tells the models apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identify: Option<SignalRef>,
-    /// `[device.model.<name>]`, by name.
+    /// `[…device.model.<name>]`, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub models: BTreeMap<String, DeviceModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battery: Option<DeviceBattery>,
-    /// `[device.solar_total]`, which wins over what the inputs add up to. Left
+    /// `[…device.solar_total]`, which wins over what the inputs add up to. Left
     /// out, they add up to the device's only where each one has `generated`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solar_total: Option<DeviceSolarTotal>,
-    /// `[[ device.solar ]]`, one per input.
+    /// `[[ …device.solar ]]`, one per input.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub solar: Vec<DeviceSolar>,
-    /// `[[ device.meter ]]`, one per meter it reports.
+    /// `[[ …device.meter ]]`, one per meter it reports.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub meters: Vec<DeviceMeter>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub capability: BTreeMap<CapabilityName, CapabilitySource>,
-    /// `[device.command.<name>]`, by the name the file gives, known or not.
+    /// `[…device.command.<name>]`, by the name the file gives, known or not.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commands: BTreeMap<String, DeviceCommand>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<DeviceLimits>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tried_on: Vec<TriedOn>,
-}
-
-/// `[device.modbus]`: how the product is reached.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceModbus {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port: Option<u16>,
-}
-
-/// `[device.can]`: the bus the product expects, to check a connection against.
-/// Never set a bus from it, as the wrong rate can stop every device there.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceCan {
-    /// In bits a second.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bitrate: Option<u32>,
-    /// The rate of a CAN FD frame's data, in bits a second.
-    #[serde(
-        default,
-        alias = "data_bitrate",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub data_bitrate: Option<u32>,
 }
 
 /// A signal by name, in a frame of the device's protocol by key;
@@ -139,7 +112,7 @@ pub struct SignalRef {
     pub unknown_keys: Vec<String>,
 }
 
-/// One `[device.model.<name>]`.
+/// One `[…device.model.<name>]`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -157,7 +130,7 @@ pub enum IdentifyValue {
     Text(String),
 }
 
-/// `[device.battery]`: where each reading is. `power` is used before `voltage`
+/// `[…device.battery]`: where each reading is. `power` is used before `voltage`
 /// and `current` where all three are given. The energies are running totals,
 /// never ones that reset each day.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -198,7 +171,7 @@ pub struct DeviceBattery {
     pub charged_from_solar: Option<SignalRef>,
 }
 
-/// One `[[ device.solar ]]`: where each of an input's readings is. `power` is
+/// One `[[ …device.solar ]]`: where each of an input's readings is. `power` is
 /// used before `voltage` and `current` where all three are given.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -218,7 +191,7 @@ pub struct DeviceSolar {
     pub generated: Option<SignalRef>,
 }
 
-/// `[device.solar_total]`: what all of the device's solar has made.
+/// `[…device.solar_total]`: what all of the device's solar has made.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -236,7 +209,7 @@ pub enum FlowDirection {
     Discharging,
 }
 
-/// One `[[ device.meter ]]`: where each of a meter's readings is, on a device of
+/// One `[[ …device.meter ]]`: where each of a meter's readings is, on a device of
 /// any kind. `voltage` and `current` never stand in for `power`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -286,7 +259,7 @@ pub enum CapabilitySource {
     Signal(SignalRef),
 }
 
-/// One `[device.command.<name>]`: its steps, sent in order.
+/// One `[…device.command.<name>]`: its steps, sent in order.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -341,7 +314,7 @@ pub enum WriteValue {
     Name(String),
 }
 
-/// `[device.limits]`: the author's cautions.
+/// `[…device.limits]`: the author's cautions.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -354,7 +327,7 @@ pub struct DeviceLimits {
     pub writes_per_register_per_day: Option<u32>,
 }
 
-/// One `[[ device.tried_on ]]`: the author's claim, not proof.
+/// One `[[ …device.tried_on ]]`: the author's claim, not proof.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]

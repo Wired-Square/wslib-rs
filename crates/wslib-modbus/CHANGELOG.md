@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2
+
+- `set_frame_disabled` is deprecated: an app keeps the frames that are off in
+  its own settings, and leaves the file as it is. `disabled` in a file is
+  still read, and its frame still isn't polled.
+
 ## 0.3.1
 
 - Fix: `validate` checks a frame with both `signals` and the legacy `signal`

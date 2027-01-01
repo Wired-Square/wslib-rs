@@ -117,8 +117,7 @@ pub struct ModbusFrame {
     pub length: u16,
     /// The frame's `interval_ms`, else `[meta.modbus].default_interval`, else 5 s.
     pub interval_ms: u64,
-    /// The poll schedule skips a frame with `disabled = true`;
-    /// [`set_frame_disabled`] writes it.
+    /// The poll schedule skips a frame with `disabled = true`.
     pub disabled: bool,
     /// The name of the `[node.<name>]` table whose `device_address` matches.
     pub node: Option<String>,
@@ -599,6 +598,10 @@ fn continues(last: &ModbusWrite, next: &ModbusWrite) -> bool {
 
 /// The manifest with a frame's `disabled` key set or removed, comments and
 /// formatting kept; `Err` for invalid TOML or a missing frame.
+#[deprecated(
+    since = "0.3.2",
+    note = "keep the frames that are off in the app's own settings, and leave the file as it is"
+)]
 pub fn set_frame_disabled(
     text: &str,
     frame: &str,
@@ -1235,6 +1238,7 @@ length = 1
     }
 
     #[test]
+    #[allow(deprecated)]
     fn set_frame_disabled_toggles_and_preserves_comments() {
         let toml = r#"# top comment
 [frame.modbus.a]
@@ -1269,6 +1273,7 @@ length = 1
     }
 
     #[test]
+    #[allow(deprecated)]
     fn a_frame_edit_on_invalid_toml_keeps_toml_edits_error() {
         let refused = set_frame_disabled("[frame", "a", true).unwrap_err();
 

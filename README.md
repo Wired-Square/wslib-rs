@@ -52,7 +52,7 @@ appliance chassis and every app beside it.
 | `wslib-framelink-protocol` | FrameLink's wire, sans-io: frames, messages, signal identity |
 | `wslib-framing`          | Framing codecs for byte streams: COBS, with a capped decoder  |
 | `wslib-geocode`          | Addresses to coordinates: a trait, Nominatim, a fake          |
-| `wslib-homeassistant`    | Home Assistant Ingress: peer check, caller and base path      |
+| `wslib-homeassistant`    | Home Assistant Ingress: peer, caller, base path; its location |
 | `wslib-homeassistant-mqtt` | Home Assistant MQTT discovery: entities, state, commands    |
 | `wslib-host`             | Hostname, uptime, kernel, OS and an app-specific machine id   |
 | `wslib-http-error`       | One HTTP error body, the axum error and extractors for it     |

@@ -1,7 +1,7 @@
 [package]
 name = "wslib-homeassistant"
-version = "0.2.0"
-description = "An app as a Home Assistant add-on: the ingress proxy's peer check, the caller it names and the base path it serves the app under."
+version = "0.2.1"
+description = "An app beside Home Assistant: the ingress proxy's peer check, the caller it names and the base path it serves an add-on under, and the location Home Assistant is configured with."
 readme = "README.md"
 edition.workspace = true
 rust-version.workspace = true
@@ -11,15 +11,40 @@ repository.workspace = true
 publish = ["wired-square"]
 
 [features]
+default = []
+# Home Assistant's configured location, over plain HTTP.
+location = ["dep:reqwest", "dep:rustls", "dep:serde_json", "dep:thiserror", "dep:wslib-secret"]
+# The same over https, on the app's crypto provider.
+tls = ["location", "reqwest/rustls-no-provider"]
 testing = []
 
 [dependencies]
 axum = { version = "0.8.7", default-features = false, features = ["tokio"] }
+reqwest = { version = "0.13.2", default-features = false, optional = true }
+# Only to ask whether the process has a crypto provider.
+rustls = { version = "0.23.27", default-features = false, features = ["std"], optional = true }
+serde_json = { version = "1.0.120", optional = true }
+thiserror = { version = "2.0.8", optional = true }
 wslib-http-error = { path = "../wslib-http-error", version = "0.2", registry = "wired-square" }
 wslib-http-scaffold = { path = "../wslib-http-scaffold", version = "0.2", registry = "wired-square" }
+wslib-secret = { path = "../wslib-secret", version = "0.1.1", registry = "wired-square", optional = true }
 
 [dev-dependencies]
-http-body-util = "0.1"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+http-body-util = "0.1.2"
+# gzip, as another crate in an app's graph may turn it on for this one.
+reqwest = { version = "0.13.2", default-features = false, features = ["gzip"] }
+rustls = { version = "0.23.27", default-features = false, features = ["ring", "std"] }
 serde_json = "1.0.120"
-tokio = { version = "1.53.3", features = ["macros", "rt"] }
+tokio = { version = "1.53.3", features = ["io-util", "macros", "net", "rt"] }
+tokio-rustls = { version = "0.26", default-features = false }
 tower = { version = "0.5.2", features = ["util"] }
+wslib-tls = { path = "../wslib-tls", version = "0.4", registry = "wired-square", features = ["testing"] }
+
+[[test]]
+name = "location"
+required-features = ["testing", "tls"]
+
+[[test]]
+name = "no_provider"
+required-features = ["location"]

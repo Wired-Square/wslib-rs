@@ -36,10 +36,10 @@ percent-encoding = { version = "2.3", optional = true }
 serde_json = { version = "1.0.120", optional = true }
 tokio = { version = "1.53.3", default-features = false, features = ["sync"], optional = true }
 tower = { version = "0.5.2", features = ["util"], optional = true }
-tower-http = { version = "0.6", features = ["fs", "compression-gzip", "catch-panic"], optional = true }
+tower-http = { version = "0.6.8", features = ["fs", "compression-gzip", "catch-panic"], optional = true }
 rust-embed = { version = "8.5", features = ["mime-guess"], optional = true }
 
 [dev-dependencies]
-http-body-util = "0.1"
+http-body-util = "0.1.2"
 tempfile = "3.10.1"
 tokio = { version = "1.53.3", features = ["macros", "rt"] }

@@ -4,6 +4,7 @@
 
 - `app-archive` signs and checks with aws-lc-rs, where it used ring, so
   building the tool on Unix builds aws-lc-sys.
+- `gates` takes rustls-openssl as an app's one rustls provider.
 
 ## 0.2.15
 

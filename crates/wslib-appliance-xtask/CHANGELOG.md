@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.17
+
+- Renders for wslib-appliance-store 0.3.1 and wslib-appliance-proxied 0.1.0,
+  wslib-appliance-server's new name. `gates` warns on a lock that still holds
+  wslib-appliance-server, at any version, and names the new crate.
+
 ## 0.2.16
 
 - `app-archive` signs and checks with aws-lc-rs, where it used ring, so

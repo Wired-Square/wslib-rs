@@ -1,6 +1,6 @@
 [package]
 name = "wslib-appliance"
-version = "0.5.0"
+version = "0.6.0"
 description = "The appliance family in one dependency: its wire types and bootstrap settings, and each other crate behind a feature."
 readme = "README.md"
 edition.workspace = true
@@ -15,20 +15,20 @@ ts = ["wslib-appliance-types/ts"]
 store = ["dep:wslib-appliance-store"]
 auth = ["store", "dep:wslib-appliance-auth"]
 core = ["auth", "dep:wslib-appliance-core"]
-server = ["core", "dep:wslib-appliance-server"]
+proxied = ["core", "dep:wslib-appliance-proxied"]
 https = ["core", "dep:wslib-appliance-https"]
 service = ["core", "dep:wslib-appliance-service"]
 backup = ["core", "dep:wslib-appliance-backup"]
 client = ["dep:wslib-appliance-client"]
 
 [dependencies]
-wslib-appliance-auth = { path = "../wslib-appliance-auth", version = "=0.4.0", registry = "wired-square", optional = true }
-wslib-appliance-core = { path = "../wslib-appliance-core", version = "=0.5.0", registry = "wired-square", optional = true }
-wslib-appliance-server = { path = "../wslib-appliance-server", version = "=0.5.0", registry = "wired-square", optional = true }
-wslib-appliance-https = { path = "../wslib-appliance-https", version = "=0.5.0", registry = "wired-square", optional = true }
-wslib-appliance-service = { path = "../wslib-appliance-service", version = "=0.5.0", registry = "wired-square", optional = true }
-wslib-appliance-backup = { path = "../wslib-appliance-backup", version = "=0.6.0", registry = "wired-square", optional = true }
+wslib-appliance-auth = { path = "../wslib-appliance-auth", version = "=0.4.1", registry = "wired-square", optional = true }
+wslib-appliance-core = { path = "../wslib-appliance-core", version = "=0.5.1", registry = "wired-square", optional = true }
+wslib-appliance-proxied = { path = "../wslib-appliance-proxied", version = "=0.1.0", registry = "wired-square", optional = true }
+wslib-appliance-https = { path = "../wslib-appliance-https", version = "=0.5.1", registry = "wired-square", optional = true }
+wslib-appliance-service = { path = "../wslib-appliance-service", version = "=0.5.1", registry = "wired-square", optional = true }
+wslib-appliance-backup = { path = "../wslib-appliance-backup", version = "=0.6.1", registry = "wired-square", optional = true }
 wslib-appliance-client = { path = "../wslib-appliance-client", version = "=0.1.2", registry = "wired-square", optional = true }
 wslib-appliance-config = { path = "../wslib-appliance-config", version = "=0.4.0", registry = "wired-square" }
-wslib-appliance-store = { path = "../wslib-appliance-store", version = "=0.3.0", registry = "wired-square", optional = true }
+wslib-appliance-store = { path = "../wslib-appliance-store", version = "=0.3.1", registry = "wired-square", optional = true }
 wslib-appliance-types = { path = "../wslib-appliance-types", version = "=0.2.0", registry = "wired-square" }

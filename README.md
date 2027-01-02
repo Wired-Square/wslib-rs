@@ -13,16 +13,18 @@ appliance chassis and every app beside it.
 | `wslib-appliance-config` | An appliance's bootstrap settings: flags, env and files       |
 | `wslib-appliance-core`   | The appliance chassis: roles, routes, state, control sockets  |
 | `wslib-appliance-https`  | The self-served backend: TLS, sign-in, its own accounts       |
-| `wslib-appliance-server` | The backend behind a console, on the app socket it proxies    |
+| `wslib-appliance-proxied` | The backend behind a console, on the app socket it proxies   |
+| `wslib-appliance-server` | Deprecated: the old name of `wslib-appliance-proxied`         |
 | `wslib-appliance-service` | The desktop backend, on control sockets and named pipes      |
 | `wslib-appliance-store`  | An appliance's tables, in one SQLite file its product shares  |
 | `wslib-appliance-types`  | An appliance's wire contract, shared by daemon and browser    |
 | `wslib-appliance-xtask`† | Packaging, CI gates, a stand-in console, signed app archives  |
-| `wslib-auth`             | Server-side sessions and their cookie, re-auth, attempts      |
+| `wslib-auth`             | Deprecated: the old name of `wslib-auth-session`              |
 | `wslib-auth-email`       | Single-use email links: magic-link sign-in, address checks    |
 | `wslib-auth-oidc`        | OIDC discovery, code-flow sign-in, ID tokens, a fake issuer   |
 | `wslib-auth-passkey`     | WebAuthn passkey ceremonies, none attestation, ES256/EdDSA    |
 | `wslib-auth-password`    | Argon2id password hashes, a dummy verify, rehash, policy      |
+| `wslib-auth-session`     | Server-side sessions and their cookie, re-auth, attempts      |
 | `wslib-auth-totp`        | TOTP keys, the otpauth URI, code and clock-skew checks        |
 | `wslib-backoff`          | Capped exponential backoff, reset on success                  |
 | `wslib-bits`             | Payload fields by bit and order, word swaps, hex and readings |

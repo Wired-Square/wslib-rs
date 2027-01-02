@@ -12,8 +12,8 @@ pub use wslib_appliance_config as config;
 pub use wslib_appliance_core as core;
 #[cfg(feature = "https")]
 pub use wslib_appliance_https as https;
-#[cfg(feature = "server")]
-pub use wslib_appliance_server as server;
+#[cfg(feature = "proxied")]
+pub use wslib_appliance_proxied as proxied;
 #[cfg(feature = "service")]
 pub use wslib_appliance_service as service;
 #[cfg(feature = "store")]

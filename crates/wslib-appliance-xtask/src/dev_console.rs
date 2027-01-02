@@ -213,7 +213,7 @@ mod tests {
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
-    use wslib_appliance_server::testing::Harness;
+    use wslib_appliance_proxied::testing::Harness;
 
     use super::*;
 

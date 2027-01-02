@@ -3,7 +3,7 @@
 # Everyday: workspace-wide cheap gates, then per-crate checks on crates changed
 # since their last release tag plus their reverse dependencies. --tag: every crate,
 # once per clean commit. A crate whose inputs already passed in this mode is
-# skipped; --no-cache reruns it. --postgres also runs the Postgres tests of wslib-auth,
+# skipped; --no-cache reruns it. --postgres also runs the Postgres tests of wslib-auth-session,
 # wslib-auth-email and wslib-db-postgres, TLS included, against a throwaway Docker container.
 #
 #   scripts/ci.sh [--tag] [--no-cache] [--dry-run] [--postgres]
@@ -190,12 +190,13 @@ for graph in "wslib-appliance-client" "wslib-appliance --no-default-features --f
     || die "cargo tree $graph pulls in axum, sqlx or rustls"
 done
 
+# wslib-appliance-server is only wslib-appliance-proxied's old name, so the facade leaves it out.
 step "The appliance facade pins each library member at its version"
 jq -e '(.packages
   | map(select(all(.targets[].kind[]; IN("bin", "test", "bench", "example", "custom-build")) | not))
   | map({key: .name, value: .version}) | from_entries) as $version
   | .packages[] | select(.name == "wslib-appliance") | .dependencies as $pins
-  | $version | keys | map(select(startswith("wslib-appliance-")))
+  | $version | keys | map(select(startswith("wslib-appliance-") and . != "wslib-appliance-server"))
   | all(. as $member | any($pins[]; .name == $member and .req == "=" + $version[$member]))' \
   <<<"$metadata" >/dev/null || die "wslib-appliance does not pin every member at its version"
 
@@ -484,7 +485,7 @@ while read -r crate key <&3; do
 done 3<<<"$pending"
 
 if $postgres; then
-  step "wslib-auth, wslib-auth-email and wslib-db-postgres against PostgreSQL"
+  step "wslib-auth-session, wslib-auth-email and wslib-db-postgres against PostgreSQL"
   postgres_container=wslib-ci-postgres-$$
   password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   # TLS on with the image's self-signed snakeoil certificate.
@@ -499,7 +500,7 @@ if $postgres; then
   port=$(docker port "$postgres_container" 5432/tcp | sed -n '1s/.*://p')
   export WSLIB_TEST_POSTGRES_URL="postgres://postgres:$password@127.0.0.1:$port/postgres"
   export WSLIB_TEST_POSTGRES_TLS_URL=$WSLIB_TEST_POSTGRES_URL
-  for crate in wslib-auth wslib-auth-email; do
+  for crate in wslib-auth-session wslib-auth-email; do
     cargo test -p "$crate" --features postgres --locked
   done
   cargo test -p wslib-db-postgres --locked

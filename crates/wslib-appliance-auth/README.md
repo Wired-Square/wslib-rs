@@ -42,8 +42,8 @@ returns, with its cause behind `source()`.
 - **Passkeys** through `wslib-auth-passkey`'s ceremonies, kept in the store,
   with a counter that did not move refused as a possible clone.
 - **Pending sign-ins**, in memory for five minutes, a few per account.
-- **Sessions**: `wslib-auth`'s rows in the store's `SESSIONS_TABLE`. Each
-  request re-reads the account, and a session is refused once its account is
+- **Sessions**: `wslib-auth-session`'s rows in the store's `SESSIONS_TABLE`.
+  Each request re-reads the account, and a session is refused once its account is
   deleted or disabled, or if it was proved before the account's sessions were
   ended. `bind` mints a second secret beside the cookie, for the page to send
   as a header, and `resolve_bound` then refuses the session without one of

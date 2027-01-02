@@ -23,7 +23,7 @@ use crate::{ScheduleEvent, Sections};
 /// The routes are a [`LocalMount`], which an appliance cannot mount:
 ///
 /// ```compile_fail
-/// # fn on(server: wslib_appliance_server::Server, backups: wslib_appliance_backup::LocalBackups<()>) {
+/// # fn on(server: wslib_appliance_proxied::Server, backups: wslib_appliance_backup::LocalBackups<()>) {
 /// server.api(backups.routes());
 /// # }
 /// ```
@@ -82,7 +82,7 @@ mod tests {
         ServeError,
     };
     use wslib_appliance_core::{Logs, logs};
-    use wslib_appliance_server::testing::{Req, body_json, body_text};
+    use wslib_appliance_proxied::testing::{Req, body_json, body_text};
     use wslib_appliance_store::Store;
     use wslib_appliance_types::{Branding, Role, TrustedCa};
 

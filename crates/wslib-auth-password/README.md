@@ -53,5 +53,5 @@ argon2 is slow in a debug build. A consumer whose tests hash a lot can set
 
 ## What isn't
 
-Storage, sessions and attempt limits: see `wslib-auth`. Peppers, and
+Storage, sessions and attempt limits: see `wslib-auth-session`. Peppers, and
 algorithms other than Argon2id.

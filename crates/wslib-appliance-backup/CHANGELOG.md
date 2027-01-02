@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1
+
+- On wslib-appliance-core 0.5.1.
+
 ## 0.6.0
 
 - On wslib-appliance-core 0.5.0. The crate logs nothing. A stored schedule or

@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use axum::http::StatusCode;
 use chrono::DateTime;
 use serde_json::json;
-use wslib_appliance_server::testing::{Harness, Req, body_json, body_text};
+use wslib_appliance_proxied::testing::{Harness, Req, body_json, body_text};
 use wslib_appliance_store::Store;
 use wslib_appliance_store::sqlx::{Sqlite, Transaction};
 use wslib_appliance_types::backup::{Chosen, SectionItem};
@@ -597,7 +597,7 @@ async fn a_panic_in_the_products_restore_rolls_back_and_frees_the_turn() {
 fn asserted(role: Role, at: Option<DateTime<Utc>>) -> ConsoleIdentity {
     ConsoleIdentity {
         reauthenticated_at: at,
-        ..wslib_appliance_server::testing::console("admin", role)
+        ..wslib_appliance_proxied::testing::console("admin", role)
     }
 }
 

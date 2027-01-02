@@ -1,7 +1,7 @@
 //! The HTTP surface of a product that serves its own browser, with no console
 //! in front: a TLS listener, a plain-HTTP redirect beside it, the control
 //! socket, sessions, sign-in, your own password and the first account. A
-//! product behind a console takes `wslib-appliance-server` instead, from the
+//! product behind a console takes `wslib-appliance-proxied` instead, from the
 //! same [`Mount`]s. Most of it is `wslib-appliance-core`'s, re-exported here.
 //!
 //! Nothing here logs. `log_told` below is the app's own: paste it from

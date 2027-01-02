@@ -13,8 +13,8 @@ scripts, a systemd unit and a Dockerfile, as templates.
 cargo install wslib-appliance-xtask --registry wired-square --locked
 ```
 
-It renders for `wslib-appliance-config` 0.4.0, `wslib-appliance-store` 0.3.0
-and `wslib-appliance-server` 0.5.0: the `/usr/share/<name>` layout, the
+It renders for `wslib-appliance-config` 0.4.0, `wslib-appliance-store` 0.3.1
+and `wslib-appliance-proxied` 0.1.0: the `/usr/share/<name>` layout, the
 `config.toml` keys and the store's directory are theirs.
 
 ## Verbs
@@ -117,7 +117,8 @@ The default run compiles nothing and takes seconds:
 - **lock**: every `wslib-appliance*` crate in `Cargo.lock` comes from a
   registry, not git or a path, so a tag can be rebuilt; and not crates.io,
   where a family crate is not ours. One locked at a version
-  other than the one this tool renders for is a warning naming both.
+  other than the one this tool renders for is a warning naming both, and so
+  is `wslib-appliance-server`, the old name of `wslib-appliance-proxied`.
 - **rustls provider**: exactly one of `ring`, `aws-lc-rs` and
   `rustls-openssl` in the normal dependency graph on any target (`cargo tree`, which resolves without
   compiling), or a process default cannot be chosen. Skipped with no rustls.

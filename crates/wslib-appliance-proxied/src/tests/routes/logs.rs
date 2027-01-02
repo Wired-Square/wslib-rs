@@ -8,7 +8,7 @@ use crate::testing::{Harness, body_json, captured};
 use crate::tests::admin;
 
 async fn capturing() -> Harness {
-    let builder = Harness::builder().logs(&["wslib_appliance_server"]);
+    let builder = Harness::builder().logs(&["wslib_appliance_proxied"]);
     builder.build().await
 }
 
@@ -18,7 +18,7 @@ async fn an_audit_event_of_a_named_crates_route_is_a_row_and_a_line_on_the_scree
         async || tracing::warn!(name: "audit", actor = "admin", "refused to open the door"),
     );
     let app = Harness::builder()
-        .logs(&["wslib_appliance_server"])
+        .logs(&["wslib_appliance_proxied"])
         .api(axum::Router::new().route("/doors", doors))
         .build()
         .await;

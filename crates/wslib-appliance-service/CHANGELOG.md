@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- On wslib-appliance-core 0.5.1.
+
 ## 0.5.0
 
 - **Breaking:** on wslib-appliance-core 0.5.0. `audit!(warn: ..)` writes a

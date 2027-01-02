@@ -31,7 +31,7 @@ use wslib_appliance_types::totp::{
     ClockSkew, FactorProof, RecoveryCodes, TotpConfirm, TotpEnrolment, TotpView,
 };
 use wslib_appliance_types::{Availability, User};
-use wslib_auth::{Proof, SessionCookie, SessionToken};
+use wslib_auth_session::{Proof, SessionCookie, SessionToken};
 use wslib_secret::Secret;
 
 use crate::audit::Actor;

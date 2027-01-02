@@ -1,5 +1,5 @@
 //! An assembled appliance with a route behind every rung and behind [`Unclaimed`],
-//! for this crate's own tests: `wslib-appliance-server`'s harness would link a second
+//! for this crate's own tests: `wslib-appliance-proxied`'s harness would link a second
 //! copy of this crate.
 
 use std::convert::identity;

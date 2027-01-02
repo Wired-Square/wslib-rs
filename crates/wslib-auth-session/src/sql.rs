@@ -91,12 +91,12 @@ impl<DB: Database, U> SqlSessionStore<DB, U> {
 /// [`TableName::new`] in a const refuses an invalid literal at compile time:
 ///
 /// ```
-/// # use wslib_auth::TableName;
+/// # use wslib_auth_session::TableName;
 /// const SESSIONS: TableName = TableName::new("app_sessions");
 /// ```
 ///
 /// ```compile_fail
-/// # use wslib_auth::TableName;
+/// # use wslib_auth_session::TableName;
 /// const SESSIONS: TableName = TableName::new("app sessions");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]

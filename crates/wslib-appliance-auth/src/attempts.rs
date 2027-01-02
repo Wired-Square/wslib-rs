@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use wslib_auth::{Attempt, Attempts};
+use wslib_auth_session::{Attempt, Attempts};
 
 use crate::AuthError;
 

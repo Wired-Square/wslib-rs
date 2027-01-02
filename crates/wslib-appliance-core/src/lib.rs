@@ -1,4 +1,4 @@
-//! The appliance's router, authority and workers, beneath `wslib-appliance-server`
+//! The appliance's router, authority and workers, beneath `wslib-appliance-proxied`
 //! (behind a console or an ingress proxy), `wslib-appliance-https` (its own TLS
 //! listener with sessions) and `wslib-appliance-service` (a desktop service).
 
@@ -76,7 +76,7 @@ pub use reauth::{Proved, REAUTHENTICATION_WINDOW, reauthenticate};
 pub use retention::{Clock, SweepEvent, spawn_sweeper};
 pub use routes::clean_name;
 pub use state::ApplianceState;
-pub use wslib_auth::Proof;
+pub use wslib_auth_session::Proof;
 pub use wslib_host::hostname;
 pub use wslib_tasks::{Panicked, Reconciled, TaskTable};
 

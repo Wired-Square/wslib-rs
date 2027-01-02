@@ -1,4 +1,4 @@
-//! The half of `wslib-appliance-server`'s harness that needs no appliance: a request
+//! The half of `wslib-appliance-proxied`'s harness that needs no appliance: a request
 //! through a router, its body read back, a peer to dial, and a second factor
 //! to sign in with.
 //!

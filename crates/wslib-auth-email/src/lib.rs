@@ -19,5 +19,5 @@ pub use sql::SqlEmailProofStore;
 #[cfg(feature = "sqlite")]
 pub use sql::SqliteEmailProofStore;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
-pub use wslib_auth::{InvalidTableName, TableName};
+pub use wslib_auth_session::{InvalidTableName, TableName};
 pub use wslib_secret::{Secret, TokenHash};

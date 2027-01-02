@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.7
+
+- Deprecated: the crate is now wslib-auth-session, on the same registry. This
+  release re-exports wslib-auth-session 0.1, so the types are the same under
+  either name, and the compiler warns where one is used. It can't warn for
+  `SessionStore`, `BoundSecretStore`, `SessionError`, `SameSite` or
+  `InvalidTableName`.
+
 ## 0.1.6
 
 - `SessionError`'s message no longer repeats its cause, which comes through

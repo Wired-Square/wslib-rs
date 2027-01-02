@@ -340,7 +340,10 @@ async fn proving_again_marks_the_hosts_session_and_proving_nothing_does_not() {
 /// that was answered by now.
 fn begun_in_the_request(proofs: &Proofs, since: chrono::DateTime<chrono::Utc>) {
     let last = proofs.lock().unwrap().last().expect("a proof").at();
-    assert!(since <= last && last <= wslib_auth::now(), "{since} {last}");
+    assert!(
+        since <= last && last <= wslib_auth_session::now(),
+        "{since} {last}"
+    );
 }
 
 #[tokio::test]
@@ -351,12 +354,12 @@ async fn every_step_that_ends_in_a_session_or_a_mark_carries_a_proof_of_its_own(
     let id = account(&probe, "member").await;
     let sign_in = json!({ "username": "member", "password": PASSWORD });
 
-    let since = wslib_auth::now();
+    let since = wslib_auth_session::now();
     let signed = post_json(&probe, "/api/session", None, sign_in.clone()).await;
     assert_eq!(signed.status(), StatusCode::OK);
     begun_in_the_request(&sessions.issued, since);
 
-    let since = wslib_auth::now();
+    let since = wslib_auth_session::now();
     let proof = json!({ "password": PASSWORD });
     let proved = post_json(&probe, "/api/session/reauthenticate", Some(&id), proof).await;
     assert_eq!(proved.status(), StatusCode::NO_CONTENT);
@@ -379,7 +382,7 @@ async fn every_step_that_ends_in_a_session_or_a_mark_carries_a_proof_of_its_own(
         &serde_json::from_value(body_json(options).await).unwrap(),
         &origin,
     );
-    let since = wslib_auth::now();
+    let since = wslib_auth_session::now();
     let assertion = serde_json::to_value(assertion).unwrap();
     let signed = post_json(&probe, "/api/session/passkey", None, assertion).await;
     assert_eq!(signed.status(), StatusCode::OK);
@@ -397,7 +400,7 @@ async fn every_step_that_ends_in_a_session_or_a_mark_carries_a_proof_of_its_own(
         .to_string();
     let code = code_at(&secret, SystemTime::now());
     let confirm = json!({ "pending": pending, "code": code, "browser_time": millis() });
-    let since = wslib_auth::now();
+    let since = wslib_auth_session::now();
     let enrolled = post_json(&probe, "/api/session/enrolment/confirm", None, confirm).await;
     assert_eq!(enrolled.status(), StatusCode::OK);
     begun_in_the_request(&sessions.issued, since);
@@ -407,7 +410,7 @@ async fn every_step_that_ends_in_a_session_or_a_mark_carries_a_proof_of_its_own(
     let pending = body_json(waiting).await["pending"].clone();
     let code = code_at(&secret, SystemTime::now() + Duration::from_secs(30));
     let step = json!({ "pending": pending, "code": code, "browser_time": millis() });
-    let since = wslib_auth::now();
+    let since = wslib_auth_session::now();
     let signed = post_json(&probe, "/api/session/code", None, step).await;
     assert_eq!(signed.status(), StatusCode::OK);
     begun_in_the_request(&sessions.issued, since);
@@ -765,7 +768,7 @@ fn code_at(secret: &str, at: SystemTime) -> String {
 mod platform_sessions {
     use axum::http::request::Parts;
     use wslib_appliance_auth::Sessions;
-    use wslib_auth::SessionCookie;
+    use wslib_auth_session::SessionCookie;
 
     use super::*;
     use crate::backend::{Callers, LogsRung};
@@ -816,7 +819,7 @@ mod platform_sessions {
     async fn stamp(Viewer(who): Viewer) -> String {
         match who {
             Identity::Resolved(principal) => {
-                wslib_auth::stamp(principal.reauthenticated_at.unwrap())
+                wslib_auth_session::stamp(principal.reauthenticated_at.unwrap())
             }
             other => panic!("{other:?}"),
         }
@@ -828,7 +831,7 @@ mod platform_sessions {
             .send()
             .await;
         assert_eq!(response.status(), StatusCode::OK);
-        wslib_auth::parse_stamp(&body_text(response).await).expect("a stamp")
+        wslib_auth_session::parse_stamp(&body_text(response).await).expect("a stamp")
     }
 
     #[tokio::test]
@@ -854,7 +857,7 @@ mod platform_sessions {
         let cookie = format!("console_session={}", token.expose());
         assert_eq!(stamp_of(&probe, &cookie).await, signed_in.at());
 
-        let since = wslib_auth::now();
+        let since = wslib_auth_session::now();
         let proved = request(&probe, "POST", "/api/session/reauthenticate", None)
             .header("cookie", &cookie)
             .json(json!({ "password": PASSWORD }))
@@ -863,7 +866,7 @@ mod platform_sessions {
         assert_eq!(proved.status(), StatusCode::NO_CONTENT);
         let stamped = stamp_of(&probe, &cookie).await;
         assert!(
-            since <= stamped && stamped <= wslib_auth::now(),
+            since <= stamped && stamped <= wslib_auth_session::now(),
             "{since} {stamped}"
         );
     }

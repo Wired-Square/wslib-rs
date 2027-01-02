@@ -73,7 +73,7 @@ async fn a_genuine_session_cookie_is_refused_by_every_rung_where_nobody_signs_in
     .await
     .expect("the backend builds")
     .https;
-    let console = wslib_appliance_server::testing::Harness::builder()
+    let console = wslib_appliance_proxied::testing::Harness::builder()
         .store(store)
         .api(rungs())
         .build()

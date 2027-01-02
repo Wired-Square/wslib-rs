@@ -14,9 +14,11 @@ use serde::Deserialize;
 /// The family crates whose layout and keys the rendered files assume.
 pub const RENDERS_FOR: [(&str, &str); 3] = [
     ("wslib-appliance-config", "0.4.0"),
-    ("wslib-appliance-store", "0.3.0"),
-    ("wslib-appliance-server", "0.5.0"),
+    ("wslib-appliance-store", "0.3.1"),
+    ("wslib-appliance-proxied", "0.1.0"),
 ];
+
+const RENAMED: (&str, &str) = ("wslib-appliance-server", "wslib-appliance-proxied");
 
 const FORBIDDEN_NAMES: &str = "scripts/forbidden-names.txt";
 
@@ -228,7 +230,8 @@ struct Locked {
 }
 
 /// Every family crate in `text`, a `Cargo.lock`, comes from a registry other
-/// than crates.io, and one this tool renders for at another version is a warning.
+/// than crates.io, and one this tool renders for at another version, or under its
+/// old name, is a warning.
 pub fn lock(text: &str) -> Verdict {
     let lock: Lock = match toml::from_str(text) {
         Ok(lock) => lock,
@@ -254,6 +257,12 @@ pub fn lock(text: &str) -> Verdict {
     let warnings = family
         .iter()
         .filter_map(|p| {
+            if p.name == RENAMED.0 {
+                return Some(format!(
+                    "{} is locked at {}; it is now {}, which this tool renders for",
+                    p.name, p.version, RENAMED.1
+                ));
+            }
             RENDERS_FOR
                 .iter()
                 .find(|(name, version)| *name == p.name && *version != p.version)
@@ -523,10 +532,10 @@ mod tests {
             ["wslib-appliance-store 0.1.1 from git+https://example.com/family#abc"]
         );
 
-        let path = lock_of(&[locked("wslib-appliance-server", "0.1.0", None)]);
+        let path = lock_of(&[locked("wslib-appliance-proxied", "0.1.0", None)]);
         assert_eq!(
             hits(lock(&path).outcome),
-            ["wslib-appliance-server 0.1.0 by path"]
+            ["wslib-appliance-proxied 0.1.0 by path"]
         );
     }
 
@@ -551,6 +560,21 @@ mod tests {
         assert_eq!(
             verdict.warnings,
             ["wslib-appliance-config is locked at 0.1.0; this tool renders for 0.4.0"]
+        );
+    }
+
+    #[test]
+    fn a_family_crate_under_its_old_name_warns_naming_the_new_one_and_passes() {
+        let verdict = lock(&lock_of(&[
+            locked("wslib-appliance-proxied", "0.1.0", Some(REGISTRY)),
+            locked("wslib-appliance-server", "0.5.1", Some(REGISTRY)),
+        ]));
+        assert_eq!(verdict.outcome, Outcome::Passed);
+        assert_eq!(
+            verdict.warnings,
+            [
+                "wslib-appliance-server is locked at 0.5.1; it is now wslib-appliance-proxied, which this tool renders for"
+            ]
         );
     }
 

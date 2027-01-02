@@ -8360,7 +8360,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "wslib-appliance-auth",
  "wslib-appliance-backup",
@@ -8368,7 +8368,7 @@ dependencies = [
  "wslib-appliance-config",
  "wslib-appliance-core",
  "wslib-appliance-https",
- "wslib-appliance-server",
+ "wslib-appliance-proxied",
  "wslib-appliance-service",
  "wslib-appliance-store",
  "wslib-appliance-types",
@@ -8376,7 +8376,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-auth"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -8388,9 +8388,9 @@ dependencies = [
  "tokio",
  "wslib-appliance-store",
  "wslib-appliance-types",
- "wslib-auth",
  "wslib-auth-passkey",
  "wslib-auth-password",
+ "wslib-auth-session",
  "wslib-auth-totp",
  "wslib-db-sqlite",
  "wslib-secret",
@@ -8398,7 +8398,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-backup"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "argon2",
  "axum",
@@ -8417,7 +8417,7 @@ dependencies = [
  "wslib-appliance-auth",
  "wslib-appliance-core",
  "wslib-appliance-https",
- "wslib-appliance-server",
+ "wslib-appliance-proxied",
  "wslib-appliance-store",
  "wslib-appliance-types",
  "wslib-auth-totp",
@@ -8451,7 +8451,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "axum",
  "axum-server",
@@ -8482,8 +8482,8 @@ dependencies = [
  "wslib-appliance-config",
  "wslib-appliance-store",
  "wslib-appliance-types",
- "wslib-auth",
  "wslib-auth-passkey",
+ "wslib-auth-session",
  "wslib-auth-totp",
  "wslib-crypto",
  "wslib-crypto-x509",
@@ -8503,7 +8503,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-https"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "axum",
  "chrono",
@@ -8518,10 +8518,9 @@ dependencies = [
  "wslib-appliance-auth",
  "wslib-appliance-config",
  "wslib-appliance-core",
- "wslib-appliance-server",
+ "wslib-appliance-proxied",
  "wslib-appliance-store",
  "wslib-appliance-types",
- "wslib-auth",
  "wslib-auth-totp",
  "wslib-error",
  "wslib-http-server",
@@ -8531,8 +8530,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "wslib-appliance-server"
-version = "0.5.0"
+name = "wslib-appliance-proxied"
+version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
@@ -8555,8 +8554,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wslib-appliance-server"
+version = "0.5.1"
+dependencies = [
+ "wslib-appliance-proxied",
+]
+
+[[package]]
 name = "wslib-appliance-service"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "axum",
  "libc",
@@ -8577,7 +8583,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-store"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "chrono",
  "serde",
@@ -8588,7 +8594,7 @@ dependencies = [
  "tokio",
  "uuid",
  "wslib-appliance-types",
- "wslib-auth",
+ "wslib-auth-session",
  "wslib-db-sqlite",
  "wslib-secret",
 ]
@@ -8611,7 +8617,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-appliance-xtask"
-version = "0.2.16"
+version = "0.2.17"
 dependencies = [
  "chrono",
  "clap",
@@ -8633,7 +8639,7 @@ dependencies = [
  "tokio",
  "toml 1.1.8+spec-1.1.0",
  "wslib-appliance-config",
- "wslib-appliance-server",
+ "wslib-appliance-proxied",
  "wslib-appliance-types",
  "wslib-build-id",
  "wslib-crypto",
@@ -8645,27 +8651,21 @@ dependencies = [
 
 [[package]]
 name = "wslib-auth"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
- "base64 0.23.1",
  "chrono",
- "getrandom 0.3.4",
- "http",
- "sha2 0.10.9",
- "sqlx",
- "subtle",
- "tokio",
+ "wslib-auth-session",
 ]
 
 [[package]]
 name = "wslib-auth-email"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "getrandom 0.4.3",
  "sqlx",
  "tokio",
- "wslib-auth",
+ "wslib-auth-session",
  "wslib-secret",
 ]
 
@@ -8701,6 +8701,20 @@ name = "wslib-auth-password"
 version = "0.2.0"
 dependencies = [
  "argon2",
+ "tokio",
+]
+
+[[package]]
+name = "wslib-auth-session"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "getrandom 0.3.4",
+ "http",
+ "sha2 0.10.9",
+ "sqlx",
+ "subtle",
  "tokio",
 ]
 

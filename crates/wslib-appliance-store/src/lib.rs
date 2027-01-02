@@ -28,7 +28,7 @@ use chrono::{DateTime, Utc};
 use sqlx::migrate::MigrateError;
 use sqlx::sqlite::SqlitePool;
 use sqlx::{Sqlite, Transaction};
-use wslib_auth::{SqliteSessionStore, TableName};
+use wslib_auth_session::{SqliteSessionStore, TableName};
 use wslib_db_sqlite::{Database, Settings};
 
 /// The account a guarded write names, unless it is a host admin's and the store

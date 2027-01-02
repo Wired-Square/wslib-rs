@@ -53,11 +53,12 @@ match proofs.consume(&Secret::new(query_token), "sign-in").await {
   returned as given**; normalising it is the caller's.
 - **`SqliteEmailProofStore`** and **`PgEmailProofStore`**, features `sqlite`
   and `postgres` (sqlx 0.8, no TLS), in a table named by a `TableName`,
-  `wslib-auth`'s, re-exported here: `TableName::new` in a const refuses a bad
-  literal at compile time, and `TableName::parse` takes a name known at run
-  time. Times are stored as `wslib_auth::stamp`s, fixed-width RFC 3339 text
-  that sorts in time order, as its session stores keep them. A row that won't decode
-  fails with `ColumnDecode` naming `table.column`.
+  `wslib-auth-session`'s, re-exported here: `TableName::new` in a const
+  refuses a bad literal at compile time, and `TableName::parse` takes a name
+  known at run time. Times are stored as `wslib_auth_session::stamp`s,
+  fixed-width RFC 3339 text that sorts in time order, as its session stores
+  keep them. A row that won't decode fails with `ColumnDecode` naming
+  `table.column`.
 - **`EmailProofStore`**: an async trait (native `impl Future + Send`), for a
   store of your own. The store methods take the time, so tests need no
   sleeping.
@@ -117,6 +118,6 @@ is housekeeping. Expired links are purged only on `issue`, so call
 ## What isn't
 
 Sending the mail, normalising the address, and rate limiting: the caller's.
-Limit issues per address and per client with `wslib_auth::Attempts` before
-`issue`, and consumes per client before `consume`. Sessions are
-`wslib-auth`'s.
+Limit issues per address and per client with `wslib_auth_session::Attempts`
+before `issue`, and consumes per client before `consume`. Sessions are
+`wslib-auth-session`'s.

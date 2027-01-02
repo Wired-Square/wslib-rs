@@ -1,5 +1,5 @@
 use chrono::TimeDelta;
-use wslib_auth::now;
+use wslib_auth_session::now;
 use wslib_secret::Encoding;
 
 use super::*;

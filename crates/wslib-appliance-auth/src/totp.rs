@@ -18,7 +18,7 @@ use std::time::SystemTime;
 use wslib_appliance_store::Store;
 use wslib_appliance_types::User;
 use wslib_appliance_types::totp::{RecoveryCodes, TotpEnrolment};
-use wslib_auth::Attempt;
+use wslib_auth_session::Attempt;
 use wslib_auth_totp::{Key, check_clocks};
 use wslib_secret::Secret;
 

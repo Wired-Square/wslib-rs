@@ -263,9 +263,20 @@ targets belong to the product. `FILE_DATA` is `offset(u32)` and at most
 len(u16) data`; `BOARD_DEF_DOWNLOAD` asks `offset(u32) max_len(u16)` and is
 answered in the upload's shape.
 
-**CAN ids.** Over CAN, an id is bit 28 set for host-to-device, the device id
-in bits 8–27 and a slot in bits 0–7; ISO-TP uses slot `0x40` towards the
-device and `0x41` back.
+**CAN ids and discovery.** Over CAN, an id is bit 28 set for host-to-device,
+the device id in bits 8–27 and a slot in bits 0–7; ISO-TP uses slot `0x40`
+towards the device and `0x41` back. Device field `0x0FFFFF00` (`0x0FFFFF`) is
+reserved for broadcast; unicast device ids run from `0` to `0x0FFFFE`.
+
+Discovery uses classic 29-bit extended non-FD non-RTR frames on slot `0x42`,
+outside ISO-TP. A host probes with `0x1FFFFF42` (`DLC = 0`); each device
+replies on `0x0<device>42` with two bytes, `protocol_version(u8)` and
+`flags(u8)` where bit 0 (`BOOT`) is set on an unsolicited boot or resume
+announcement and clear on a probe reply. A host matches replies with extended
+filter `(0x00000042, 0x100000FF)`, rejects the broadcast device field and
+payloads under 2 bytes, ignores trailing bytes and unknown flag bits, and
+follows up matching protocol-version replies with `CAPABILITIES_REQ` over
+unicast ISO-TP (`0x40`/`0x41`).
 
 **BLE.** A device advertises six bytes of manufacturer data under company
 `0xFFFF`: `schema(u8) capabilities(u16) hw_rev(u8) fw_major(u8) fw_minor(u8)`.

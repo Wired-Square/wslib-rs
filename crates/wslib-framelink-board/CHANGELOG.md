@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+
+- On wslib-framelink-protocol 0.4, where CAN device id `0x0FFFFF` is reserved
+  for broadcast.
+
 ## 0.4.1
 
 - `mcu-flash` takes wslib-mcu-flash 0.1 to 0.6; `UsbAccess` is the same in

@@ -2,7 +2,7 @@ use std::{fmt, net::SocketAddr, str::FromStr};
 
 use wslib_can_adapter::{BusParseError, CanBus, DEVICE_SEPARATOR};
 use wslib_framelink_protocol::can_id::{
-    DEVICE_ID_MAX, DeviceId as CanDeviceId, DeviceIdError as CanDeviceIdError,
+    DEVICE_ID_BROADCAST, DEVICE_ID_MAX, DeviceId as CanDeviceId, DeviceIdError as CanDeviceIdError,
 };
 
 const CAN_PREFIX: &str = "can:";
@@ -47,11 +47,14 @@ pub enum PeerParseError {
     DeviceId(String),
     #[error("device id {0} is over FrameLink's largest, {DEVICE_ID_MAX:X}")]
     DeviceIdTooLarge(String),
+    #[error("device id {0} is reserved for broadcast ({DEVICE_ID_BROADCAST:X})")]
+    BroadcastDeviceId(String),
 }
 
 fn device(text: &str) -> Result<CanDeviceId, PeerParseError> {
     text.parse().map_err(|why| match why {
         CanDeviceIdError::TooLarge => PeerParseError::DeviceIdTooLarge(text.to_owned()),
+        CanDeviceIdError::Broadcast => PeerParseError::BroadcastDeviceId(text.to_owned()),
         _ => PeerParseError::DeviceId(text.to_owned()),
     })
 }
@@ -113,7 +116,7 @@ mod tests {
             "[fe80::1%2]:120",
             "can:slcan=ttyACM0@028F08",
             "can:slcan=by-id:usb-Wired_Square-if00@000000",
-            "can:can0@0FFFFF",
+            "can:can0@0FFFFE",
             "can:gsusb@000001",
             "can:pcan=ABC123@00ABCD",
             "can:gvret=[::1]:23@028F08",
@@ -218,7 +221,7 @@ mod tests {
 
     #[test]
     fn a_device_id_over_the_largest_is_refused() {
-        let over = DEVICE_ID_MAX + 1;
+        let over = DEVICE_ID_BROADCAST + 1;
         for id in [format!("{over:X}"), "FFFFFFFF".into(), "123456789".into()] {
             let refused = refusal(&format!("can:can0@{id}"));
             assert_eq!(refused, PeerParseError::DeviceIdTooLarge(id.clone()));
@@ -228,6 +231,19 @@ mod tests {
                     .contains(&format!("{:X}", DEVICE_ID_MAX))
             );
         }
-        assert_eq!(peer("can:can0@FFFFF").to_string(), "can:can0@0FFFFF");
+        assert_eq!(peer("can:can0@FFFFE").to_string(), "can:can0@0FFFFE");
+    }
+
+    #[test]
+    fn the_broadcast_device_id_is_refused() {
+        for id in ["FFFFF", "0FFFFF", "0xFFFFF"] {
+            let refused = refusal(&format!("can:can0@{id}"));
+            assert_eq!(refused, PeerParseError::BroadcastDeviceId(id.into()));
+            assert!(
+                refused
+                    .to_string()
+                    .contains(&format!("{:X}", DEVICE_ID_BROADCAST))
+            );
+        }
     }
 }

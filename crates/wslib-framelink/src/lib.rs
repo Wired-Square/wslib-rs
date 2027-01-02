@@ -5,6 +5,8 @@
 //! it opens their SMP sessions and updates their firmware.
 
 pub mod board;
+#[cfg(feature = "can")]
+mod can_discovery;
 mod capability;
 mod client;
 mod device;
@@ -23,6 +25,11 @@ pub mod registry;
 #[cfg(all(feature = "ble", feature = "discovery"))]
 mod runtime;
 
+#[cfg(feature = "can")]
+pub use can_discovery::{
+    CanCapabilities, CanDiscoveredDevice, CanDiscovery, CanDiscoveryEvent, discover_can,
+    discover_can_on,
+};
 pub use capability::{Capability, CapabilityIter, CapabilitySet};
 pub use client::FramingStats;
 #[cfg(feature = "can")]

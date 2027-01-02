@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+- **Breaking:** `0x0FFFFF` (`CAN_DEVICE_BROADCAST = 0x0FFF_FF00`,
+  `DEVICE_ID_BROADCAST = 0x0F_FFFF`) is reserved for CAN broadcast.
+  `DEVICE_ID_MAX` is now `0x0F_FFFE`, and `DeviceId::new`, `parse_device_id`
+  and `DeviceId::from_can_id` refuse `0x0F_FFFF` with `DeviceIdError::Broadcast`.
+- CAN discovery wire constants and helpers in `can_id`: `SLOT_DISCOVER`
+  (`0x42`), `DISCOVER_REPLY_LEN` (`2`), `DISCOVER_FLAG_BOOT` (`1`),
+  `can_device_id_is_broadcast`, `discover_probe_id` (`0x1FFF_FF42`),
+  `discover_reply_filter` (`(0x0000_0042, 0x1000_00FF)`),
+  `matches_discover_reply`, `DeviceId::from_can_id`, `DeviceId::in_place`,
+  `DeviceId::discover_reply_id`, and `DiscoverReply`.
+
 ## 0.3.0
 
 - Protocol version 5: `PROTOCOL_VERSION` is 5, and a frame of any other

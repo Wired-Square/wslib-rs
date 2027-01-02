@@ -40,7 +40,7 @@ const VERSION_MASK: u64 = u8::MAX as u64;
 const COUNT_SHIFT: u32 = u8::BITS;
 const ONE_FRAME: u64 = 1 << COUNT_SHIFT;
 #[cfg(feature = "can")]
-const ADAPTER_CHANNEL: u8 = 0;
+pub(crate) const ADAPTER_CHANNEL: u8 = 0;
 
 /// Frames the link dropped in either direction since the session opened.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

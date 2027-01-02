@@ -1,7 +1,7 @@
 use std::mem;
 
 use wslib_framelink_protocol::{
-    can_id::{DEVICE_ID_SHIFT, can_device_id, can_host, can_slot},
+    can_id::{DeviceId, can_host, can_slot},
     types::{ASPECT_DEFAULT, ASPECT_INTEGRITY, ASPECT_REFERENCE, QTY_COUNT, QTY_TEMPERATURE},
 };
 
@@ -99,7 +99,9 @@ const FIELDS: [Field; 6] = [
 ];
 
 pub(crate) fn device_of(frame: &RawFrame) -> Option<u32> {
-    (frame.extended && !can_host(frame.id)).then(|| can_device_id(frame.id) >> DEVICE_ID_SHIFT)
+    (frame.extended && !can_host(frame.id))
+        .then(|| DeviceId::from_can_id(frame.id).ok().map(DeviceId::get))
+        .flatten()
 }
 
 pub fn signals() -> Vec<SignalKey> {

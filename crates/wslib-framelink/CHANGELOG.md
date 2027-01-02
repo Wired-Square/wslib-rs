@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.1
+
+- On wslib-ble-pairing 0.1, wslib-ble's new name. `Error::Pairing` holds the
+  same `PairError` as wslib-ble 0.1.1; in a build with wslib-ble 0.1.0 it is
+  a different type.
+
 ## 0.9.0
 
 - Logs nothing, and no longer depends on `tracing`.

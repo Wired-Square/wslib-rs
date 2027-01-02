@@ -8739,6 +8739,13 @@ dependencies = [
 
 [[package]]
 name = "wslib-ble"
+version = "0.1.1"
+dependencies = [
+ "wslib-ble-pairing",
+]
+
+[[package]]
+name = "wslib-ble-pairing"
 version = "0.1.0"
 dependencies = [
  "tokio",
@@ -8996,7 +9003,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-framelink"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "async-trait",
  "btleplug",
@@ -9006,7 +9013,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
- "wslib-ble",
+ "wslib-ble-pairing",
  "wslib-can",
  "wslib-can-bus",
  "wslib-file-atomic",

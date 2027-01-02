@@ -113,7 +113,7 @@ pub enum Error {
     /// withdraw its pairing agent.
     #[cfg(feature = "ble")]
     #[error("pairing with the device failed")]
-    Pairing(#[from] wslib_ble::PairError),
+    Pairing(#[from] wslib_ble_pairing::PairError),
 
     #[cfg(feature = "ble")]
     #[error("no BLE adapter on this host")]

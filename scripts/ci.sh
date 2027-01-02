@@ -190,13 +190,12 @@ for graph in "wslib-appliance-client" "wslib-appliance --no-default-features --f
     || die "cargo tree $graph pulls in axum, sqlx or rustls"
 done
 
-# wslib-appliance-server is only wslib-appliance-proxied's old name, so the facade leaves it out.
 step "The appliance facade pins each library member at its version"
 jq -e '(.packages
   | map(select(all(.targets[].kind[]; IN("bin", "test", "bench", "example", "custom-build")) | not))
   | map({key: .name, value: .version}) | from_entries) as $version
   | .packages[] | select(.name == "wslib-appliance") | .dependencies as $pins
-  | $version | keys | map(select(startswith("wslib-appliance-") and . != "wslib-appliance-server"))
+  | $version | keys | map(select(startswith("wslib-appliance-")))
   | all(. as $member | any($pins[]; .name == $member and .req == "=" + $version[$member]))' \
   <<<"$metadata" >/dev/null || die "wslib-appliance does not pin every member at its version"
 

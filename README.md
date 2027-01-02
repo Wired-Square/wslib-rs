@@ -14,12 +14,10 @@ appliance chassis and every app beside it.
 | `wslib-appliance-core`   | The appliance chassis: roles, routes, state, control sockets  |
 | `wslib-appliance-https`  | The self-served backend: TLS, sign-in, its own accounts       |
 | `wslib-appliance-proxied` | The backend behind a console, on the app socket it proxies   |
-| `wslib-appliance-server` | Deprecated: the old name of `wslib-appliance-proxied`         |
 | `wslib-appliance-service` | The desktop backend, on control sockets and named pipes      |
 | `wslib-appliance-store`  | An appliance's tables, in one SQLite file its product shares  |
 | `wslib-appliance-types`  | An appliance's wire contract, shared by daemon and browser    |
 | `wslib-appliance-xtask`† | Packaging, CI gates, a stand-in console, signed app archives  |
-| `wslib-auth`             | Deprecated: the old name of `wslib-auth-session`              |
 | `wslib-auth-email`       | Single-use email links: magic-link sign-in, address checks    |
 | `wslib-auth-oidc`        | OIDC discovery, code-flow sign-in, ID tokens, a fake issuer   |
 | `wslib-auth-passkey`     | WebAuthn passkey ceremonies, none attestation, ES256/EdDSA    |
@@ -28,12 +26,10 @@ appliance chassis and every app beside it.
 | `wslib-auth-totp`        | TOTP keys, the otpauth URI, code and clock-skew checks        |
 | `wslib-backoff`          | Capped exponential backoff, reset on success                  |
 | `wslib-bits`             | Payload fields by bit and order, word swaps, hex and readings |
-| `wslib-ble`              | Deprecated: the old name of `wslib-ble-pairing`               |
 | `wslib-ble-pairing`      | BLE pairing on a host with no agent, and forgetting a bond    |
 | `wslib-build-id`         | Stamps the commit an artefact was built from into it          |
 | `wslib-can`              | CAN frames, length codes, logs, and the task transports share |
 | `wslib-can-adapter`      | A CAN adapter's address, and a wslib-can task opened on it    |
-| `wslib-can-bus`          | Deprecated: the old name of `wslib-can-adapter`               |
 | `wslib-can-gsusb`        | gs_usb (candleLight), a task over nusb, a listing on Linux    |
 | `wslib-can-gvret`        | GVRET, both ends, and a task over TCP or a serial port        |
 | `wslib-can-pcan`         | PCAN-USB and the FD family, a task over nusb or PCAN-Basic    |
@@ -92,7 +88,6 @@ appliance chassis and every app beside it.
 | `wslib-uds`              | UDS sans-IO: codec, safety, client, scans, orientation, an ECU |
 | `wslib-wiredcan`         | WiredCAN sans-IO: id, per-type profiles, reports, requests    |
 | `wslib-wiretap-catalogue` | Device catalogues: parse, validate, decode, edit, frame, DBC |
-| `wslib-wiretap-gateway`  | Deprecated: the old name of `wslib-wiretap-gateway-api`       |
 | `wslib-wiretap-gateway-api` | A capture gateway's HTTP API, as serde types               |
 | `wslib-wiretap-protocol` | Capture vocabulary; the ingest, import and link-test wires    |
 

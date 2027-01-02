@@ -8554,13 +8554,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wslib-appliance-server"
-version = "0.5.1"
-dependencies = [
- "wslib-appliance-proxied",
-]
-
-[[package]]
 name = "wslib-appliance-service"
 version = "0.5.1"
 dependencies = [
@@ -8647,14 +8640,6 @@ dependencies = [
  "wslib-crypto-x509",
  "wslib-error",
  "zeroize",
-]
-
-[[package]]
-name = "wslib-auth"
-version = "0.1.7"
-dependencies = [
- "chrono",
- "wslib-auth-session",
 ]
 
 [[package]]
@@ -8752,13 +8737,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wslib-ble"
-version = "0.1.1"
-dependencies = [
- "wslib-ble-pairing",
-]
-
-[[package]]
 name = "wslib-ble-pairing"
 version = "0.1.0"
 dependencies = [
@@ -8793,14 +8771,6 @@ dependencies = [
  "wslib-can-slcan",
  "wslib-can-socketcan",
  "wslib-serial",
-]
-
-[[package]]
-name = "wslib-can-bus"
-version = "0.3.2"
-dependencies = [
- "wslib-can",
- "wslib-can-adapter",
 ]
 
 [[package]]
@@ -9590,13 +9560,6 @@ dependencies = [
  "wslib-uds",
  "wslib-wiretap-gateway-api",
  "wslib-wiretap-protocol",
-]
-
-[[package]]
-name = "wslib-wiretap-gateway"
-version = "0.3.1"
-dependencies = [
- "wslib-wiretap-gateway-api",
 ]
 
 [[package]]

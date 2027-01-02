@@ -343,25 +343,25 @@ fi
 if grep -qx wslib-instruments <<<"$todo"; then
   step "wslib-instruments has no btleplug, tokio or CAN backend by default"
   tree=$(normal_tree wslib-instruments --target all)
-  ! grep -E '^(btleplug|tokio|wslib-can[a-z-]*) ' <<<"$tree" | grep -v '^wslib-can-bus ' \
+  ! grep -E '^(btleplug|tokio|wslib-can[a-z-]*) ' <<<"$tree" | grep -v '^wslib-can-adapter ' \
     || die "wslib-instruments' default build pulls in a backend"
 fi
 
 if grep -qx wslib-instruments <<<"$todo"; then
-  step "Feature-unification check: wslib-instruments names only its own buses beside wslib-can-bus' gvret"
-  cargo test -p wslib-instruments --no-default-features --features can-slcan,wslib-can-bus/gvret --locked
+  step "Feature-unification check: wslib-instruments names only its own buses beside wslib-can-adapter's gvret"
+  cargo test -p wslib-instruments --no-default-features --features can-slcan,wslib-can-adapter/gvret --locked
 fi
 
-if grep -qx wslib-can-bus <<<"$todo"; then
-  step "wslib-can-bus has no dependency by default"
-  tree=$(normal_tree wslib-can-bus --target all)
-  ! grep -v '^wslib-can-bus ' <<<"$tree" || die "wslib-can-bus' default build has a dependency"
-  step "wslib-can-bus refuses a bus before asking for its bitrate, feature by feature"
-  cargo hack test -p wslib-can-bus --each-feature --lib --locked
-  step "wslib-can-bus has no serial port on iOS"
-  tree=$(normal_tree wslib-can-bus --all-features --target aarch64-apple-ios)
-  ! grep -E '^(wslib-serial|serialport) ' <<<"$tree" || die "wslib-can-bus pulls in a serial port on iOS"
-  check_on aarch64-apple-ios wslib-can-bus slcan
+if grep -qx wslib-can-adapter <<<"$todo"; then
+  step "wslib-can-adapter has no dependency by default"
+  tree=$(normal_tree wslib-can-adapter --target all)
+  ! grep -v '^wslib-can-adapter ' <<<"$tree" || die "wslib-can-adapter's default build has a dependency"
+  step "wslib-can-adapter refuses a bus before asking for its bitrate, feature by feature"
+  cargo hack test -p wslib-can-adapter --each-feature --lib --locked
+  step "wslib-can-adapter has no serial port on iOS"
+  tree=$(normal_tree wslib-can-adapter --all-features --target aarch64-apple-ios)
+  ! grep -E '^(wslib-serial|serialport) ' <<<"$tree" || die "wslib-can-adapter pulls in a serial port on iOS"
+  check_on aarch64-apple-ios wslib-can-adapter slcan
 fi
 
 # mio is tokio's socket layer.
@@ -378,16 +378,16 @@ if grep -qx wslib-mcu-flash <<<"$todo"; then
 fi
 
 # The gateway's types are serde-only, a Windows client's included.
-if grep -qx wslib-wiretap-gateway <<<"$todo"; then
-  step "wslib-wiretap-gateway on Windows has no serial port or SQLite"
-  tree=$(normal_tree wslib-wiretap-gateway --target x86_64-pc-windows-msvc)
+if grep -qx wslib-wiretap-gateway-api <<<"$todo"; then
+  step "wslib-wiretap-gateway-api on Windows has no serial port or SQLite"
+  tree=$(normal_tree wslib-wiretap-gateway-api --target x86_64-pc-windows-msvc)
   ! grep -E '^(serialport|sqlx[a-z_-]*|rusqlite|libsqlite3-sys) ' <<<"$tree" \
-    || die "wslib-wiretap-gateway pulls in a serial port or SQLite on Windows"
-  step "wslib-wiretap-gateway has no HTTP stack without client, and no TLS backend with it"
-  tree=$(normal_tree wslib-wiretap-gateway --target all)
-  ! grep -E '^(reqwest|hyper|tokio) ' <<<"$tree" || die "wslib-wiretap-gateway pulls in an HTTP stack without client"
-  tree=$(normal_tree wslib-wiretap-gateway --features client --target all)
-  ! grep -E '^(ring|aws-lc-rs|openssl) ' <<<"$tree" || die "wslib-wiretap-gateway's client pulls in a TLS backend"
+    || die "wslib-wiretap-gateway-api pulls in a serial port or SQLite on Windows"
+  step "wslib-wiretap-gateway-api has no HTTP stack without client, and no TLS backend with it"
+  tree=$(normal_tree wslib-wiretap-gateway-api --target all)
+  ! grep -E '^(reqwest|hyper|tokio) ' <<<"$tree" || die "wslib-wiretap-gateway-api pulls in an HTTP stack without client"
+  tree=$(normal_tree wslib-wiretap-gateway-api --features client --target all)
+  ! grep -E '^(ring|aws-lc-rs|openssl) ' <<<"$tree" || die "wslib-wiretap-gateway-api's client pulls in a TLS backend"
 fi
 
 # A configured broker needs no HTTP client, and the Supervisor is plain HTTP.

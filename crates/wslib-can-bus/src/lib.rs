@@ -1,39 +1,44 @@
-//! A CAN adapter's address, [`CanBus`], such as `can0`, `slcan=<name>`,
-//! `gsusb[=<serial>]`, `pcan[=<serial>]` or `gvret=<host>[:<port>]`. With
-//! `task`, `open` opens a wslib-can task on it through each adapter feature
-//! that is on.
+//! The old name of [`wslib_can_adapter`], which this re-exports.
 
-#![cfg_attr(
-    not(test),
-    forbid(
-        clippy::unwrap_used,
-        clippy::expect_used,
-        clippy::panic,
-        clippy::indexing_slicing,
-        clippy::unreachable
-    )
-)]
+pub use wslib_can_adapter::*;
 
-mod bus;
-mod config;
-mod error;
-#[cfg(feature = "task")]
-mod open;
-#[cfg(any(
-    test,
-    all(
-        any(feature = "gsusb", feature = "pcan"),
-        any(target_os = "macos", target_os = "windows")
-    )
-))]
-mod usb;
+macro_rules! renamed {
+    ($($item:item)*) => {$(
+        #[deprecated(
+            since = "0.3.2",
+            note = "use the wslib-can-adapter crate from the wired-square registry"
+        )]
+        $item
+    )*};
+}
 
-pub use bus::{
-    BUS_FORMS, BusKind, BusParseError, CanBus, DEVICE_SEPARATOR, GVRET_PORT, GVRET_PREFIX,
-    PATH_SEPARATOR, PortDirectory, PortParseError, SLCAN_PREFIX, SerialPort, form_count, forms_of,
-    name_the_bus, port_forms,
-};
-pub use config::{BusConfig, CanMode};
-pub use error::{OpenCause, OpenError, refusal};
-#[cfg(feature = "task")]
-pub use open::open;
+// These shadow the glob, as a deprecated `pub use` gives no warning. The enums
+// can't: an alias breaks `use CanBus::Slcan`.
+renamed! {
+    pub type BusConfig = wslib_can_adapter::BusConfig;
+
+    pub type SerialPort = wslib_can_adapter::SerialPort;
+
+    /// [`wslib_can_adapter::BUS_FORMS`].
+    pub const BUS_FORMS: &[&str] = wslib_can_adapter::BUS_FORMS;
+
+    /// [`wslib_can_adapter::name_the_bus`].
+    pub fn name_the_bus(what: &str, forms: &[&str]) -> String {
+        wslib_can_adapter::name_the_bus(what, forms)
+    }
+
+    /// [`wslib_can_adapter::refusal`].
+    pub fn refusal(bus: &CanBus) -> Option<OpenError> {
+        wslib_can_adapter::refusal(bus)
+    }
+
+    /// [`wslib_can_adapter::open`].
+    #[cfg(feature = "task")]
+    pub async fn open(
+        bus: &CanBus,
+        config: wslib_can_adapter::BusConfig,
+        options: wslib_can::CanOptions,
+    ) -> Result<wslib_can::CanTask, OpenError> {
+        wslib_can_adapter::open(bus, config, options).await
+    }
+}

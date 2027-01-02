@@ -1,6 +1,6 @@
 use std::{error::Error, fmt, str::FromStr};
 
-use wslib_can_bus::{BusKind, BusParseError, form_count, forms_of};
+use wslib_can_adapter::{BusKind, BusParseError, form_count, forms_of};
 use wslib_framelink_protocol::can_id::{DEVICE_ID_MAX, device_id_text, parse_device_id};
 
 use crate::{

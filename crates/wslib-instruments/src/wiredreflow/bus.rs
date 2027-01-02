@@ -1,10 +1,10 @@
 use std::{error::Error, sync::Arc, time::Duration};
 
 #[cfg(test)]
-pub(crate) use wslib_can_bus::PortDirectory;
-use wslib_can_bus::{BusKind, OpenError};
-pub use wslib_can_bus::{CanBus, SerialPort};
-pub(crate) use wslib_can_bus::{DEVICE_SEPARATOR, PATH_SEPARATOR, SLCAN_PREFIX, port_forms};
+pub(crate) use wslib_can_adapter::PortDirectory;
+use wslib_can_adapter::{BusKind, OpenError};
+pub use wslib_can_adapter::{CanBus, SerialPort};
+pub(crate) use wslib_can_adapter::{DEVICE_SEPARATOR, PATH_SEPARATOR, SLCAN_PREFIX, port_forms};
 
 use super::frame::RawFrame;
 pub(crate) use super::task::open_bus;
@@ -25,7 +25,7 @@ pub(crate) const fn feature(kind: BusKind) -> (&'static str, bool) {
 }
 
 pub(crate) fn name_the_bus(what: &str) -> String {
-    wslib_can_bus::name_the_bus(what, BUS_FORMS)
+    wslib_can_adapter::name_the_bus(what, BUS_FORMS)
 }
 
 pub(crate) fn refused(bus: &CanBus) -> StartError {

@@ -68,7 +68,7 @@ pub enum Error {
 
     #[cfg(feature = "can")]
     #[error("the CAN bus did not open")]
-    CanOpen(#[from] wslib_can_bus::OpenError),
+    CanOpen(#[from] wslib_can_adapter::OpenError),
 
     /// Only a build without the `can` feature returns it.
     #[error("{0}: this build has no CAN transport; build wslib-framelink with its `can` feature")]

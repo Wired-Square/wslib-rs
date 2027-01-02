@@ -1,6 +1,6 @@
 use std::{fmt, net::SocketAddr, str::FromStr};
 
-use wslib_can_bus::{BusParseError, CanBus, DEVICE_SEPARATOR};
+use wslib_can_adapter::{BusParseError, CanBus, DEVICE_SEPARATOR};
 use wslib_framelink_protocol::can_id::{
     DEVICE_ID_MAX, DeviceId as CanDeviceId, DeviceIdError as CanDeviceIdError,
 };
@@ -159,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_bus_is_refused_naming_the_buses_wslib_can_bus_opens() {
+    fn an_empty_bus_is_refused_naming_the_buses_wslib_can_adapter_opens() {
         let refused = refusal("can:@028F08");
         assert_eq!(
             refused,
@@ -174,9 +174,9 @@ mod tests {
             .expect("the bus's parse error")
             .to_string();
         assert!(
-            why.contains(&wslib_can_bus::name_the_bus(
+            why.contains(&wslib_can_adapter::name_the_bus(
                 "the CAN bus",
-                wslib_can_bus::BUS_FORMS
+                wslib_can_adapter::BUS_FORMS
             )),
             "{why}"
         );

@@ -6,10 +6,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use wslib_wiretap_gateway::client::{
+use wslib_wiretap_gateway_api::client::{
     ArchiveFrame, AssignOutcome, ClientError, ClientOptions, GatewayClient,
 };
-use wslib_wiretap_gateway::*;
+use wslib_wiretap_gateway_api::*;
 
 #[derive(Debug, Clone)]
 struct Seen {

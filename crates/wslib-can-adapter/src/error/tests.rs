@@ -31,7 +31,9 @@ fn a_feature_left_out_is_named_as_this_crate_names_it() {
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
         assert_eq!(
             error.to_string(),
-            format!("{bus}: this build leaves it out; enable wslib-can-bus' `{feature}` feature")
+            format!(
+                "{bus}: this build leaves it out; enable wslib-can-adapter's `{feature}` feature"
+            )
         );
     }
 }

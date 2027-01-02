@@ -30,7 +30,8 @@ println!("{} {}", identity.board_name, identity.board_revision);
 - `Peer`: what `addr` returns, written and parsed as a `SocketAddr` or as
   `can:<bus>@<device-id>`, e.g. `can:slcan=ttyACM0@028F08`. The bus is a
   `CanBus` and the device id a `CanDeviceId`, in hex up to 0FFFFF. Both are
-  re-exported here, with wslib-can-bus' `BusConfig` and `CanMode`. `connect_peer` connects to either kind.
+  re-exported here, with wslib-can-adapter's `BusConfig` and `CanMode`.
+  `connect_peer` connects to either kind.
   `PeerParseError::Unrecognised` means the text doesn't start with `can:` and
   isn't a socket address, so a caller can try it as a name.
 - `identify`: the board's name and revision, device id, TX queue depth (4
@@ -71,8 +72,8 @@ None is on by default.
 - `can`: sessions over ISO-TP on CAN, one frame per ISO-TP message.
   - `FrameLinkSession::connect_isotp` takes a wslib-isotp link the caller
     opened. `can_link_config` gives the link's ids for a `CanDeviceId`.
-  - `connect_can` opens the adapter with wslib-can-bus' `open`, and ends the
-    session when the adapter goes.
+  - `connect_can` opens the adapter with wslib-can-adapter's `open`, and ends
+    the session when the adapter goes.
   - `SessionConfig::can_bus` sets the bus's rate for an SLCAN, gs_usb or
     PEAK adapter, which needs one. The rate has no default, because FrameLink
     CAN buses run at different rates. `BusConfig::fd` opens the adapter for CAN
@@ -82,12 +83,16 @@ None is on by default.
     its timeout or a file step's resend, as after a lost reply on TCP.
   - A message received with the session's queue full is counted in
     `messages_dropped`.
-  - `connect_can` opens only the adapters whose wslib-can-bus feature the
+  - `connect_can` opens only the adapters whose wslib-can-adapter feature the
     build turns on:
 
     ```toml
-    wslib-can-bus = { version = "0.3", registry = "wired-square", features = ["slcan"] }
+    wslib-can-adapter = { version = "0.1", registry = "wired-square", features = ["slcan"] }
     ```
+
+    A build that named wslib-can-bus, its old name, for this must name
+    wslib-can-adapter instead: before 0.3.2, wslib-can-bus switches on nothing
+    here.
 
 - `smp` (with `discovery`): `Discovery::open_smp_udp` and `open_smp`, SMP
   sessions over wslib-mcumgr, and `ota_udp`, `ota` and `ota_udp_addr`, a

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1
+
+- Deprecated: the crate is now wslib-wiretap-gateway-api, on the same
+  registry. This release re-exports wslib-wiretap-gateway-api 0.1, so the
+  types, their JSON and their TS declarations are the same under either name.
+  The compiler warns where one struct from each module is used:
+  `DatabaseActivityResult`, `DaemonList`, `InventoryResponse`, `Event`,
+  `FrameFilter`, `QueryStats`, `Health` and `RowWindow`, and `client`'s
+  `GatewayClient`, `Db` and `FrameCursor`.
+
 ## 0.3.0
 
 - On wslib-wiretap-protocol 0.3, whose `Protocol` it re-exports, and

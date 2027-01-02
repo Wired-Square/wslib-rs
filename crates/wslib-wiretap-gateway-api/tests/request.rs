@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use wslib_wiretap_gateway::*;
+use wslib_wiretap_gateway_api::*;
 
 fn window(protocol: Option<Protocol>, start_us: Option<i64>) -> RowWindow {
     RowWindow {

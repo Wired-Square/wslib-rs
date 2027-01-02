@@ -1,7 +1,7 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use wslib_wiretap_gateway::*;
+use wslib_wiretap_gateway_api::*;
 
 fn parse<T: DeserializeOwned>(sample: Value) -> T {
     serde_json::from_value(sample).unwrap()

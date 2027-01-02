@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use wslib_can_bus::{OpenCause, OpenError};
+use wslib_can_adapter::{OpenCause, OpenError};
 
 use crate::{
     probe::{Probe, ProbeError, StartError},

@@ -103,9 +103,9 @@ async fn open_task(bus: &CanBus) -> Result<CanTask, StartError> {
     if !opens(bus) {
         return Err(refused(bus));
     }
-    wslib_can_bus::open(
+    wslib_can_adapter::open(
         bus,
-        wslib_can_bus::BusConfig::classic(Some(BITRATE)),
+        wslib_can_adapter::BusConfig::classic(Some(BITRATE)),
         options(),
     )
     .await

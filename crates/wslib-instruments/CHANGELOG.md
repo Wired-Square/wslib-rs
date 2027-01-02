@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.1
+
+- On wslib-can-adapter 0.1, wslib-can-bus's new name. The `can-*` features
+  switch on the same adapters. `wiredreflow::bus`'s `CanBus` and `SerialPort`,
+  and `StartError::Bus`'s `OpenError`, are the same types as wslib-can-bus
+  0.3.2's, and not those of an earlier one; a downcast to an earlier one's
+  `OpenError` finds nothing.
+
 ## 0.6.0
 
 - On wslib-framelink-protocol 0.3, whose `SignalKey` and `types` constants

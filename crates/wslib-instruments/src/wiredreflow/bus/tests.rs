@@ -1,4 +1,4 @@
-use wslib_can_bus::BusKind;
+use wslib_can_adapter::BusKind;
 
 use super::feature;
 use crate::uri::CAN_KINDS;

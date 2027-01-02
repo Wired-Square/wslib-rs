@@ -149,7 +149,7 @@ fn opening_a_wiredreflow_from_inside_a_tokio_runtime_returns_the_error_rather_th
     let error = runtime.block_on(async { open(&uri).err().unwrap() });
     assert_eq!(error.to_string(), "the CAN bus did not open");
     let opened = std::error::Error::source(&error)
-        .and_then(|s| s.downcast_ref::<wslib_can_bus::OpenError>())
+        .and_then(|s| s.downcast_ref::<wslib_can_adapter::OpenError>())
         .expect("the bus's open error");
     assert!(
         opened.to_string().contains("wslib-no-such-port"),

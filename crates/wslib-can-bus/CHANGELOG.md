@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.2
+
+- Deprecated: the crate is now wslib-can-adapter, on the same registry. This
+  release re-exports wslib-can-adapter 0.1, so the types are the same under
+  either name, and each feature switches on the same adapter there. The
+  compiler warns where `BusConfig`, `SerialPort`, `BUS_FORMS`, `name_the_bus`,
+  `refusal` or `open` is used. A build that only switches on a feature gets no
+  warning.
+- `OpenError::FeatureOff` names wslib-can-adapter in its message.
+
 ## 0.3.1
 
 - Fix: `slcan` builds for iOS, without wslib-serial. An SLCAN bus there is

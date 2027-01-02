@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- On wslib-framelink-protocol 0.4, whose `SignalKey`, `types` constants and
+  `can_id` helpers this crate re-exports; CAN device id `0x0FFFFF` is now
+  reserved for broadcast, refused in probe URIs and ignored during CAN bus
+  auto-detection.
+
 ## 0.6.1
 
 - On wslib-can-adapter 0.1, wslib-can-bus's new name. The `can-*` features

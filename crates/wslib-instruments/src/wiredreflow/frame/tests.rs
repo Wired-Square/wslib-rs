@@ -111,6 +111,14 @@ fn the_device_id_is_the_can_id_without_its_slot() {
         None,
         "host-to-device is not a broadcast"
     );
+    assert_eq!(
+        device_of(&broadcast(
+            wslib_framelink_protocol::can_id::CAN_DEVICE_BROADCAST | 0x20,
+            &ROOM
+        )),
+        None,
+        "broadcast device id is reserved"
+    );
 }
 
 #[test]

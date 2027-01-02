@@ -348,6 +348,11 @@ fn a_device_id_is_hex_digits_only_and_a_refusal_states_the_limit() {
         .unwrap_err()
         .to_string();
     assert!(error.contains(&format!("{DEVICE_ID_MAX:X}")), "{error}");
+    let broadcast = "wiredreflow:can0@FFFFF"
+        .parse::<ProbeUri>()
+        .unwrap_err()
+        .to_string();
+    assert!(broadcast.contains("broadcast"), "{broadcast}");
 }
 
 #[test]

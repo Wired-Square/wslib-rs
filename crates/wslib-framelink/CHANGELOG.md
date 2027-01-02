@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0
+
+- **Breaking:** on wslib-framelink-protocol 0.4 and wslib-framelink-board 0.5.
+  CAN device id `0x0FFFFF` is reserved for broadcast and refused by
+  `CanDeviceId` and `Peer::from_str` (`PeerParseError::BroadcastDeviceId`).
+- `can`: host CAN discovery over classic 29-bit slot `0x42` with automatic
+  unicast ISO-TP `CAPABILITIES_REQ` follow-up for devices matching
+  `PROTOCOL_VERSION`: one-shot `discover_can` / `discover_can_on` and
+  continuous passive/active stream `CanDiscovery` yielding `CanDiscoveryEvent`
+  (`Discovered`, `Disconnected`, `Reconnected`), with `CanDiscoveredDevice`
+  and `CanCapabilities` (`Read`, `UnsupportedVersion`, `Failed`).
+- `can`: `Error::CanDisconnected`, `Error::CanSendRefused` and
+  `Error::CanWrite`, preserving wslib-can's errors as `source()`.
+
 ## 0.10.0
 
 - **Breaking:** on wslib-can-adapter 0.1, wslib-can-bus's new name, whose

@@ -29,7 +29,8 @@ println!("{} {}", identity.board_name, identity.board_revision);
   accepted and, as its cause, why it ended.
 - `Peer`: what `addr` returns, written and parsed as a `SocketAddr` or as
   `can:<bus>@<device-id>`, e.g. `can:slcan=ttyACM0@028F08`. The bus is a
-  `CanBus` and the device id a `CanDeviceId`, in hex up to 0FFFFF. Both are
+  `CanBus` and the device id a `CanDeviceId`, in hex up to 0FFFFE (0FFFFF is
+  reserved for broadcast). Both are
   re-exported here, with wslib-can-adapter's `BusConfig` and `CanMode`.
   `connect_peer` connects to either kind.
   `PeerParseError::Unrecognised` means the text doesn't start with `can:` and
@@ -74,6 +75,12 @@ None is on by default.
     opened. `can_link_config` gives the link's ids for a `CanDeviceId`.
   - `connect_can` opens the adapter with wslib-can-adapter's `open`, and ends
     the session when the adapter goes.
+  - `discover_can` and `discover_can_on` send a single broadcast discovery
+    probe on slot `0x42`, collect replies over a window and follow up each
+    reply matching `PROTOCOL_VERSION` with `CAPABILITIES_REQ` over ISO-TP on
+    the same bus. `CanDiscovery` (`start` / `start_on`) keeps listening
+    passively for unsolicited `BOOT` announcements and probes on demand with
+    `probe`, yielding `CanDiscoveryEvent`s.
   - `SessionConfig::can_bus` sets the bus's rate for an SLCAN, gs_usb or
     PEAK adapter, which needs one. The rate has no default, because FrameLink
     CAN buses run at different rates. `BusConfig::fd` opens the adapter for CAN

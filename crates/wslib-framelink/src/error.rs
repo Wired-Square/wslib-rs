@@ -70,6 +70,18 @@ pub enum Error {
     #[error("the CAN bus did not open")]
     CanOpen(#[from] wslib_can_adapter::OpenError),
 
+    #[cfg(feature = "can")]
+    #[error("the CAN bus disconnected")]
+    CanDisconnected(#[source] wslib_can::CanError),
+
+    #[cfg(feature = "can")]
+    #[error("CAN send refused")]
+    CanSendRefused(#[from] wslib_can::SendRefused),
+
+    #[cfg(feature = "can")]
+    #[error("CAN send failed")]
+    CanWrite(#[from] wslib_can::WriteFailed),
+
     /// Only a build without the `can` feature returns it.
     #[error("{0}: this build has no CAN transport; build wslib-framelink with its `can` feature")]
     NoCanTransport(crate::Peer),
@@ -330,5 +342,35 @@ mod tests {
                 .and_then(|s| s.downcast_ref::<wslib_mcumgr::Error>()),
             Some(wslib_mcumgr::Error::Timeout)
         ));
+    }
+
+    #[cfg(feature = "can")]
+    #[test]
+    fn can_discovery_errors_say_only_their_own_layer_and_keep_their_cause() {
+        let disc = Error::CanDisconnected(wslib_can::CanError::Closed);
+        assert_eq!(disc.to_string(), "the CAN bus disconnected");
+        assert!(
+            disc.source()
+                .and_then(|s| s.downcast_ref::<wslib_can::CanError>())
+                .is_some()
+        );
+
+        let refused = Error::from(wslib_can::SendRefused::QueueFull);
+        assert_eq!(refused.to_string(), "CAN send refused");
+        assert_eq!(
+            refused
+                .source()
+                .and_then(|s| s.downcast_ref::<wslib_can::SendRefused>()),
+            Some(&wslib_can::SendRefused::QueueFull)
+        );
+
+        let write = Error::from(wslib_can::WriteFailed::Panicked);
+        assert_eq!(write.to_string(), "CAN send failed");
+        assert!(
+            write
+                .source()
+                .and_then(|s| s.downcast_ref::<wslib_can::WriteFailed>())
+                .is_some()
+        );
     }
 }

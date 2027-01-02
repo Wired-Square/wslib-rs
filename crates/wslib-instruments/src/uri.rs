@@ -1,7 +1,9 @@
 use std::{error::Error, fmt, str::FromStr};
 
 use wslib_can_adapter::{BusKind, BusParseError, form_count, forms_of};
-use wslib_framelink_protocol::can_id::{DEVICE_ID_MAX, device_id_text, parse_device_id};
+use wslib_framelink_protocol::can_id::{
+    DEVICE_ID_BROADCAST, DEVICE_ID_MAX, DeviceIdError, device_id_text, parse_device_id,
+};
 
 use crate::{
     gw121::{
@@ -207,11 +209,15 @@ pub(crate) fn without_controls(text: &str) -> Result<&str, String> {
 }
 
 fn device_id(text: &str) -> Result<u32, ProbeUriError> {
-    parse_device_id(text).map_err(|_| {
-        ProbeUriError::Target(format!(
+    parse_device_id(text).map_err(|err| match err {
+        DeviceIdError::Broadcast => ProbeUriError::Target(format!(
+            "{text:?} is the reserved CAN broadcast id ({DEVICE_ID_BROADCAST:X}), \
+                 not a WiredReflow device id"
+        )),
+        _ => ProbeUriError::Target(format!(
             "{text:?} is not a WiredReflow device id (hex, up to {DEVICE_ID_MAX:X}); \
                  the device id is everything after the first '{DEVICE_SEPARATOR}'"
-        ))
+        )),
     })
 }
 

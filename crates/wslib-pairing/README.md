@@ -4,7 +4,8 @@ Primitives for pairing a client with a daemon that serves a self-signed
 certificate. The daemon prints a URI carrying the SHA-256 of its key and a
 one-time code; the client dials, checks the key against the pin before it
 sends the code, and the daemon checks and spends the code. No network, HTTP
-or TLS here, and no rustls: those are the caller's.
+or TLS here, and no rustls: those are the caller's. To pair with a Bluetooth
+device, use wslib-ble-pairing.
 
 ```rust
 use std::num::NonZeroU32;

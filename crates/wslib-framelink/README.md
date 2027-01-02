@@ -64,8 +64,8 @@ None is on by default.
   session writing Wi-Fi credentials to a device over BLE and streaming its
   progress. Its `status` lists the fields it could not read. Opening it pairs the host first with a device that advertises
   `PAIRING_REQUIRED`, whose characteristics need an encrypted link: on Linux
-  through wslib-ble, which supplies the pairing agent a headless host lacks,
-  for that one device and only until the bond is made. A refusal is
+  through wslib-ble-pairing, which supplies the pairing agent a headless host
+  lacks, for that one device and only until the bond is made. A refusal is
   `Error::Pairing`. A device that does not advertise it is never asked to
   pair.
 - `can`: sessions over ISO-TP on CAN, one frame per ISO-TP message.

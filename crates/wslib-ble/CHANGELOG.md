@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1
+
+- Deprecated: the crate is now wslib-ble-pairing, on the same registry. This
+  release re-exports wslib-ble-pairing 0.1, so the types are the same under
+  either name, and the compiler warns where `Address`, `Pairing` or `forget`
+  is used.
+
 ## 0.1.0
 
 - `Address`: a Bluetooth address, parsed in either case and printed in upper

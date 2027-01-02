@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::time::Duration;
 
-use wslib_ble::{Address, AddressParseError, ForgetError, PairError, Refusal};
+use wslib_ble_pairing::{Address, AddressParseError, ForgetError, PairError, Refusal};
 
 const OCTETS: [u8; 6] = [0xAA, 0xBB, 0xCC, 0x0D, 0xEE, 0xFF];
 const LIMIT: Duration = Duration::from_secs(1);
@@ -89,7 +89,7 @@ fn a_refusal_keeps_the_name_bluez_gave() {
 
 #[cfg(not(target_os = "linux"))]
 mod off_linux {
-    use wslib_ble::{Address, ForgetError, Paired, Pairing, forget};
+    use wslib_ble_pairing::{Address, ForgetError, Paired, Pairing, forget};
 
     use super::{LIMIT, OCTETS};
 

@@ -4,8 +4,10 @@ use std::error::Error;
 use std::time::Duration;
 
 use tokio::time::Instant;
-use wslib_ble::testing::{Asked, Call, FakeBluez, FakeDevice, device_path};
-use wslib_ble::{Address, ForgetError, Forgotten, PairError, Paired, Pairing, Refusal, forget_on};
+use wslib_ble_pairing::testing::{Asked, Call, FakeBluez, FakeDevice, device_path};
+use wslib_ble_pairing::{
+    Address, ForgetError, Forgotten, PairError, Paired, Pairing, Refusal, forget_on,
+};
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 
 const ADAPTER: &str = "hci0";

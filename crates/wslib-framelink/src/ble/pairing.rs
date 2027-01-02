@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use btleplug::api::{BDAddr, Peripheral as _};
 use btleplug::platform::Peripheral;
-use wslib_ble::{Address, PairError, Pairing};
+use wslib_ble_pairing::{Address, PairError, Pairing};
 
 use crate::{CapabilitySet, Error};
 

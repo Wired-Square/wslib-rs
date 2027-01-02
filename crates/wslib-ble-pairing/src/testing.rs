@@ -13,8 +13,8 @@
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 //! use std::time::Duration;
 //!
-//! use wslib_ble::testing::{FakeBluez, FakeDevice};
-//! use wslib_ble::{Address, Pairing};
+//! use wslib_ble_pairing::testing::{FakeBluez, FakeDevice};
+//! use wslib_ble_pairing::{Address, Pairing};
 //!
 //! let address: Address = "AA:BB:CC:DD:EE:FF".parse()?;
 //! let fake = FakeBluez::new().with(FakeDevice::new("hci0", address));

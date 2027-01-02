@@ -29,7 +29,7 @@ if presented.hash() == TokenHash::from_stored(stored) { /* admitted */ }
 - **`TokenHash`**: the SHA-256 of the token's text, as unpadded base64url.
   `Secret::hash()` or `TokenHash::of(text)`, for text normalised first;
   `from_stored` reads one back, and `==` compares in constant time. It is
-  `wslib-auth`'s session token hash, byte for byte. `hash_in(encoding)` and
+  `wslib-auth-session`'s token hash, byte for byte. `hash_in(encoding)` and
   `TokenHash::of_in(text, encoding)` write the digest in another encoding,
   such as the lower-case hex a store already keeps.
 

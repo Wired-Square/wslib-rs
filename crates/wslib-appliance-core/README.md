@@ -1,7 +1,7 @@
 # wslib-appliance-core
 
 The router, the authority and the workers under an appliance's backends:
-`wslib-appliance-server` (behind a console or an ingress proxy),
+`wslib-appliance-proxied` (behind a console or an ingress proxy),
 `wslib-appliance-https` (its own TLS listener, with sessions) and
 `wslib-appliance-service` (a desktop service). A product names one of those;
 this crate supplies what its routes are written against.

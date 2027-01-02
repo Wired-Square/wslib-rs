@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- On wslib-auth-session 0.1, wslib-auth's new name. No type of it is in this
+  crate's API.
+
 ## 0.3.0
 
 On wslib-db-sqlite 0.4, which returns what it used to log under the target

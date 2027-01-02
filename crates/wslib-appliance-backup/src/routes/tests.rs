@@ -6,7 +6,9 @@ use serde_json::json;
 use tokio::sync::Notify;
 use wslib_appliance_core::testing::assert_sentences;
 use wslib_appliance_core::{Notice, Severity};
-use wslib_appliance_server::testing::{Harness, HarnessBuilder, body_json, body_text, inspect_pem};
+use wslib_appliance_proxied::testing::{
+    Harness, HarnessBuilder, body_json, body_text, inspect_pem,
+};
 use wslib_appliance_types::Role;
 
 pub(crate) const PASSPHRASE: &str = "a passphrase long enough to be one";
@@ -26,11 +28,11 @@ const STALE: &str = "x-stale";
 /// request says [`STALE`].
 struct StoreAccounts(Store);
 
-impl wslib_appliance_server::ResolveCaller for StoreAccounts {
+impl wslib_appliance_proxied::ResolveCaller for StoreAccounts {
     async fn resolve(
         &self,
         request: &axum::http::request::Parts,
-    ) -> Result<Option<wslib_appliance_server::Principal>, ApiError> {
+    ) -> Result<Option<wslib_appliance_proxied::Principal>, ApiError> {
         let Some(username) = request.headers.get(ACCOUNT).and_then(|n| n.to_str().ok()) else {
             return Ok(None);
         };
@@ -39,7 +41,7 @@ impl wslib_appliance_server::ResolveCaller for StoreAccounts {
         Ok(account
             .map(|account| account.user)
             .filter(|user| user.enabled)
-            .map(|user| wslib_appliance_server::Principal {
+            .map(|user| wslib_appliance_proxied::Principal {
                 id: user.id,
                 username: user.username,
                 role: user.role,
@@ -97,7 +99,7 @@ struct Rig {
 /// The session rung over `sections`, on a builder whose directory holds the
 /// files.
 pub(crate) fn backups<S: Sections>(
-    builder: &wslib_appliance_server::testing::HarnessBuilder,
+    builder: &wslib_appliance_proxied::testing::HarnessBuilder,
     sections: S,
 ) -> Engine<S, ()> {
     Engine::session(NAME, "0.1.0-test", builder.dir(), (), sections)
@@ -108,7 +110,7 @@ async fn rig() -> Rig {
     let rig = mounted_on(over_accounts().await).await;
     tokio::spawn(rig.backups.clone().run_schedule(
         rig.app.state().clone(),
-        wslib_appliance_server::CancellationToken::new(),
+        wslib_appliance_proxied::CancellationToken::new(),
         drop,
     ));
     tokio::task::yield_now().await;
@@ -357,12 +359,12 @@ async fn a_backup_taken_over_the_api_is_inspected_and_restored_over_it() {
 /// An administrator who is none of the store's accounts.
 struct Elsewhere;
 
-impl wslib_appliance_server::ResolveCaller for Elsewhere {
+impl wslib_appliance_proxied::ResolveCaller for Elsewhere {
     async fn resolve(
         &self,
         _: &axum::http::request::Parts,
-    ) -> Result<Option<wslib_appliance_server::Principal>, ApiError> {
-        Ok(Some(wslib_appliance_server::Principal {
+    ) -> Result<Option<wslib_appliance_proxied::Principal>, ApiError> {
+        Ok(Some(wslib_appliance_proxied::Principal {
             id: "elsewhere:admin".to_string(),
             username: "admin".to_string(),
             role: Role::Admin,
@@ -446,7 +448,7 @@ async fn served_with_sessions_a_missing_password_is_refused_as_a_wrong_one_is() 
     let app = builder.api(backups.routes(Router::new())).build().await;
     tokio::spawn(backups.run_schedule(
         app.state().clone(),
-        wslib_appliance_server::CancellationToken::new(),
+        wslib_appliance_proxied::CancellationToken::new(),
         drop,
     ));
     tokio::task::yield_now().await;
@@ -2586,7 +2588,7 @@ async fn a_restore_waiting_to_open_its_file_holds_no_turn() {
         .await;
     let admin = wslib_appliance_types::console::ConsoleIdentity {
         reauthenticated_at: Some(chrono::Utc::now()),
-        ..wslib_appliance_server::testing::console("admin", Role::Admin)
+        ..wslib_appliance_proxied::testing::console("admin", Role::Admin)
     };
     let taken = app
         .post("/api/backup")
@@ -2771,7 +2773,7 @@ async fn a_restore_begun_runs_to_completion_when_its_browser_gives_up() {
 async fn the_local_rung_refuses_an_account_where_a_password_would_be_asked() {
     crate::install_test_provider();
     let app = Harness::new().await;
-    let admin = wslib_appliance_server::Principal {
+    let admin = wslib_appliance_proxied::Principal {
         id: "console:1".to_string(),
         username: "admin".to_string(),
         role: Role::Admin,
@@ -2927,7 +2929,7 @@ async fn while_totp_is_on_a_take_a_schedule_and_a_restore_take_a_code_or_a_passk
     let app = builder.api(backups.routes(Router::new())).build().await;
     tokio::spawn(backups.run_schedule(
         app.state().clone(),
-        wslib_appliance_server::CancellationToken::new(),
+        wslib_appliance_proxied::CancellationToken::new(),
         drop,
     ));
     tokio::task::yield_now().await;

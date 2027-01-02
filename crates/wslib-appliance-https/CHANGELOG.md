@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- On wslib-appliance-core 0.5.1 and wslib-appliance-auth 0.4.1. The
+  dependency on wslib-auth, which nothing here used, is gone.
+
 ## 0.5.0
 
 - **Breaking:** on wslib-appliance-core 0.5.0 and wslib-appliance-auth 0.4. A

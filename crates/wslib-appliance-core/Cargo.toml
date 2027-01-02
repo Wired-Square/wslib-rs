@@ -1,6 +1,6 @@
 [package]
 name = "wslib-appliance-core"
-version = "0.5.0"
+version = "0.5.1"
 description = "The router, the authority and the workers an appliance needs, beneath the backends that serve them behind a console, on their own TLS listener and as a desktop service."
 readme = "README.md"
 edition.workspace = true
@@ -37,12 +37,12 @@ tokio-util = { version = "0.7.19", default-features = false }
 tower = { version = "0.5.2", default-features = false, features = ["util"] }
 tower-http = { version = "0.6.8", default-features = false, features = ["compression-gzip"] }
 uuid = { version = "1.1", default-features = false }
-wslib-appliance-auth = { path = "../wslib-appliance-auth", version = "0.4", registry = "wired-square" }
+wslib-appliance-auth = { path = "../wslib-appliance-auth", version = "0.4.1", registry = "wired-square" }
 wslib-appliance-config = { path = "../wslib-appliance-config", version = "0.4", registry = "wired-square" }
 wslib-appliance-store = { path = "../wslib-appliance-store", version = "0.3", registry = "wired-square" }
 wslib-appliance-types = { path = "../wslib-appliance-types", version = "0.2", registry = "wired-square" }
-wslib-auth = { path = "../wslib-auth", version = "0.1.1", registry = "wired-square", default-features = false }
 wslib-auth-passkey = { path = "../wslib-auth-passkey", version = "0.1.0", registry = "wired-square", default-features = false, optional = true }
+wslib-auth-session = { path = "../wslib-auth-session", version = "0.1", registry = "wired-square", default-features = false }
 wslib-crypto = { path = "../wslib-crypto", version = "0.2", registry = "wired-square" }
 wslib-crypto-x509 = { path = "../wslib-crypto-x509", version = "0.2", registry = "wired-square" }
 wslib-file-atomic = { path = "../wslib-file-atomic", version = "0.2", registry = "wired-square" }

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1
+
+- Deprecated: the crate is now wslib-appliance-proxied, on the same registry.
+  This release re-exports wslib-appliance-proxied 0.1, so the types are the
+  same under either name, and the compiler warns where `Server`, `AppSocket`,
+  `Ingress`, `ApplianceState`, `Mount`, `Logs`, `logs`, `INGRESS_SOURCE`,
+  `audit!`, or `testing`'s `Harness`, `HarnessBuilder` or `Req` is used. An
+  app that uses only other items gets no warning.
+
 ## 0.5.0
 
 - **Breaking:** on wslib-appliance-core 0.5.0. A refused re-authentication is

@@ -51,7 +51,7 @@ mod tests {
     use axum::http::StatusCode;
     use serde_json::json;
     use wslib_appliance_https::testing::Harness;
-    use wslib_appliance_server::testing::body_text;
+    use wslib_appliance_proxied::testing::body_text;
     use wslib_appliance_types::Role;
 
     use super::*;

@@ -33,7 +33,7 @@ async fn an_event_reaches_the_table_with_its_actor_and_fields() {
         [("to".to_string(), "widget-01".to_string())]
     );
     assert!(
-        page.items[0].target.starts_with("wslib_appliance_server"),
+        page.items[0].target.starts_with("wslib_appliance_proxied"),
         "module_path! is what keeps the target honest: {}",
         page.items[0].target
     );

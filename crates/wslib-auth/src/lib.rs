@@ -1,41 +1,56 @@
-//! Browser sessions kept server-side: an opaque token in a cookie, only its
-//! SHA-256 at rest, so one session or all of a user's can be ended.
-//!
-//! [`Sessions`] issues, looks up, re-stamps and ends them over a
-//! [`SessionStore`]; with the `sqlite` or `postgres` feature, a ready store on
-//! a sqlx pool. [`SessionCookie`] builds the `Set-Cookie` values and reads the
-//! token back. [`Attempts`] limits wrong passwords or codes per key.
-//!
-//! A session vouches only for who signed in and when: whether the account is
-//! still enabled, or was signed in before its sessions were last invalidated,
-//! is the caller's check on each lookup.
-//!
-//! Take a [`Proof`] with [`Proof::begin`] before checking any credential, and
-//! pass it to [`Sessions::issue`] or [`Sessions::reauthenticated`]. In a
-//! two-step sign-in, take it at the step that re-reads the account (the code
-//! step), not at the first. Where the request itself moves that cutoff (a
-//! password change, a first account), take it after the write instead, or the
-//! new session is refused at once. On each lookup, checking [`Session::proved_since`]
-//! against the instant the account's sessions were last invalidated refuses a
-//! sign-in that raced a password change.
+//! The old name of [`wslib_auth_session`], which this re-exports.
 
-mod attempts;
-mod cookie;
-mod session;
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
-mod sql;
-mod token;
+use chrono::{DateTime, ParseError, TimeDelta, Utc};
 
-pub use attempts::{Attempt, Attempts, TooManyAttempts};
-pub use cookie::{SameSite, SessionCookie};
-pub use session::{
-    BOUND_SECRETS_KEPT, BoundSecretStore, Proof, REAUTHENTICATION_WINDOW, SESSION_LIFETIME,
-    Session, SessionError, SessionStore, Sessions, now, parse_stamp, stamp,
-};
-#[cfg(feature = "postgres")]
-pub use sql::PgSessionStore;
-#[cfg(feature = "sqlite")]
-pub use sql::SqliteSessionStore;
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
-pub use sql::{InvalidTableName, SqlSessionStore, TableName};
-pub use token::{SessionToken, TokenHash};
+pub use wslib_auth_session::*;
+
+macro_rules! deprecated {
+    ($($item:item)*) => {$(
+        #[deprecated(
+            since = "0.1.7",
+            note = "use the wslib-auth-session crate from the wired-square registry"
+        )]
+        $item
+    )*};
+}
+
+// These shadow the glob, as a deprecated `pub use` gives no warning.
+deprecated! {
+    pub type Attempt<K> = wslib_auth_session::Attempt<K>;
+    pub type Attempts<K> = wslib_auth_session::Attempts<K>;
+    pub type TooManyAttempts = wslib_auth_session::TooManyAttempts;
+    pub type SessionCookie = wslib_auth_session::SessionCookie;
+    pub type Proof = wslib_auth_session::Proof;
+    pub type Session<U> = wslib_auth_session::Session<U>;
+    pub type Sessions<S> = wslib_auth_session::Sessions<S>;
+    pub type SessionToken = wslib_auth_session::SessionToken;
+    pub type TokenHash = wslib_auth_session::TokenHash;
+
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub type TableName = wslib_auth_session::TableName;
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub type SqlSessionStore<DB, U> = wslib_auth_session::SqlSessionStore<DB, U>;
+    #[cfg(feature = "sqlite")]
+    pub type SqliteSessionStore<U> = wslib_auth_session::SqliteSessionStore<U>;
+    #[cfg(feature = "postgres")]
+    pub type PgSessionStore<U> = wslib_auth_session::PgSessionStore<U>;
+
+    pub const BOUND_SECRETS_KEPT: usize = wslib_auth_session::BOUND_SECRETS_KEPT;
+    pub const REAUTHENTICATION_WINDOW: TimeDelta = wslib_auth_session::REAUTHENTICATION_WINDOW;
+    pub const SESSION_LIFETIME: TimeDelta = wslib_auth_session::SESSION_LIFETIME;
+
+    /// [`wslib_auth_session::now`].
+    pub fn now() -> DateTime<Utc> {
+        wslib_auth_session::now()
+    }
+
+    /// [`wslib_auth_session::stamp`].
+    pub fn stamp(at: DateTime<Utc>) -> String {
+        wslib_auth_session::stamp(at)
+    }
+
+    /// [`wslib_auth_session::parse_stamp`].
+    pub fn parse_stamp(stamp: &str) -> Result<DateTime<Utc>, ParseError> {
+        wslib_auth_session::parse_stamp(stamp)
+    }
+}

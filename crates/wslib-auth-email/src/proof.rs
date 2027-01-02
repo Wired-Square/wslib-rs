@@ -2,7 +2,7 @@ use std::fmt;
 use std::future::Future;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use wslib_auth::now;
+use wslib_auth_session::now;
 use wslib_secret::{Encoding, Secret, TokenHash};
 
 /// A link sent to `address`, as its store row holds it.

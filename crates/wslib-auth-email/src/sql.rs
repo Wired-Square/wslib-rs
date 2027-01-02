@@ -2,14 +2,14 @@ use std::fmt;
 
 use chrono::{DateTime, Utc};
 use sqlx::{Database, Pool, Row};
-use wslib_auth::{TableName, parse_stamp, stamp};
+use wslib_auth_session::{TableName, parse_stamp, stamp};
 use wslib_secret::TokenHash;
 
 use crate::proof::{Consumed, EmailProofStore, Issued, Record};
 
 /// An [`EmailProofStore`] in a table of the caller's, on a sqlx pool; the README carries its DDL.
 ///
-/// Times are stored as [`wslib_auth::stamp`]s.
+/// Times are stored as [`wslib_auth_session::stamp`]s.
 pub struct SqlEmailProofStore<DB: Database> {
     pool: Pool<DB>,
     queries: Queries,

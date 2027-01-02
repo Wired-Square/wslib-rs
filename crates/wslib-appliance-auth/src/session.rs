@@ -10,7 +10,9 @@ use chrono::{DateTime, Utc};
 use wslib_appliance_store::sqlx;
 use wslib_appliance_store::{Account, Store, StoreError};
 use wslib_appliance_types::User;
-use wslib_auth::{Proof, Session, SessionError, SessionToken, SqliteSessionStore, TableName};
+use wslib_auth_session::{
+    Proof, Session, SessionError, SessionToken, SqliteSessionStore, TableName,
+};
 use wslib_secret::Secret;
 
 use crate::{AuthError, Refusal, SignInError};
@@ -20,7 +22,7 @@ const SECRETS_TABLE: TableName = TableName::new(wslib_appliance_store::SESSION_S
 
 /// An appliance's sessions, as rows of the store's sessions table.
 #[derive(Clone, Debug)]
-pub struct Sessions(wslib_auth::Sessions<SqliteSessionStore<String>>);
+pub struct Sessions(wslib_auth_session::Sessions<SqliteSessionStore<String>>);
 
 impl From<SessionError<sqlx::Error>> for AuthError {
     fn from(e: SessionError<sqlx::Error>) -> Self {
@@ -35,7 +37,7 @@ impl Sessions {
     pub fn new(store: &Store) -> Self {
         let rows =
             SqliteSessionStore::new(store.pool().clone(), TABLE).with_bound_secrets(SECRETS_TABLE);
-        Self(wslib_auth::Sessions::new(rows))
+        Self(wslib_auth_session::Sessions::new(rows))
     }
 
     /// A session for `user`, whose credential check began at `proof` and read
@@ -177,7 +179,7 @@ mod tests {
 
     async fn set_valid_from(store: &Store, id: &str, at: DateTime<Utc>) {
         sqlx::query("UPDATE users SET sessions_valid_from = ? WHERE id = ?")
-            .bind(wslib_auth::stamp(at))
+            .bind(wslib_auth_session::stamp(at))
             .bind(id)
             .execute(store.pool())
             .await
@@ -231,7 +233,7 @@ mod tests {
 
         let mut held = store.begin().await.expect("the revocation's write lock");
         sqlx::query(revocation)
-            .bind(wslib_auth::stamp(wslib_auth::now()))
+            .bind(wslib_auth_session::stamp(wslib_auth_session::now()))
             .bind(&created.id)
             .execute(&mut *held)
             .await
@@ -485,7 +487,7 @@ mod tests {
             wslib_appliance_store::SESSIONS_TABLE
         );
         sqlx::query(&expire)
-            .bind(wslib_auth::stamp(wslib_auth::now()))
+            .bind(wslib_auth_session::stamp(wslib_auth_session::now()))
             .execute(store.pool())
             .await
             .expect("expire");
@@ -627,8 +629,11 @@ mod tests {
 
     #[test]
     fn the_store_and_the_sessions_spell_an_instant_alike() {
-        let at = wslib_auth::now();
-        assert_eq!(wslib_appliance_store::stamp(at), wslib_auth::stamp(at));
+        let at = wslib_auth_session::now();
+        assert_eq!(
+            wslib_appliance_store::stamp(at),
+            wslib_auth_session::stamp(at)
+        );
     }
 
     #[tokio::test]

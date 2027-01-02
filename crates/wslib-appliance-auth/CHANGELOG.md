@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1
+
+- On wslib-auth-session 0.1, wslib-auth's new name. `Proof` and
+  `SessionToken` are the same types as wslib-auth 0.1.7's; in a build with an
+  earlier wslib-auth they are different types, so update a wslib-auth named
+  beside this crate, and wslib-appliance-core, with it.
+
 ## 0.4.0
 
 - **Breaking:** `authenticate` and `Sessions::issue` return `SignInError`. Its

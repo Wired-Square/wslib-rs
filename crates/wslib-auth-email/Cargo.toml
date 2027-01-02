@@ -1,6 +1,6 @@
 [package]
 name = "wslib-auth-email"
-version = "0.1.0"
+version = "0.1.1"
 description = "Proof that someone controls an email address, by a single-use link: hashed at rest, consumed once in one atomic statement, each refusal named."
 readme = "README.md"
 edition.workspace = true
@@ -12,14 +12,14 @@ publish = ["wired-square"]
 
 [features]
 # An `EmailProofStore` on a sqlx pool, for each backend.
-sqlite = ["dep:sqlx", "sqlx/sqlite", "wslib-auth/sqlite"]
-postgres = ["dep:sqlx", "sqlx/postgres", "wslib-auth/postgres"]
+sqlite = ["dep:sqlx", "sqlx/sqlite", "wslib-auth-session/sqlite"]
+postgres = ["dep:sqlx", "sqlx/postgres", "wslib-auth-session/postgres"]
 
 [dependencies]
 chrono = { version = "0.4.39", default-features = false, features = ["std"] }
 getrandom = { version = "0.4", features = ["std"] }
 sqlx = { version = "0.8.5", default-features = false, features = ["runtime-tokio"], optional = true }
-wslib-auth = { path = "../wslib-auth", version = "0.1.6", registry = "wired-square" }
+wslib-auth-session = { path = "../wslib-auth-session", version = "0.1", registry = "wired-square" }
 wslib-secret = { path = "../wslib-secret", version = "0.1.6", registry = "wired-square", features = ["token"] }
 
 [dev-dependencies]

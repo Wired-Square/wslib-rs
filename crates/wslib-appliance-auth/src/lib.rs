@@ -47,7 +47,7 @@ pub use totp::{confirm_totp, enrol_totp, verify_totp};
 pub use webauthn::{
     Ceremony, PasskeyRefusal, PasskeySignIn, Passkeys, RelyingParty, claimed_user_id, passkey_name,
 };
-pub use wslib_auth::{Proof, SessionToken};
+pub use wslib_auth_session::{Proof, SessionToken};
 
 /// Why an authentication attempt did not produce an identity.
 #[derive(Debug, thiserror::Error)]

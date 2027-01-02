@@ -1,7 +1,7 @@
 //! Serving with no rustls provider installed, in a process of its own: the
 //! default provider is process-wide, and the unit tests install one.
 
-use wslib_appliance_server::{Ingress, ServeError, Server, logs};
+use wslib_appliance_proxied::{Ingress, ServeError, Server, logs};
 use wslib_appliance_store::Store;
 use wslib_appliance_types::Branding;
 

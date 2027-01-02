@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+- On wslib-auth-session 0.1, wslib-auth's new name, and wslib-appliance-auth
+  0.4.1. `Proof`, `session_cookie`'s `SessionCookie` and `session_token_in`'s
+  `SessionToken` are the same types as wslib-auth 0.1.7's; in a build with an
+  earlier wslib-auth they are different types.
+
 ## 0.5.0
 
 - **Breaking:** on wslib-appliance-auth 0.4, whose `authenticate` and

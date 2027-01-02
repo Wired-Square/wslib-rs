@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+- **Breaking:** the `server` feature and module are `proxied`, as
+  wslib-appliance-server is now wslib-appliance-proxied. Nothing else in the
+  family's API changes.
+- Pins `wslib-appliance-proxied` at 0.1.0, `-core`, `-https` and `-service` at
+  0.5.1, `-auth` at 0.4.1, `-store` at 0.3.1 and `-backup` at 0.6.1. They are
+  on wslib-auth-session, wslib-auth's new name: an app that also names
+  wslib-auth needs 0.1.7 of it, or the new crate.
+
 ## 0.5.0
 
 - Pins `wslib-appliance-core`, `-https`, `-server` and `-service` at 0.5.0,

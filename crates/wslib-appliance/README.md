@@ -15,8 +15,8 @@ The appliance family in one dependency:
   the router, the authority and the workers, behind the `core` feature (off
   by default), which turns on `auth`. `use wslib_appliance::core;` shadows
   the built-in `core` crate in that module.
-- `wslib_appliance::server` is [`wslib-appliance-server`](../wslib-appliance-server),
-  the backend behind a console or an ingress proxy, behind the `server`
+- `wslib_appliance::proxied` is [`wslib-appliance-proxied`](../wslib-appliance-proxied),
+  the backend behind a console or an ingress proxy, behind the `proxied`
   feature (off by default), which turns on `core`.
 - `wslib_appliance::https` is [`wslib-appliance-https`](../wslib-appliance-https),
   the backend that serves its own browser over TLS, behind the `https`
@@ -34,7 +34,7 @@ The appliance family in one dependency:
 
 ```toml
 [dependencies]
-wslib-appliance = { version = "0.5", registry = "wired-square" }
+wslib-appliance = { version = "0.6", registry = "wired-square" }
 ```
 
 Each `wslib-appliance-*` crate keeps its own version, and this crate pins
@@ -42,11 +42,11 @@ each exactly, so naming it is naming a matched set.
 
 ## Choosing a backend
 
-Take `server` for a box whose console proxies to the app and signs people
+Take `proxied` for a box whose console proxies to the app and signs people
 in, or for Home Assistant's ingress; `https` for a package with nothing in
 front of it, which needs its own TLS listener, sign-in and accounts; and
 `service` for a desktop. All three take the same `Mount`s, so a product
-writes its routes once, and one binary can carry `server` and `https` and
+writes its routes once, and one binary can carry `proxied` and `https` and
 pick at start: behind a console when `Bootstrap::proxied` is set, else
 HTTPS.
 

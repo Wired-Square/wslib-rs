@@ -19,7 +19,7 @@ onboarding. A request may do what its endpoint's ceiling allows.
   happens outside an answer; the function in `Notice`'s docs logs every one.
 - **`Service::api`**, **`about`**, **`logo`** and **`task`** add the
   product's routes, About rows and background work, as on
-  `wslib-appliance-server`. **`local_api`** mounts routes that a backend with
+  `wslib-appliance-proxied`. **`local_api`** mounts routes that a backend with
   accounts refuses to serve.
 
 ## A crypto provider

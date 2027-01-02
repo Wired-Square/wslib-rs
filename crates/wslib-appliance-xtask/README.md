@@ -138,7 +138,7 @@ while [ "$n" -gt 0 ]; do
   a="$1"; shift; n=$((n - 1))
   case "$a" in --target=*) ;; *) set -- "$@" "$a" ;; esac
 done
-exec zig cc -target aarch64-linux-musl "$@"
+exec zig cc -target aarch64-linux-musl -fno-sanitize=undefined "$@"
 SHIM
 printf '#!/bin/sh\nexec zig ar "$@"\n' >"$HOME/.cross/ar"
 chmod +x "$HOME/.cross/cc" "$HOME/.cross/ar"
@@ -146,6 +146,10 @@ export CC_aarch64_unknown_linux_musl="$HOME/.cross/cc" AR_aarch64_unknown_linux_
 ```
 
 The `cc` shim drops cc-rs's `--target=<rust triple>`, which `zig cc` refuses.
+Without `-fno-sanitize=undefined`, zig adds UBSan calls to unoptimised C, such
+as part of aws-lc-sys, and a link by `rust-lld` then fails on
+`__ubsan_handle_*`. Cargo doesn't see a changed shim: run
+`cargo clean -p aws-lc-sys` for the target and profile after adding it.
 
 Each gate prints one line, `ok`, `skipped` with why, `could not run` with
 why, or `failed` with every hit beneath it; warnings go to stderr and never

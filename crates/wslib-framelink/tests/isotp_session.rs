@@ -9,7 +9,7 @@ use wslib_can::{
     CanFrame, CanOptions, CanRead, Direction,
     loopback::{LoopbackBus, LoopbackPort},
 };
-use wslib_can_bus::OpenError;
+use wslib_can_adapter::OpenError;
 use wslib_framelink::{
     BusConfig, CanBus, CanDeviceId, Error, FileProgress, FileUploadOutcome, FrameLinkSession,
     FramingStats, Peer, SessionConfig, can_link_config,

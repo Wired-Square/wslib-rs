@@ -30,7 +30,8 @@ appliance chassis and every app beside it.
 | `wslib-ble-pairing`      | BLE pairing on a host with no agent, and forgetting a bond    |
 | `wslib-build-id`         | Stamps the commit an artefact was built from into it          |
 | `wslib-can`              | CAN frames, length codes, logs, and the task transports share |
-| `wslib-can-bus`          | A CAN adapter's address, and a wslib-can task opened on it    |
+| `wslib-can-adapter`      | A CAN adapter's address, and a wslib-can task opened on it    |
+| `wslib-can-bus`          | Deprecated: the old name of `wslib-can-adapter`               |
 | `wslib-can-gsusb`        | gs_usb (candleLight), a task over nusb, a listing on Linux    |
 | `wslib-can-gvret`        | GVRET, both ends, and a task over TCP or a serial port        |
 | `wslib-can-pcan`         | PCAN-USB and the FD family, a task over nusb or PCAN-Basic    |
@@ -89,7 +90,8 @@ appliance chassis and every app beside it.
 | `wslib-uds`              | UDS sans-IO: codec, safety, client, scans, orientation, an ECU |
 | `wslib-wiredcan`         | WiredCAN sans-IO: id, per-type profiles, reports, requests    |
 | `wslib-wiretap-catalogue` | Device catalogues: parse, validate, decode, edit, frame, DBC |
-| `wslib-wiretap-gateway`  | A capture gateway's HTTP API, as serde types                  |
+| `wslib-wiretap-gateway`  | Deprecated: the old name of `wslib-wiretap-gateway-api`       |
+| `wslib-wiretap-gateway-api` | A capture gateway's HTTP API, as serde types               |
 | `wslib-wiretap-protocol` | Capture vocabulary; the ingest, import and link-test wires    |
 
 † marks a crate that ships non-Rust sources, and says so at the top of its own

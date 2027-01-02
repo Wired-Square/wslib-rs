@@ -8768,8 +8768,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "wslib-can-bus"
-version = "0.3.1"
+name = "wslib-can-adapter"
+version = "0.1.0"
 dependencies = [
  "tokio",
  "wslib-can",
@@ -8779,6 +8779,14 @@ dependencies = [
  "wslib-can-slcan",
  "wslib-can-socketcan",
  "wslib-serial",
+]
+
+[[package]]
+name = "wslib-can-bus"
+version = "0.3.2"
+dependencies = [
+ "wslib-can",
+ "wslib-can-adapter",
 ]
 
 [[package]]
@@ -9003,7 +9011,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-framelink"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "btleplug",
@@ -9015,7 +9023,7 @@ dependencies = [
  "uuid",
  "wslib-ble-pairing",
  "wslib-can",
- "wslib-can-bus",
+ "wslib-can-adapter",
  "wslib-file-atomic",
  "wslib-framelink-board",
  "wslib-framelink-protocol",
@@ -9179,7 +9187,7 @@ dependencies = [
 
 [[package]]
 name = "wslib-instruments"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "btleplug",
  "futures-util",
@@ -9188,7 +9196,7 @@ dependencies = [
  "tokio",
  "uuid",
  "wslib-can",
- "wslib-can-bus",
+ "wslib-can-adapter",
  "wslib-can-gvret",
  "wslib-error",
  "wslib-framelink-protocol",
@@ -9566,13 +9574,20 @@ dependencies = [
  "wslib-quantity",
  "wslib-serial",
  "wslib-uds",
- "wslib-wiretap-gateway",
+ "wslib-wiretap-gateway-api",
  "wslib-wiretap-protocol",
 ]
 
 [[package]]
 name = "wslib-wiretap-gateway"
-version = "0.3.0"
+version = "0.3.1"
+dependencies = [
+ "wslib-wiretap-gateway-api",
+]
+
+[[package]]
+name = "wslib-wiretap-gateway-api"
+version = "0.1.0"
 dependencies = [
  "reqwest 0.12.28",
  "serde",

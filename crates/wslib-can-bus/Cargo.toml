@@ -1,7 +1,7 @@
 [package]
 name = "wslib-can-bus"
-version = "0.3.1"
-description = "A CAN adapter's address, as SocketCAN, SLCAN, gs_usb, PEAK or GVRET, and a wslib-can task opened on it."
+version = "0.3.2"
+description = "Deprecated: the old name of wslib-can-adapter, which it re-exports."
 readme = "README.md"
 edition.workspace = true
 rust-version.workspace = true
@@ -11,23 +11,13 @@ repository.workspace = true
 publish = ["wired-square"]
 
 [features]
-task = ["dep:wslib-can"]
-slcan = ["task", "dep:wslib-can-slcan", "wslib-can-slcan/transport", "dep:wslib-serial"]
-socketcan = ["task", "dep:wslib-can-socketcan", "wslib-can-socketcan/transport"]
-gsusb = ["task", "dep:wslib-can-gsusb", "wslib-can-gsusb/transport"]
-pcan = ["task", "dep:wslib-can-pcan", "wslib-can-pcan/transport"]
-gvret = ["task", "dep:wslib-can-gvret", "wslib-can-gvret/transport"]
+task = ["dep:wslib-can", "wslib-can-adapter/task"]
+slcan = ["task", "wslib-can-adapter/slcan"]
+socketcan = ["task", "wslib-can-adapter/socketcan"]
+gsusb = ["task", "wslib-can-adapter/gsusb"]
+pcan = ["task", "wslib-can-adapter/pcan"]
+gvret = ["task", "wslib-can-adapter/gvret"]
 
 [dependencies]
 wslib-can = { path = "../wslib-can", version = "0.2", registry = "wired-square", features = ["task"], optional = true }
-wslib-can-gsusb = { path = "../wslib-can-gsusb", version = "0.2", registry = "wired-square", optional = true }
-wslib-can-gvret = { path = "../wslib-can-gvret", version = "0.2", registry = "wired-square", optional = true }
-wslib-can-pcan = { path = "../wslib-can-pcan", version = "0.2", registry = "wired-square", optional = true }
-wslib-can-slcan = { path = "../wslib-can-slcan", version = "0.2", registry = "wired-square", optional = true }
-wslib-can-socketcan = { path = "../wslib-can-socketcan", version = "0.2", registry = "wired-square", optional = true }
-
-[target.'cfg(not(target_os = "ios"))'.dependencies]
-wslib-serial = { path = "../wslib-serial", version = "0.2", registry = "wired-square", optional = true }
-
-[dev-dependencies]
-tokio = { version = "1.53.3", default-features = false, features = ["rt"] }
+wslib-can-adapter = { path = "../wslib-can-adapter", version = "0.1", registry = "wired-square" }

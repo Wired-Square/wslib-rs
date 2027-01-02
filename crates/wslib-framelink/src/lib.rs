@@ -33,7 +33,7 @@ pub use identify::{DEFAULT_TX_QUEUE_DEPTH, DeviceIdentity};
 pub use peer::{Peer, PeerParseError};
 pub use probe::{Probe, probe, probe_version};
 pub use session::{FileProgress, FileUploadOutcome, FrameLinkSession, SessionConfig};
-pub use wslib_can_bus::{BusConfig, CanBus, CanMode};
+pub use wslib_can_adapter::{BusConfig, CanBus, CanMode};
 pub use wslib_framelink_protocol::can_id::{
     DeviceId as CanDeviceId, DeviceIdError as CanDeviceIdError,
 };

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-use wslib_can_bus::BusConfig;
+use wslib_can_adapter::BusConfig;
 use wslib_framelink_board::editable::ActiveRuleIds;
 use wslib_framelink_protocol::frame::Frame;
 use wslib_framelink_protocol::stream::{
@@ -25,7 +25,7 @@ use crate::client::{FrameLinkClient, FrameSender, FramingCounters, FramingStats,
 use crate::{Error, Peer, TransmitStopped, UnlockFailure};
 #[cfg(feature = "can")]
 use {
-    wslib_can_bus::CanBus,
+    wslib_can_adapter::CanBus,
     wslib_framelink_protocol::can_id::DeviceId as CanDeviceId,
     wslib_isotp::{IsoTpLink, Messages},
 };
@@ -218,8 +218,8 @@ impl FrameLinkSession {
     /// Opens the adapter on `bus` and a session over ISO-TP to FrameLink
     /// device `device` on it.
     ///
-    /// It opens the adapter with wslib-can-bus' `open` at
-    /// `config.can_bus`, so only through the wslib-can-bus adapter
+    /// It opens the adapter with wslib-can-adapter's `open` at
+    /// `config.can_bus`, so only through the wslib-can-adapter
     /// features the build turns on. It fails with [`Error::CanOpen`] if the
     /// adapter doesn't open, which includes an adapter that sets the bus's
     /// rate given none in `can_bus`. It fails with [`Error::Timeout`] after

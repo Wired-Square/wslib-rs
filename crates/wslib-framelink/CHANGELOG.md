@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.0
+
+- **Breaking:** on wslib-can-adapter 0.1, wslib-can-bus's new name, whose
+  features now switch on the adapters `connect_can` opens. A build that names
+  wslib-can-bus to switch one on must name wslib-can-adapter instead. Left on
+  wslib-can-bus 0.3.1 or earlier it can still compile, and `connect_can` fails
+  with `OpenError::FeatureOff`.
+- `BusConfig`, `CanBus`, `CanMode` and `Error::CanOpen`'s `OpenError` are the
+  same types as wslib-can-bus 0.3.2's, and not those of an earlier one.
+
 ## 0.9.1
 
 - On wslib-ble-pairing 0.1, wslib-ble's new name. `Error::Pairing` holds the

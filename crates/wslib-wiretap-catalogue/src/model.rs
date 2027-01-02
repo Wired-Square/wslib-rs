@@ -1122,7 +1122,7 @@ bit_length = 8
             message: "no length".into(),
         };
         let json = serde_json::to_value(&error).unwrap();
-        let finding: wslib_wiretap_gateway::CatalogueFinding =
+        let finding: wslib_wiretap_gateway_api::CatalogueFinding =
             serde_json::from_value(json.clone()).unwrap();
         assert_eq!(serde_json::to_value(&finding).unwrap(), json);
         assert_eq!(

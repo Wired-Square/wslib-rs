@@ -35,7 +35,7 @@ wslib-wiretap-protocol = { path = "../wslib-wiretap-protocol", version = "0.3", 
 [dev-dependencies]
 rust_decimal_macros = "1.40"
 wslib-isotp = { path = "../wslib-isotp", version = "0.3", registry = "wired-square", features = ["testing"] }
-wslib-wiretap-gateway = { path = "../wslib-wiretap-gateway", version = "0.3", registry = "wired-square" }
+wslib-wiretap-gateway-api = { path = "../wslib-wiretap-gateway-api", version = "0.1", registry = "wired-square" }
 
 [[ test ]]
 name = "ts"

@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use wslib_can_bus::{CanBus, OpenError};
+use wslib_can_adapter::{CanBus, OpenError};
 use wslib_framelink_protocol::can_id::device_id_text;
 
 use crate::{sample::Sample, signal::SignalKey, wiredreflow::bus::out_of_reach, worker};

@@ -4,7 +4,7 @@
 
 use serde_json::json;
 use ts_rs::{Config, TS};
-use wslib_wiretap_gateway::*;
+use wslib_wiretap_gateway_api::*;
 
 fn decl<T: TS>() -> String {
     T::decl(&Config::new().with_large_int("number"))

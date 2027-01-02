@@ -86,7 +86,7 @@ impl OpenError {
     pub fn explain(&self, forms: &[&str]) -> String {
         match self {
             OpenError::FeatureOff(bus) => format!(
-                "{bus}: this build leaves it out; enable wslib-can-bus' `{}` feature",
+                "{bus}: this build leaves it out; enable wslib-can-adapter's `{}` feature",
                 bus.kind().feature()
             ),
             OpenError::Unreachable(bus @ (CanBus::GsUsb { .. } | CanBus::Pcan { .. })) => {
